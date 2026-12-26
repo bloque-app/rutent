@@ -228,17 +228,58 @@
           "additionalProperties": false,
           "required": [
             "question",
-            "transaction"
+            "transaction",
+            "asset",
+            "amount"
           ],
           "properties": {
             "question": {
               "const": "movement_of"
             },
             "transaction": {
-              "description": "The segment's transaction whose movement is asked for.",
+              "description": "The segment's transaction, Core's own: what the answer is held to.",
               "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            },
+            "asset": {
+              "description": "The asset, by its id on the network.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            },
+            "amount": {
+              "description": "The amount the segment moved there, in the asset's unit on the network: the least a reported transfer carries, and exactly what a transfer found by the fallback carries.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+            },
+            "to": {
+              "description": "The address the movement reaches: the route's destination at a part's final deposit, or the holding account's where the segment leaves value at a public node.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            },
+            "from": {
+              "description": "The address the movement leaves: the holding account's where the segment takes value from a public node.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            },
+            "reported": {
+              "description": "The on-chain transaction the segment's provider reported, as its settlement names it.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/public_transaction"
             }
-          }
+          },
+          "description": "The movement the network ties to a segment's transaction (2.0.0, T-031-09): first by the on-chain transaction its provider reported, which the reader verifies itself; otherwise by the one transfer of the asset and exact amount between the two addresses in a bounded window of blocks. It names the addresses Core knows, and with no reported transaction both.",
+          "allOf": [
+            {
+              "description": "With no reported transaction, it names both addresses.",
+              "anyOf": [
+                {
+                  "required": [
+                    "reported"
+                  ]
+                },
+                {
+                  "required": [
+                    "to",
+                    "from"
+                  ]
+                }
+              ]
+            }
+          ]
         }
       ]
     },

@@ -29,12 +29,20 @@ use rutent_contracts::provider_role::{ReversalOutcome, ReversalResult};
 use rutent_contracts::router_api::Id;
 use rutent_prov::catalogue::{Catalogue, HoldingSource, Instant, Publisher, verify_envelope};
 
+use rutent_contracts::core_internal::Receipt;
+
 use super::Word;
 use crate::segments::Began;
 
 /// Why a statement doesn't complete a reversal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotCounted {
+    /// The part was closed by a stuck resolution that moved all its value: its owed reversals are asked and confirmed
+    /// no more, and `entry` is the part's `stuck_resolved` in the log.
+    ClosedByResolution {
+        /// The receipt of the part's `stuck_resolved` entry.
+        entry: Receipt,
+    },
     /// Its signature doesn't verify under a key its maker published for statements: it is no one's.
     Unattributable,
     /// It isn't a result Core can read as a reversal's confirmation.
@@ -72,6 +80,15 @@ pub enum NotCounted {
     /// The reversed segment left a held public node, and its network records no movement back into the holding account
     /// of the segment's asset and amount in full, final: nothing is asked (`T-020-60` (6)).
     NotReturned,
+    /// The reversed segment left a held public node whose network's listing spells no such asset (its `assets`): Core
+    /// asks its reader nothing of the movement back, never a guess at the token, and the reversal stays owed until a
+    /// later listing of the network spells it.
+    NoSpelling {
+        /// The network: a listed network's name, an identifier.
+        network: String,
+        /// The segment's asset id that has no spelling there, held to an identifier before the spelling was looked up.
+        asset: String,
+    },
     /// The reversed segment left a held public node, and its network records the movement back into the holding
     /// account in full, but its reader reads it as pending, not final: Core judges finality itself, so nothing is asked,
     /// and the next pass reads again (the review of #356's round 2, M2).
@@ -267,6 +284,21 @@ pub(super) fn judge(
     })
 }
 
+/// Whether the node a holding account of `source` is at is held by `provider`'s own `publisher`, so that its answer
+/// about a reversal into the node is that publisher's word: a private node its publisher gave, or a public node a reserve
+/// owns, which counts only for the owner (F9). The operator's own account never counts.
+fn holds_for(source: &HoldingSource, provider: &str, publisher: &str) -> bool {
+    match source {
+        HoldingSource::Publisher(held_by) => held_by == publisher,
+        HoldingSource::Reserve {
+            owner,
+            publisher: owners,
+            ..
+        } => owner == provider && owners == publisher,
+        HoldingSource::Operator => false,
+    }
+}
+
 /// Judges `received`, the failed provider's answer to Core's reversal under `question`, about `reversed`: it counts
 /// only inside a private node, the segment's start, that the provider's own publisher holds (it gave the node's
 /// holding account, `register_private_holding`) and that the log binds as that publisher's (`bound`, read from the
@@ -320,8 +352,8 @@ pub(super) fn judge_reversal(
     };
     let holds = reversed
         .node
-        .and_then(|node| catalogue.nodes().holding(node))
-        .is_some_and(|h| matches!(&h.source, HoldingSource::Publisher(p) if *p == publisher));
+        .and_then(|node| catalogue.holding_in_force(node))
+        .is_some_and(|h| holds_for(&h.source, reversed.provider.as_str(), publisher.as_str()));
     if !holds || bound != Some(publisher.as_str()) {
         return Err(NotCounted::FailedProvidersOwn);
     }
@@ -337,6 +369,28 @@ pub(super) fn judge_reversal(
 mod tests {
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
+
+    /// F9: the failed provider's answer about a reversal into a reserve-owned node counts only for the owner, as its
+    /// publisher's word; another provider's never does, and a publisher's node never counts for a reserve.
+    // verifies: REQ-ORD-3, REQ-CAT-23
+    #[test]
+    fn a_reserve_owned_node_counts_only_for_its_owner() {
+        let reserve = HoldingSource::Reserve {
+            owner: "owner".into(),
+            publisher: "acme".into(),
+            asset: "USDC".into(),
+        };
+        assert!(holds_for(&reserve, "owner", "acme"));
+        assert!(!holds_for(&reserve, "ramp", "acme"));
+        assert!(!holds_for(&reserve, "owner", "other-publisher"));
+        assert!(holds_for(
+            &HoldingSource::Publisher("acme".into()),
+            "owner",
+            "acme"
+        ));
+        assert!(!holds_for(&HoldingSource::Operator, "owner", "acme"));
+    }
+
     use rutent_contracts::provider_role::{Deployment, RESULT_SHAPE, VERSION, signing_input};
 
     fn base64url(bytes: &[u8]) -> String {

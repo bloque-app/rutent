@@ -1,5 +1,54 @@
 # module-interface changelog
 
+## 9.0.0
+- `OperationKind` gains `PayInInstructions` (`pay_in_instructions`), `PayInConfirmation` (`pay_in_confirmation`),
+  `Observation` (`observation`) and `InformationAnswer` (`information_answer`), provider-role 7.0.0's operator's
+  requests of a reserve's pay-in instructions and its confirmation (`REQ-ORD-44`, `REQ-ORD-45`), of an outer node's
+  observation (`REQ-CAT-26`) and of a provider's information answer (`REQ-CAT-25`). A module whose `handles` lists one
+  is handed the operator's request and answers with its signed result. New variants of an exhaustive enum, so a major. A
+  declaration's `calls` may not list any of them (`DeclaredCallOfAnOperatorsQuestion`): each is Core's own question
+  to a provider, as `status_query`, `hold`, `inner_segments_query` and `hand_on_start` are, so a module can't ask
+  another for pay-in instructions, confirm a pay-in, look at another's node or answer for a holder. Ignorable: no.
+  (DEC-4, DEC-20, AMD-025)
+- Breaking, forced by provider-role 7.0.0 (`AMD-025`; the contract guard's major rule): this contract names provider-role's URNs or uses a contract that does, so its shapes changed with that major. No shape, type or rule of its own changed. Stacked after the open provider-role 6.0.0 (#521), which claims this contract's next major too, so this is the major after it (`AMD-025`'s design note). `VERSION` is `9.0.0`. (DEC-4, DEC-20, AMD-025)
+
+## 7.1.0
+- `PlatformRefusal` gains `NotPermitted`: the operation isn't the one its effect permits, so Core sent nothing and the platform was never asked. It says nothing of the operation took effect, as every reason but `OutcomeUnknown` does, and is a bug in the caller, not the provider's. A new variant of a `#[non_exhaustive]` enum, so a minor: a Rust match on it already needs a wildcard arm. No schema of this contract names a platform refusal, so no schema or fixture changes. Ignorable: yes. (DEC-4, REQ-AUZ-1, INV-7)
+
+## 7.0.0
+- `OperationKind` gains `HandOnStart` (`hand_on_start`), provider-role 5.0.0's request that a reserve start a linked
+  order's route from value it holds for a stuck order (`REQ-ORD-16`; Shape A, lane A3): a module whose `handles` lists
+  it is handed the operator's request and answers with its signed record of the start, moving no value. A new variant of
+  an exhaustive enum, in this unreleased major. A declaration's `calls` may not list it (`DeclaredCallOfAnOperatorsQuestion`),
+  as it may not list `status_query`, `hold` or `inner_segments_query`. One invalid fixture, `declaration-call-of-hand-on-start`.
+  Ignorable: no. (DEC-4, DEC-20, REQ-ORD-16)
+- Breaking (`T-031-11`, binding 0.3.0; the milestone reviewer, 2026-12-06): a module's outside part is handed what a
+  destination answered, and keeps state of its own. The declaration gains what bounds both, all required so nothing
+  is implied: each destination's `response_cap_bytes` (an integer of at least 1; **no default**, so a destination
+  without one is not admitted), the outside part's `sensitive_response_headers` (lower-case header names stripped from
+  an answer beyond `set-cookie`, `authorization` and `proxy-*`; empty if none) and `state` (`max_keys` and
+  `max_bytes`; zeros declare a module that writes none). The outbound call record gains `response` (the final hop's
+  `status`, the body's `size` and its `digest`, never the body, written before the module sees the answer; absent
+  where no response came) and `state_writes` (per write: the key's `digest`, the value's `size` and the new
+  `version`, never the key or the value). `RefusalReason` gains `response_too_large` (a body past the cap, after the
+  call reached its destination: always `refused_after_delivery`, and `validate_record` refuses a `refused` record with that reason, or one that carries a `response`, as `RefusedThoughSent`). Ignorable: no. The fields' behaviour comes with the binding in two later changes;
+  this one only teaches the contract and admission. (DEC-4, DEC-20, REQ-MDL-7, REQ-MDL-8, T-031-11)
+- Within 7.0.0, before it is released (`T-031-11` piece 3; the engineer's ruling of 2026-12-07): a `state_writes` entry
+  gains `outcome`: `conflict`, `over_bound`, `unavailable` or `unknown`, each the reason a write didn't land (absent for
+  one that did, so every entry written before is still valid), and its `version` may be `0` for a write that made none
+  or whose result isn't known. Every write the module makes is in the next outbound call record, not only the ones
+  that landed; a write made after the operation's last call is in that last call's record, and a call that leaves no
+  record passes its writes on to the next. An operation that makes no outbound call keeps no record of its writes. `validate_record` refuses a write whose version doesn't fit its outcome (`StateWriteVersion`: landed 1 or more, any other 0); two invalid fixtures. Ignorable: yes. (DEC-4, REQ-MDL-7, T-031-11)
+- Within 7.0.0, before it is released (`T-032-05` (d); #489's M1): the Rust type `StateReadRefusal` (`not_a_name`,
+  `symlink`, `not_a_regular_file`, `past_size_cap`, `not_text`, `unreadable`), why a provider's state store refused to
+  answer a read. It lives here so the platform, an outer library, can name it; core-internal's `state_read` hand-over
+  item carries it as `refused`. No schema of this contract changes. Ignorable: yes. (DEC-2, DEC-4, T-032-05)
+
+## 6.0.0
+- Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (`T-031-09`; the contract guard's major rule; the milestone
+  reviewer, 2026-12-03): its Rust module uses `crate::provider_role`, so its shapes changed with provider-role's
+  major. No shape, type or rule of its own changed. `VERSION` is `6.0.0`. (DEC-4, T-031-09)
+
 ## 5.0.0
 - Breaking, following provider-role 4.0.0 (`T-020-45`, findings 4 and 9 of `M3`'s milestone review of 2026-11-24): the
   declaration's `handles` and a call's kinds take provider-role's operation kinds by reference, and provider-role's

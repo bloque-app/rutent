@@ -1,0 +1,21 @@
+{
+  "raise": "raise-13",
+  "difference": {
+    "kind": "segment_not_read",
+    "order": "ord-17",
+    "part": "part-1",
+    "segment": "seg-2",
+    "why": "statement_not_read"
+  },
+  "cites": [
+    {
+      "log": "log-main",
+      "index": 72,
+      "entry": {
+        "algorithm": "sha-256",
+        "value": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+      }
+    }
+  ],
+  "at": "2026-11-10T09:00:00Z"
+}

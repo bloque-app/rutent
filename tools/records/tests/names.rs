@@ -152,10 +152,15 @@ fn every_test_the_plan_names_is_a_test_of_the_workspace() {
 // verifies: DEC-21
 #[test]
 fn plan_names_passes_strictly_over_every_row_of_m1_to_m3() {
-    // `T-024-10`'s third run, M3's exit: the binary itself, strictly and without `--through-wave`, over the real plan
-    // and workspace, so CI's Test step runs `plan-names --strict` at every push and no workflow is edited.
+    // `T-024-10`'s third run, M3's exit: the binary itself, strictly, over the real plan and workspace, so CI's Test
+    // step runs `plan-names --strict` at every push and no workflow is edited. It holds the rows of `M1` to `M3`'s
+    // waves (1 to 48) to the code. A row in a later wave, even one of an `M3` feature (`T-020-69`, `T-022-12`), names
+    // tests its own branch writes, and its own PR is held to them when it lands.
+    const LAST_M3_WAVE: &str = "48";
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_plan-names"))
         .arg("--strict")
+        .arg("--through-wave")
+        .arg(LAST_M3_WAVE)
         .arg("--root")
         .arg(root())
         .output()

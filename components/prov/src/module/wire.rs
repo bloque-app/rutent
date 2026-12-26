@@ -79,6 +79,20 @@ pub enum FromProvider {
         /// The entry.
         key: String,
     },
+    /// The outside part's read of an entry with its version (`T-031-11`).
+    StateGet {
+        /// The entry.
+        key: String,
+    },
+    /// The outside part's conditional write to its provider's state (`T-031-11`).
+    StateWrite {
+        /// The entry.
+        key: String,
+        /// The value.
+        value: String,
+        /// The version the entry must hold now; `None` means the key must not exist yet.
+        expected: Option<u64>,
+    },
     /// The outside part's outbound call.
     Egress {
         /// The outside operation it is for.
@@ -138,6 +152,28 @@ impl core::fmt::Debug for WireHeader {
     }
 }
 
+/// A destination's answer as the outside part gets it (`T-031-11`).
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WireResponse {
+    /// The status of the call's last hop.
+    pub status: u16,
+    /// The headers kept, as `(name, value)`, names as received.
+    pub headers: Vec<(String, String)>,
+    /// The body, in lower-case hexadecimal.
+    pub body: String,
+}
+
+impl core::fmt::Debug for WireResponse {
+    /// Prints the status and the body's size only: a header's value or the body may hold a secret (`THR-50`).
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WireResponse")
+            .field("status", &self.status)
+            .field("headers", &self.headers.len())
+            .field("body_bytes", &(self.body.len() / 2))
+            .finish()
+    }
+}
+
 /// The platform's answer to a request a provider's process made.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
@@ -166,10 +202,25 @@ pub enum Reply {
         /// Its value.
         value: Option<String>,
     },
+    /// The entry a `StateGet` asked for, if any.
+    StateEntry {
+        /// Its value and its version.
+        entry: Option<(String, u64)>,
+    },
+    /// What came of a state write: the version it made, else why not.
+    StateWritten {
+        /// The version the write made.
+        version: Option<u64>,
+        /// `conflict`, `over_bound`, `unavailable` or `unknown`, where none was made.
+        error: Option<String>,
+    },
     /// What came of an outbound call.
     Egress {
-        /// `completed`, `failed`, `unknown` or `refused`.
+        /// `answered` where the destination's answer is in `response`, else `unknown` or `refused`.
         outcome: String,
+        /// What the destination answered, within its cap and without the credential headers (`T-031-11`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        response: Option<WireResponse>,
     },
     /// What came of a cross-module call, as its record has it.
     Module {

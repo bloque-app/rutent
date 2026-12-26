@@ -18,10 +18,13 @@ use rutent_reader_host::link::{Link, LinkLimits, LinkTls, read_answer, write_que
 const HOST_NAME: &str = "readers.operator.example";
 const CORE_NAME: &str = "core.operator.example";
 
-/// A certificate authority, and the leaves it issues.
+/// A certificate authority, and the leaves it issues: the operator's root, and two intermediates under it that issue
+/// the leaves (`m4-operator-ca`, `T-030-23`). Intermediate 0 is the one the host lists; 1 is another the root signed,
+/// which the list does not name.
 struct Authority {
     certificate: Certificate,
     key: KeyPair,
+    intermediates: Vec<(Certificate, KeyPair)>,
 }
 
 struct Leaf {
@@ -37,14 +40,75 @@ impl Authority {
         let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
         params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         let certificate = params.self_signed(&key).unwrap();
-        Authority { certificate, key }
+        let intermediates = (0..2)
+            .map(|_| {
+                let issuing = KeyPair::generate().unwrap();
+                let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+                params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+                let issued = params.signed_by(&issuing, &certificate, &key).unwrap();
+                (issued, issuing)
+            })
+            .collect();
+        Authority {
+            certificate,
+            key,
+            intermediates,
+        }
     }
 
     fn pem(&self) -> String {
         self.certificate.pem()
     }
 
+    /// The fingerprint the host's list names intermediate `which` by: the SHA-256 digest of its certificate (DER), in
+    /// lower-case hexadecimal.
+    fn fingerprint(&self, which: usize) -> String {
+        rutent_reader_host::link::fingerprint_of(self.intermediates[which].0.der().as_ref())
+    }
+
+    /// The list the host accepts: intermediate 0 alone.
+    fn listed(&self) -> Vec<String> {
+        vec![self.fingerprint(0)]
+    }
+
+    /// A leaf under intermediate 0, presented with it.
     fn issue(&self, name: &str, purpose: ExtendedKeyUsagePurpose) -> Leaf {
+        self.issue_for(name, vec![purpose])
+    }
+
+    /// A leaf with the purposes given: none is a certificate with no extended key usage at all.
+    fn issue_for(&self, name: &str, purposes: Vec<ExtendedKeyUsagePurpose>) -> Leaf {
+        self.issue_under_for(0, name, purposes)
+    }
+
+    /// A leaf under intermediate `which`, presented with it.
+    fn issue_under(&self, which: usize, name: &str, purpose: ExtendedKeyUsagePurpose) -> Leaf {
+        self.issue_under_for(which, name, vec![purpose])
+    }
+
+    fn issue_under_for(
+        &self,
+        which: usize,
+        name: &str,
+        purposes: Vec<ExtendedKeyUsagePurpose>,
+    ) -> Leaf {
+        let (intermediate, intermediate_key) = &self.intermediates[which];
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(vec![name.to_owned()]).unwrap();
+        params.extended_key_usages = purposes;
+        let leaf = params
+            .signed_by(&key, intermediate, intermediate_key)
+            .unwrap();
+        Leaf {
+            chain: vec![leaf.der().clone(), intermediate.der().clone()],
+            chain_pem: leaf.pem() + &intermediate.pem(),
+            key_der: key.serialize_der(),
+            key_pem: key.serialize_pem(),
+        }
+    }
+
+    /// A leaf the root signed itself, with no intermediate: chains to the anchor, through none.
+    fn issue_from_root(&self, name: &str, purpose: ExtendedKeyUsagePurpose) -> Leaf {
         let key = KeyPair::generate().unwrap();
         let mut params = CertificateParams::new(vec![name.to_owned()]).unwrap();
         params.extended_key_usages = vec![purpose];
@@ -106,6 +170,7 @@ fn serve(operator: &Authority, host_leaf: &Leaf, rig: Rig) -> Link {
         host_leaf.chain_pem.as_bytes(),
         host_leaf.key_pem.as_bytes(),
         CORE_NAME,
+        &operator.listed(),
     )
     .unwrap();
     Link::serve(
@@ -235,6 +300,7 @@ fn link_closes_a_handshake_past_its_deadline_and_keeps_room_for_core() {
         leaf.chain_pem.as_bytes(),
         leaf.key_pem.as_bytes(),
         CORE_NAME,
+        &operator.listed(),
     )
     .unwrap();
     // Two at once in their handshake from one source address, of eight in all.
@@ -328,6 +394,13 @@ fn hosts_own_server_certificate_presented_as_a_client_is_refused() {
         ask_as(&core_named_server).is_err(),
         "a server certificate is no client, even under Core's name"
     );
+    // A certificate with no purpose at all under Core's name, which the web PKI alone would let through as a client's
+    // (`B-M-PKI-1`): refused, so a leaf a PKI role issued for any purpose is never Core.
+    let core_named_for_nothing = operator.issue_for(CORE_NAME, vec![]);
+    assert!(
+        ask_as(&core_named_for_nothing).is_err(),
+        "a certificate with no clientAuth purpose is no client, even under Core's name"
+    );
     // Core's client certificate is answered beside them.
     let core = operator.issue(CORE_NAME, ExtendedKeyUsagePurpose::ClientAuth);
     assert!(ask_as(&core).is_ok());
@@ -347,6 +420,7 @@ fn link_keeps_a_handshake_slot_for_core_that_peers_from_other_sources_cant_fill(
         leaf.chain_pem.as_bytes(),
         leaf.key_pem.as_bytes(),
         CORE_NAME,
+        &operator.listed(),
     )
     .unwrap();
     // One handshake at a time overall and from one source, and one slot kept for Core.
@@ -400,4 +474,78 @@ fn link_keeps_a_handshake_slot_for_core_that_peers_from_other_sources_cant_fill(
     let mut byte = [0u8; 1];
     held.set_nonblocking(true).unwrap();
     assert!(matches!(held.read(&mut byte), Err(e) if e.kind() == io::ErrorKind::WouldBlock));
+}
+
+/// Core's client certificate is taken through a listed intermediate only (`m4-operator-ca`, `T-030-23`): a leaf under the
+/// listed one is answered; one under another intermediate the operator's root also signed, which the list does not name,
+/// fails its handshake (a withdrawn intermediate reaches no reader host); and so does a leaf the root signed itself,
+/// through none. Core is answered after them.
+// verifies: DEC-28, AC-25
+#[test]
+fn core_certificate_is_taken_through_a_listed_intermediate_and_a_withdrawn_one_is_refused() {
+    let operator = Authority::new();
+    let reader = rpc_reader("base", &[]);
+    let rig = Rig::start(vec![reader.clone()], honest_pool(), &[]);
+    assert!(rig.host.wait_ready(&reader.name, Duration::from_secs(30)));
+    let link = serve(
+        &operator,
+        &operator.issue(HOST_NAME, ExtendedKeyUsagePurpose::ServerAuth),
+        rig,
+    );
+    let bytes = serde_json::to_vec(&question("base", "base", status_of("0xmove"))).unwrap();
+    let ask_as = |leaf: &Leaf| {
+        over_link(
+            client(&operator, Some(leaf)),
+            link.address(),
+            HOST_NAME,
+            &bytes,
+        )
+    };
+
+    let listed = operator.issue_under(0, CORE_NAME, ExtendedKeyUsagePurpose::ClientAuth);
+    assert!(
+        ask_as(&listed).is_ok(),
+        "a leaf under the listed intermediate"
+    );
+    let withdrawn = operator.issue_under(1, CORE_NAME, ExtendedKeyUsagePurpose::ClientAuth);
+    assert!(
+        ask_as(&withdrawn).is_err(),
+        "the root signed it, but its intermediate is not on the list"
+    );
+    let from_root = operator.issue_from_root(CORE_NAME, ExtendedKeyUsagePurpose::ClientAuth);
+    assert!(
+        ask_as(&from_root).is_err(),
+        "the root signed it itself, through no intermediate"
+    );
+    assert!(ask_as(&listed).is_ok(), "Core is answered after them");
+}
+
+/// A host that lists no intermediate does not start, and a list with one that is no fingerprint does not either
+/// (`T-030-23`): it would accept no chain, which is never what it means.
+// verifies: DEC-28
+#[test]
+fn host_that_lists_no_intermediate_does_not_start() {
+    let operator = Authority::new();
+    let host_leaf = operator.issue(HOST_NAME, ExtendedKeyUsagePurpose::ServerAuth);
+    let tls = |list: &[String]| {
+        LinkTls::new(
+            operator.pem().as_bytes(),
+            host_leaf.chain_pem.as_bytes(),
+            host_leaf.key_pem.as_bytes(),
+            CORE_NAME,
+            list,
+        )
+    };
+    assert!(tls(&operator.listed()).is_ok());
+    assert!(tls(&[]).is_err(), "no intermediate listed");
+    assert!(tls(&["not a fingerprint".to_owned()]).is_err());
+    assert!(
+        tls(&[operator.fingerprint(0).to_uppercase()]).is_err(),
+        "the fingerprint is lower-case hexadecimal"
+    );
+    // The host's own configuration is held to the same: an empty list is refused at its check.
+    let mut config = host_config(vec![rpc_reader("base", &[])]);
+    assert!(config.check().is_ok());
+    config.operator_ca_intermediates.clear();
+    assert!(config.check().is_err());
 }

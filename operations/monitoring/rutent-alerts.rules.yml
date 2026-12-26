@@ -1,0 +1,89 @@
+# Prometheus alert rules for the core host's file (T-033-04). One rule for each alert of ../slos.md, read from the
+# `rutent_alert_firing` samples the host writes each tick, plus MetricsStale, which only the operator's monitoring can
+# raise (a host that hangs cannot report its own hang). Every rule carries `route: incident`: the Alertmanager route
+# beside this file sends that label to the incident contact (../README.md) and to nowhere else.
+#
+# The host decides when each alert fires, against bounds it takes from its settings, so no rule has a `for:` of its own.
+# core-host's test `every_alert_routes_to_the_incident_contact` holds this file to the host's list in both directions:
+# an alert added to the host without a rule here, or a rule here for no alert, fails it.
+groups:
+  - name: rutent-core-host
+    rules:
+      - alert: TickLate
+        expr: rutent_alert_firing{alert="TickLate"} == 1
+        labels:
+          route: incident
+        annotations:
+          summary: "The last tick ran past its bound. Find what the tick waits on; the host's standard error names it."
+
+      - alert: TicksFailing
+        expr: rutent_alert_firing{alert="TicksFailing"} == 1
+        labels:
+          route: incident
+        annotations:
+          summary: "Ticks failed in a row more times than allowed. Read the host's standard error for the job that stops them."
+
+      - alert: BackupLate
+        expr: rutent_alert_firing{alert="BackupLate"} == 1
+        labels:
+          route: incident
+        annotations:
+          summary: "No backup of the state machine has completed within its window; a restore now would lose that much."
+
+      - alert: LogCopyBehind
+        expr: rutent_alert_firing{alert="LogCopyBehind"} == 1
+        labels:
+          route: incident
+        annotations:
+          summary: "The log's or the checkpoints' copy lags its store. Restart the host when the copy's volume is healthy."
+
+      - alert: EvidenceCopyBehind
+        expr: rutent_alert_firing{alert="EvidenceCopyBehind"} == 1
+        labels:
+          route: incident
+        annotations:
+          summary: "The evidence store's copy lags its store. Restart the host when the copy's volume is healthy."
+
+      - alert: CutoverReportMissed
+        expr: rutent_alert_firing{alert="CutoverReportMissed"} == 1
+        labels:
+          route: incident
+        annotations:
+          summary: "A protocol cutover's report did not arrive when due. Ask the cutover's runner why."
+
+      - alert: CheckpointPublicationLate
+        expr: rutent_alert_firing{alert="CheckpointPublicationLate"} == 1
+        labels:
+          route: incident
+        annotations:
+          summary: "A checkpoint has waited longer than one schedule period to be published (OBL-8). Look at the publication point."
+
+      - alert: EvidenceFindings
+        expr: rutent_alert_firing{alert="EvidenceFindings"} == 1
+        labels:
+          route: incident
+        annotations:
+          summary: "The evidence store reports a missing statement, a refused erasure or an unsettled one (REQ-AUD-13). Read the host's standard error at start."
+
+      - alert: ReaderUnreadable
+        expr: rutent_alert_firing{alert="ReaderUnreadable"} == 1
+        labels:
+          route: incident
+        annotations:
+          summary: "A network's reader never started, or its last three questions in a row came back unreadable. With each RPC pool's quorum equal to its size, one endpoint down stops that network: check every endpoint of its pool first."
+
+      - alert: StateJournalLong
+        expr: rutent_alert_firing{alert="StateJournalLong"} == 1
+        labels:
+          route: incident
+        annotations:
+          summary: "The providers' state journal holds more records than its bound; every state write re-reads each replica's whole file. See the state-journal runbook."
+
+      # Raised here, not by the host: a file that stops advancing. Three tick periods; the example settings' period is
+      # 1 s, so write the operator's own period here if the setting differs.
+      - alert: MetricsStale
+        expr: time() - rutent_metrics_written_unix_seconds > 3
+        labels:
+          route: incident
+        annotations:
+          summary: "The host's metrics file has not advanced for three tick periods: the host may be hung or down."

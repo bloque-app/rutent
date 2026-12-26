@@ -19,7 +19,8 @@ use rutent_contracts::provider_role::{
 };
 use rutent_contracts::router_api::{Amount, FeeFormula, Id, Operation, Timestamp};
 use rutent_core_orch::closing::{
-    Books, Closing, Evidenced, Moved, PublicRecords, Recorded, Unadmitted, Unreadable, admits,
+    Books, Closing, Evidenced, Matching, Moved, PublicRecords, Recorded, Unadmitted, Unreadable,
+    admits,
 };
 use rutent_core_orch::rounds::Fresh;
 use rutent_core_orch::segments::{Graded, Grading, ProvidersWord, RaiseDesk, Short, ToGrade};
@@ -106,10 +107,26 @@ fn join(
     grade: u8,
     nodes: &[&str],
 ) {
+    join_declaring(catalogue, n, (provider, publisher, grade, nodes), &[]);
+}
+
+/// [`join`], the provider's reserve offer declaring each `(node, address, asset)` of `declared` as its holding accounts.
+fn join_declaring(
+    catalogue: &mut Catalogue,
+    n: usize,
+    (provider, publisher, grade, nodes): (&str, &str, u8, &[&str]),
+    declared: &[(&str, &str, &str)],
+) {
     let ad = snapshot_support::reserve(provider, publisher);
     let mut value = serde_json::to_value(&ad).unwrap();
     value["declarations"]["evidence"]["grade"] = grade.into();
     value["private_nodes"] = json!(nodes);
+    if !declared.is_empty() {
+        value["offers"]["reserve"]["declaration"]["holding_accounts"] = declared
+            .iter()
+            .map(|(node, address, asset)| json!({ "node": node, "address": address, "asset": asset }))
+            .collect();
+    }
     let ad = serde_json::from_value(value).unwrap();
     let grant = format!("g-{n}");
     catalogue
@@ -159,6 +176,17 @@ struct Networks {
     moved: BTreeMap<(String, String), Moved>,
     /// The networks whose reader is unreadable now (`T-020-60`).
     unreadable: std::collections::BTreeSet<String>,
+    /// Each `movement_of` Core asked, with its network, in the order asked (`T-031-09`).
+    asked: std::cell::RefCell<Vec<(String, Matching)>>,
+    /// The networks no listing in force names now (`REQ-CAT-22`): a delisted one, or one never listed.
+    unlisted: std::collections::BTreeSet<String>,
+    /// The networks whose reader answers every `movement_of` ambiguous, with these candidates (`T-031-09`).
+    ambiguous: BTreeMap<String, rutent_contracts::reader::Ambiguous>,
+    /// Each network's listing's spellings, by route asset, where a test lists them: a network with none listed here
+    /// spells each asset as the route names it, as these networks record their movements.
+    spellings: BTreeMap<String, BTreeMap<String, String>>,
+    /// Each spelling Core looked up, by network and route asset id.
+    spellings_asked: RefCell<Vec<(String, String)>>,
 }
 
 impl Networks {
@@ -218,7 +246,9 @@ fn read_by(network: &str) -> rutent_contracts::core_internal::MovementReader {
 
 impl Networks {
     fn readable(&self, network: &str) -> Result<(), Unreadable> {
-        if self.unreadable.contains(network) {
+        if self.unlisted.contains(network) {
+            Err(Unreadable::NotListed)
+        } else if self.unreadable.contains(network) {
             Err(Unreadable::NotStarted)
         } else {
             Ok(())
@@ -240,12 +270,30 @@ impl PublicRecords for Networks {
             .map_or(Status::Unknown, |net| net.status(id)))
     }
 
-    fn movement(&self, network: &str, transaction: &Id) -> Result<Option<Moved>, Unreadable> {
+    fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable> {
         self.readable(network)?;
+        self.asked
+            .borrow_mut()
+            .push((network.to_owned(), matching.clone()));
+        if let Some(candidates) = self.ambiguous.get(network) {
+            return Err(Unreadable::Ambiguous(candidates.clone()));
+        }
         Ok(self
             .moved
-            .get(&(network.to_owned(), transaction.as_str().to_owned()))
+            .get(&(network.to_owned(), matching.transaction.as_str().to_owned()))
             .cloned())
+    }
+
+    fn spelling(&self, network: &str, asset: &str) -> Result<Option<Id>, Unreadable> {
+        // As the real readers: a network no listing names has no spelling either (`REQ-CAT-22`).
+        self.readable(network)?;
+        self.spellings_asked
+            .borrow_mut()
+            .push((network.to_owned(), asset.to_owned()));
+        Ok(match self.spellings.get(network) {
+            Some(listed) => listed.get(asset).map(|spelled| id(spelled)),
+            None => Some(id(asset)),
+        })
     }
 }
 
@@ -900,6 +948,7 @@ fn moved(network: &str, movement: &str, node: Option<&str>) -> Option<PublicMove
         id: id(movement),
         node: node.map(id),
         read_by: read_by(network),
+        held: None,
     })
 }
 
@@ -923,6 +972,253 @@ fn deposit(tx: &str, pieces: Value) -> Vec<u8> {
         ("USDC", "1000000"),
         pieces,
     )
+}
+
+/// `polygon`'s spelling of `USDC` in its listing: the token's contract address, as an EVM reader takes it.
+const USDC_ON_POLYGON: &str = "0x2791bca1f2de4661ed88a30c99a7a9449aa84174";
+
+/// The fixture's route graded up to its deposit onto `polygon`, whose listing spells `spelled` for the route's assets
+/// there: the withdrawal and the exchange settled, and the deposit's grading.
+fn deposit_graded_on_a_listing(
+    spelled: &[(&str, &str)],
+    recorded_as: &str,
+) -> (Graded, Networks, Log) {
+    deposit_graded_on_a_listing_ending_in("USDC", spelled, recorded_as)
+}
+
+/// [`deposit_graded_on_a_listing`], the part's end in `end_asset`.
+fn deposit_graded_on_a_listing_ending_in(
+    end_asset: &str,
+    spelled: &[(&str, &str)],
+    recorded_as: &str,
+) -> (Graded, Networks, Log) {
+    let route = route(None);
+    let (catalogue, mut nets, books) = fixture_world();
+    nets.spellings.insert(
+        "polygon".to_owned(),
+        spelled
+            .iter()
+            .map(|(a, s)| ((*a).to_owned(), (*s).to_owned()))
+            .collect(),
+    );
+    nets.moved("polygon", "tx-d", "poly-55", "acct-9", recorded_as, D.1);
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("polygon", "acct-9", (end_asset, 6), D.1),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let exchange = result(
+        "conversion",
+        "exchange-a",
+        "tx-x",
+        X,
+        ("COP", "199800"),
+        json!([piece(3, "book-x", "exchange-a")]),
+    );
+    let deposit = deposit(
+        "tx-d",
+        json!([
+            piece(1, "poly-55", "polygon"),
+            piece(3, "book-d", "reserve-wallet")
+        ]),
+    );
+    let w = withdrawal("tx-w", json!([piece(3, "book-w", "reserve-bank-co")]));
+    for (place, provider, tx, bytes, out) in [
+        (0, "reserve-bank-co", "tx-w", &w, W.1),
+        (1, "exchange-a", "tx-x", &exchange, X.1),
+    ] {
+        settles(part.grade(
+            &mut grading(&catalogue, &nets, &books, &mut closing),
+            place,
+            provider,
+            tx,
+            bytes,
+            out,
+        ));
+    }
+    let graded = part.grade(
+        &mut grading(&catalogue, &nets, &books, &mut closing),
+        2,
+        "reserve-wallet",
+        "tx-d",
+        &deposit,
+        D.1,
+    );
+    drop(part);
+    (graded, nets, log)
+}
+
+/// The `movement_of` questions Core put to `network`'s reader.
+fn asked_of(nets: &Networks, network: &str) -> Vec<Matching> {
+    nets.asked
+        .borrow()
+        .iter()
+        .filter(|(n, _)| n == network)
+        .map(|(_, m)| m.clone())
+        .collect()
+}
+
+/// An EVM network's listing spells each route asset as its token's address (the engineer's ruling on the network asset
+/// spelling): Core asks the network's reader about the token by that address, never the route's asset id, holds the
+/// movement the reader answers to it, and the part's final deposit settles on the network's public record; the private
+/// node's replay, whose records name the route's asset, finds the exit consistent.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_listed_network_is_asked_its_spelling_of_the_asset_and_the_movement_grades() {
+    let (graded, nets, _log) =
+        deposit_graded_on_a_listing(&[("USDC", USDC_ON_POLYGON)], USDC_ON_POLYGON);
+    let (cites, d) = settles(graded);
+    assert_eq!(cites.as_str(), "ev-ord-1-2");
+    assert_eq!(
+        named(&d)[0],
+        (
+            "ev-ord-1-2".into(),
+            "p1-s3".into(),
+            EvidenceGrade::PublicRecord,
+            "polygon".into(),
+            moved("polygon", "poly-55", None)
+        ),
+        "the deposit on the network's public record"
+    );
+    let asked = asked_of(&nets, "polygon");
+    assert!(!asked.is_empty(), "the reader was asked");
+    assert!(
+        asked.iter().all(|m| m.asset.as_str() == USDC_ON_POLYGON),
+        "always by the token's address, never the route's asset id: {asked:?}"
+    );
+    assert_eq!(
+        replays(&d),
+        [(
+            vec!["ledger-in".to_owned()],
+            ReplayFound::ConsistentWithTheExit {}
+        )],
+        "the node's records, in the route's asset, against the exit of that token"
+    );
+}
+
+/// A network's movement of another token than the one its listing spells for the route's asset is no movement of the
+/// asset: the deposit doesn't settle on it.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_movement_of_another_token_than_the_listed_one_settles_nothing() {
+    let (graded, _, _) = deposit_graded_on_a_listing(
+        &[("USDC", USDC_ON_POLYGON)],
+        "0x1111111111111111111111111111111111111111",
+    );
+    assert!(
+        matches!(graded, Graded::Waits(Short::NoPublicRecord(_))),
+        "{graded:?}"
+    );
+}
+
+/// A network listed without a spelling of the route's asset is asked nothing of it (the engineer's ruling): the grading
+/// is refused with its reason, `NoSpelling`, naming the network and the asset, nothing is taken as the network's record
+/// and nothing settles, whatever the network recorded under the route's asset id, and whatever the provider said.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_network_listed_without_the_assets_spelling_grades_nothing_and_says_why() {
+    let (graded, nets, _log) = deposit_graded_on_a_listing(&[], "USDC");
+    assert_eq!(
+        graded,
+        Graded::Waits(Short::NoSpelling {
+            network: "polygon".to_owned(),
+            asset: "USDC".to_owned(),
+        })
+    );
+    assert!(
+        asked_of(&nets, "polygon").is_empty(),
+        "its reader is asked nothing: no guess at the token"
+    );
+    // Spelled for another asset alone, the same.
+    let (graded, _, _) = deposit_graded_on_a_listing(&[("COP", USDC_ON_POLYGON)], USDC_ON_POLYGON);
+    assert!(
+        matches!(&graded, Graded::Waits(Short::NoSpelling { asset, .. }) if asset == "USDC"),
+        "{graded:?}"
+    );
+}
+
+/// A route asset id that is no identifier (a space, a `=`, a line break) is unreadable before its spelling is looked up
+/// (the clean review of #639, finding 2): the grading waits on `Unreadable`, Core looks up no spelling of it and asks
+/// the reader nothing, so the id never reaches an operator's line.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_route_asset_id_that_is_no_identifier_is_unreadable_before_its_spelling_is_looked_up() {
+    for malformed in [
+        "US DC",
+        "USDC reason=settled",
+        "USDC\noutcome=settled",
+        "USDC\n",
+    ] {
+        let (graded, nets, _log) = deposit_graded_on_a_listing_ending_in(
+            malformed,
+            &[("USDC", USDC_ON_POLYGON), (malformed, USDC_ON_POLYGON)],
+            USDC_ON_POLYGON,
+        );
+        assert_eq!(graded, Graded::Waits(Short::Unreadable), "{malformed:?}");
+        assert!(
+            !nets
+                .spellings_asked
+                .borrow()
+                .iter()
+                .any(|(_, asset)| asset == malformed),
+            "{malformed:?}: never looked up"
+        );
+        assert!(
+            asked_of(&nets, "polygon").is_empty(),
+            "{malformed:?}: the reader is asked nothing"
+        );
+    }
+}
+
+/// A segment short of the part's final deposit, on a network listed without a spelling of its asset, waits as the final
+/// deposit does (the clean review of #639, finding 6): `NoSpelling`, naming the network and the asset, which the core
+/// host writes as `outcome=waits reason=no_spelling` with both filled in; its reader is asked nothing.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_segment_before_the_final_deposit_on_a_listing_without_its_spelling_waits_and_says_why() {
+    use rutent_core_orch::segments::GradingOutcome;
+    let route = route(None);
+    let (catalogue, mut nets, books) = fixture_world();
+    nets.spellings.insert("co-ach".to_owned(), BTreeMap::new());
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("polygon", "acct-9", ("USDC", 6), D.1),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let w = withdrawal("tx-w", json!([piece(3, "book-w", "reserve-bank-co")]));
+    let graded = part.grade(
+        &mut grading(&catalogue, &nets, &books, &mut closing),
+        0,
+        "reserve-bank-co",
+        "tx-w",
+        &w,
+        W.1,
+    );
+    let short = Short::NoSpelling {
+        network: "co-ach".to_owned(),
+        asset: "COP".to_owned(),
+    };
+    assert_eq!(graded, Graded::Waits(short.clone()));
+    assert!(
+        asked_of(&nets, "co-ach").is_empty(),
+        "its reader is asked nothing"
+    );
+    assert_eq!(
+        GradingOutcome::of_short(&short),
+        GradingOutcome {
+            outcome: "waits",
+            reason: "no_spelling",
+            network: Some("co-ach".to_owned()),
+            asset: Some("COP".to_owned()),
+            why: None,
+        }
+    );
 }
 
 /// The exchange inside `ledger-in` settles on its provider's signed word, and once the value leaves the node on a
@@ -2233,7 +2529,10 @@ fn unreadable_network_waits_settles_nothing_and_closes_no_part() {
             &w,
             W.1,
         ),
-        Graded::Waits(Short::ReaderUnreadable(Unreadable::NotStarted))
+        Graded::Waits(Short::ReaderUnreadable {
+            network: "co-ach".to_owned(),
+            why: Unreadable::NotStarted,
+        })
     );
     assert!(
         closing.evidences("co-ach", "ach-77").is_none(),
@@ -2472,7 +2771,7 @@ fn exchange_and_ramp_operations_are_held_to_their_own_tuples_floors() {
     catalogue.add_public_node("polygon").unwrap();
     catalogue.publish_operator_module("wallet-module").unwrap();
     catalogue
-        .register_public_holding("polygon", "wallet-module")
+        .register_public_holding("polygon", "wallet-module", "polygon-holding")
         .unwrap();
     join_fixture(
         &mut catalogue,
@@ -3622,8 +3921,9 @@ fn private_node_record_listing_a_reversal_is_read() {
 /// What Core takes of an answer is a record of the node it asked about, from the provider it asked: an answer to another
 /// kind of question, another question, another node, another provider, a record of another maker's, or one listing a
 /// segment the question didn't ask about is none, whatever else it carries, and the answer that is to the question is
-/// taken, over a catalogue that holds its maker's advertisement (`REQ-ORD-41`, `T-020-58`, `T-020-67`).
-// verifies: REQ-ORD-41
+/// taken, over a catalogue that holds its maker's advertisement (`REQ-ORD-41`, `T-020-58`, `T-020-67`). An answer made
+/// for another deployment isn't its maker's here, signed though it is (`REQ-PRT-1`, `T-030-09`).
+// verifies: REQ-ORD-41, REQ-PRT-1
 #[test]
 fn answer_to_another_question_is_not_taken_as_a_private_node_record() {
     use rutent_contracts::provider_role::{InnerSegmentsMismatch, Operation as ProviderOperation};
@@ -3682,6 +3982,16 @@ fn answer_to_another_question_is_not_taken_as_a_private_node_record() {
         taken(&empty, at, &question, &good),
         Err(NotTaken::NotItsMakers(_))
     ));
+    // The same answer, and its record, made for another deployment: not its maker's here (`REQ-PRT-1`).
+    let other = serde_json::to_value(snapshot_support::other_deployment()).unwrap();
+    let elsewhere = answer(&|p| {
+        p["whole"]["deployment"] = other.clone();
+        p["record"]["deployment"] = other.clone();
+    });
+    assert!(matches!(
+        taken(&catalogue, at, &question, &elsewhere),
+        Err(NotTaken::NotItsMakers(_))
+    ));
     // An answer to another kind of question, whatever it carries.
     for other in [
         "result-status-query-not-known",
@@ -3731,4 +4041,839 @@ fn answer_to_another_question_is_not_taken_as_a_private_node_record() {
         &|p| p["record"]["statement"]["segments"][0]["transaction"] = "tx-not-asked".into(),
         InnerSegmentsMismatch::SegmentNotAsked,
     );
+}
+
+/// A route through a public node, `polygon`, whose holding account the operator registered at `0x…a1`: a withdrawal
+/// from `co-ach` leaves the value there, and a deposit from it reaches the route's destination on `base`.
+fn through_a_public_node() -> (Vec<Operation>, Catalogue) {
+    let usdc = json!({ "id": "USDC", "decimals": 6 });
+    let at = |node: Value| json!({ "node": node, "asset": usdc });
+    let op = |kind: &str, provider: &str, from: Value, to: Value| {
+        json!({ "kind": kind, "provider": provider, "from": at(from), "to": at(to), "amount_in": "1000",
+                "fee": { "asset": "USDC", "amount": "0" }, "amount_out": "1000", "figures": ["f-1"] })
+    };
+    let route = route(Some(json!([
+        op(
+            "withdrawal",
+            "reserve-bank-co",
+            json!({ "network": "co-ach" }),
+            json!("polygon")
+        ),
+        op(
+            "deposit",
+            "reserve-wallet",
+            json!("polygon"),
+            json!({ "network": "base" })
+        ),
+    ])));
+    let mut catalogue = catalogue(&[
+        ("reserve-bank-co", "bank-co", 3, &[]),
+        ("reserve-wallet", "wallet-co", 3, &[]),
+    ]);
+    catalogue.publish_operator_module("wallet-module").unwrap();
+    catalogue
+        .register_public_holding("polygon", "wallet-module", HOLDING)
+        .unwrap();
+    (route, catalogue)
+}
+
+/// The holding account's address at `polygon`.
+const HOLDING: &str = "0x00000000000000000000000000000000000000a1";
+
+/// A transaction hash in its canonical spelling.
+const HASH: &str = "0x4b1e0c9d7a2f3e8b6c5d4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d";
+
+/// `bytes`, a signed result, naming `hash` as its public transaction, signed again by `maker`.
+fn naming_its_public_transaction(maker: &str, bytes: &[u8], hash: &str) -> Vec<u8> {
+    let mut value: Value = serde_json::from_slice(bytes).unwrap();
+    value["statement"]["outcome"]["public_transaction"] =
+        json!({ "hash": hash, "log_position": 0 });
+    let envelope = snapshot_support::envelope(
+        &snapshot_support::deployment(),
+        RESULT_SHAPE,
+        maker,
+        2_000,
+        value["statement"].clone(),
+    );
+    snapshot_support::sign(envelope, &snapshot_support::statements_key(maker, 1))
+}
+
+/// Core asks a public network's reader for a segment's movement by what singles it out (`T-031-09`): the transaction
+/// its provider reported, the asset and the amount, and the address at its public end Core knows. The withdrawal leaves
+/// the value at the public `polygon`, so the address is the holding account's, which the operator registered; the
+/// deposit is the part's last, so it is the route's destination. Neither names an address it leaves: Core knows none.
+// verifies: REQ-ORD-39, DEC-28
+#[test]
+fn core_asks_a_movement_of_with_its_segments_reported_transaction_and_holding_account() {
+    let (route, catalogue) = through_a_public_node();
+    let nets = Networks::default();
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let mut closing = Closing::new();
+    for (place, (kind, provider)) in [
+        ("withdrawal", "reserve-bank-co"),
+        ("deposit", "reserve-wallet"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tx = format!("tx-{place}");
+        let bytes = naming_its_public_transaction(
+            provider,
+            &result(
+                kind,
+                provider,
+                &tx,
+                ("1000", "1000"),
+                ("USDC", "0"),
+                json!([piece(3, "book", provider)]),
+            ),
+            HASH,
+        );
+        let _ = part.try_grade(
+            &mut grading(&catalogue, &nets, &books, &mut closing),
+            place,
+            provider,
+            &tx,
+            &bytes,
+            "1000",
+        );
+        part.settled.borrow_mut().insert(place);
+    }
+    let reported = rutent_contracts::provider_role::PublicTransaction {
+        hash: HASH.to_owned(),
+        log_position: Some(0),
+    };
+    let asked = nets.asked.borrow();
+    let of = |tx: &str| {
+        asked
+            .iter()
+            .find(|(_, m)| m.transaction.as_str() == tx)
+            .cloned()
+            .unwrap_or_else(|| panic!("{tx} asked"))
+    };
+    assert_eq!(
+        of("tx-0"),
+        (
+            "polygon".to_owned(),
+            Matching {
+                transaction: id("tx-0"),
+                asset: id("USDC"),
+                amount: Amount::new("1000").unwrap(),
+                to: Some(id(HOLDING)),
+                from: None,
+                reported: Some(reported.clone()),
+            }
+        )
+    );
+    assert_eq!(
+        of("tx-1"),
+        (
+            "base".to_owned(),
+            Matching {
+                transaction: id("tx-1"),
+                asset: id("USDC"),
+                amount: Amount::new("1000").unwrap(),
+                to: Some(id("acct-9")),
+                from: None,
+                reported: Some(reported),
+            }
+        )
+    );
+    // Each is a question a reader can match by: an address, and the reported transaction.
+    assert!(asked.iter().all(|(_, m)| m.asked().is_some()));
+    // Without the reported transaction, the deposit names one address alone: no question a reader can match by, so
+    // Core asks none and the segment has no public match.
+    let mut without = of("tx-1").1;
+    without.reported = None;
+    assert_eq!(without.asked(), None);
+}
+
+/// Where several of a network's movements match a segment's question equally, its reader names them and ties none
+/// (`T-031-09` (7)): only that segment waits, as it does on an unreadable reader, settling nothing and graded nothing
+/// down, and Core raises it to the operator once, citing the segment's result, however often the segment is graded
+/// again, and not after a restart that lost Core's record. A segment on another network settles on.
+// verifies: REQ-ORD-39, DEC-13
+#[test]
+fn ambiguous_match_leaves_only_its_own_segment_waiting_and_raised() {
+    let (route, catalogue) = through_a_public_node();
+    let candidates = rutent_contracts::reader::Ambiguous {
+        candidates: vec![id(&format!("{HASH}:0")), id(&format!("{HASH}:2"))],
+        more: false,
+    };
+    let mut nets = Networks::default();
+    nets.ambiguous
+        .insert("polygon".to_owned(), candidates.clone());
+    nets.moved("co-ach", "tx-w", "ach-77", "ledger-in-holding", "COP", W.0);
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let mut ev = grading(&catalogue, &nets, &books, &mut closing);
+    let bytes = naming_its_public_transaction(
+        "reserve-bank-co",
+        &result(
+            "withdrawal",
+            "reserve-bank-co",
+            "tx-0",
+            ("1000", "1000"),
+            ("USDC", "0"),
+            json!([piece(3, "book", "reserve-bank-co")]),
+        ),
+        HASH,
+    );
+    let (mut channel, mut ids) = (
+        Channel {
+            raised: Vec::new(),
+            reaches: true,
+        },
+        Counter(0),
+    );
+    for _ in 0..2 {
+        let (graded, _) = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+        assert!(
+            matches!(
+                graded,
+                Graded::Waits(Short::ReaderUnreadable { why: Unreadable::Ambiguous(ref named), .. }) if *named == candidates
+            ),
+            "{graded:?}"
+        );
+        raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    }
+    assert_eq!(channel.raised.len(), 1, "raised once");
+    let raise = &channel.raised[0];
+    assert_eq!(
+        raise.difference,
+        Difference::AmbiguousMovement {
+            order: id("ord-1"),
+            segment: id("p1-s1"),
+            network: id("polygon"),
+            candidates,
+        }
+    );
+    assert_eq!(
+        raise.cites,
+        [result_of(&log, "p1-s1")],
+        "it cites the segment's result"
+    );
+    assert_eq!(raises_in(&log), [(raise.clone(), Outcome::Done {})]);
+    // Nothing settled on it.
+    assert!(!part.settled.borrow().contains(&0));
+
+    // A restart that lost Core's record: the log holds the raise, so grading again raises nothing more.
+    let mut rebuilt = Closing::recorded(&log.entries());
+    let mut again = grading(&catalogue, &nets, &books, &mut rebuilt);
+    let _ = part.try_grade(&mut again, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+    raise_now(&mut again, &log, &mut channel, &mut ids, 0).unwrap();
+    assert_eq!(channel.raised.len(), 1);
+
+    // Another order's segment on another network is graded as ever: its own movement settles it.
+    let other_log = Log::default();
+    let fixture = route_fixture();
+    let other = Part::new(
+        "ord-2",
+        &fixture,
+        end("polygon", "acct-9", ("USDC", 6), D.1),
+        &other_log,
+    );
+    let mut other_closing = Closing::new();
+    let w = withdrawal("tx-w", json!([piece(3, "book-w", "reserve-bank-co")]));
+    let (fixture_catalogue, _, fixture_books) = fixture_world();
+    settles(other.grade(
+        &mut grading(
+            &fixture_catalogue,
+            &nets,
+            &fixture_books,
+            &mut other_closing,
+        ),
+        0,
+        "reserve-bank-co",
+        "tx-w",
+        &w,
+        W.1,
+    ));
+}
+
+/// A segment whose evidence waits on a network no listing names (`REQ-CAT-22`, `UnlistedNetwork`) is raised to the operator
+/// once: advisory, moving nothing, the segment going on waiting, citing the segment's result, naming exactly the network
+/// grading read, however often the segment is graded again, and not again after a restart that lost Core's record. A
+/// network listed but not started raises nothing here (its own `ReaderNotStarted` is raised).
+// verifies: REQ-ORD-39, REQ-CAT-22
+#[test]
+fn a_wait_on_an_unlisted_network_is_raised_once_citing_the_segments_result() {
+    let (route, catalogue) = through_a_public_node();
+    let mut nets = Networks::default();
+    nets.unlisted.insert("polygon".to_owned());
+    nets.moved("co-ach", "tx-w", "ach-77", "ledger-in-holding", "COP", W.0);
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let mut ev = grading(&catalogue, &nets, &books, &mut closing);
+    let bytes = naming_its_public_transaction(
+        "reserve-bank-co",
+        &result(
+            "withdrawal",
+            "reserve-bank-co",
+            "tx-0",
+            ("1000", "1000"),
+            ("USDC", "0"),
+            json!([piece(3, "book", "reserve-bank-co")]),
+        ),
+        HASH,
+    );
+    let (mut channel, mut ids) = (
+        Channel {
+            raised: Vec::new(),
+            reaches: true,
+        },
+        Counter(0),
+    );
+    for _ in 0..2 {
+        let (graded, _) = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+        assert!(
+            matches!(
+                graded,
+                Graded::Waits(Short::ReaderUnreadable { why: Unreadable::NotListed, ref network }) if network == "polygon"
+            ),
+            "{graded:?}"
+        );
+        raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    }
+    assert_eq!(channel.raised.len(), 1, "raised once");
+    let raise = &channel.raised[0];
+    assert_eq!(
+        raise.difference,
+        Difference::UnlistedNetwork {
+            order: id("ord-1"),
+            segment: id("p1-s1"),
+            network: id("polygon"),
+        }
+    );
+    assert_eq!(
+        raise.cites,
+        [result_of(&log, "p1-s1")],
+        "it cites the segment's result"
+    );
+    assert_eq!(raises_in(&log), [(raise.clone(), Outcome::Done {})]);
+    assert!(
+        !part.settled.borrow().contains(&0),
+        "the segment still waits"
+    );
+
+    // A restart that lost Core's record: the log holds the raise, so grading again raises nothing more.
+    let mut rebuilt = Closing::recorded(&log.entries());
+    let mut again = grading(&catalogue, &nets, &books, &mut rebuilt);
+    let _ = part.try_grade(&mut again, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+    raise_now(&mut again, &log, &mut channel, &mut ids, 0).unwrap();
+    assert_eq!(channel.raised.len(), 1, "no second raise after a restart");
+
+    // Listed but not started: the wait raises nothing here.
+    let mut started = Networks::default();
+    started.unreadable.insert("polygon".to_owned());
+    started.moved("co-ach", "tx-w", "ach-77", "ledger-in-holding", "COP", W.0);
+    let other_log = Log::default();
+    let other = Part::new(
+        "ord-2",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &other_log,
+    );
+    let mut fresh = Closing::new();
+    let mut ev = grading(&catalogue, &started, &books, &mut fresh);
+    let (graded, _) = other.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+    assert!(
+        matches!(
+            graded,
+            Graded::Waits(Short::ReaderUnreadable {
+                why: Unreadable::NotStarted,
+                ..
+            })
+        ),
+        "{graded:?}"
+    );
+    raise_now(&mut ev, &other_log, &mut channel, &mut ids, 0).unwrap();
+    assert_eq!(channel.raised.len(), 1, "not started raises nothing here");
+}
+
+/// A network listed whose reader is waiting to start, and then delisted by a decided change, raises once from the delisting
+/// on: the wait while it was listed raises nothing here (its own `ReaderNotStarted` is raised), the first wait after the
+/// listing drops raises `UnlistedNetwork` once, and a later pass or a restart raises nothing more (`REQ-CAT-22`).
+// verifies: REQ-ORD-39, REQ-CAT-22
+#[test]
+fn a_network_delisted_while_the_segment_waits_raises_once_from_the_delisting_on() {
+    let (route, catalogue) = through_a_public_node();
+    let mut nets = Networks::default();
+    nets.unreadable.insert("polygon".to_owned());
+    nets.moved("co-ach", "tx-w", "ach-77", "ledger-in-holding", "COP", W.0);
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let bytes = naming_its_public_transaction(
+        "reserve-bank-co",
+        &result(
+            "withdrawal",
+            "reserve-bank-co",
+            "tx-0",
+            ("1000", "1000"),
+            ("USDC", "0"),
+            json!([piece(3, "book", "reserve-bank-co")]),
+        ),
+        HASH,
+    );
+    let (mut channel, mut ids) = (
+        Channel {
+            raised: Vec::new(),
+            reaches: true,
+        },
+        Counter(0),
+    );
+    let mut closing = Closing::new();
+    // Listed, its reader not started: waits, raises nothing here.
+    {
+        let mut ev = grading(&catalogue, &nets, &books, &mut closing);
+        let (graded, _) = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+        assert!(matches!(graded, Graded::Waits(_)), "{graded:?}");
+        raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    }
+    assert!(channel.raised.is_empty(), "nothing raised while listed");
+    // The listing drops: the next waits raise once.
+    nets.unreadable.clear();
+    nets.unlisted.insert("polygon".to_owned());
+    for _ in 0..3 {
+        let mut ev = grading(&catalogue, &nets, &books, &mut closing);
+        let (graded, _) = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+        assert!(
+            matches!(
+                graded,
+                Graded::Waits(Short::ReaderUnreadable {
+                    why: Unreadable::NotListed,
+                    ..
+                })
+            ),
+            "{graded:?}"
+        );
+        raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    }
+    assert_eq!(channel.raised.len(), 1, "one raise, recorded, never again");
+    assert_eq!(raises_in(&log).len(), 1);
+    // A restart: still no second one.
+    let mut rebuilt = Closing::recorded(&log.entries());
+    let mut ev = grading(&catalogue, &nets, &books, &mut rebuilt);
+    let _ = part.try_grade(&mut ev, 0, "reserve-bank-co", "tx-0", &bytes, "1000");
+    raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+    assert_eq!(channel.raised.len(), 1);
+}
+
+/// The fixture's route, as [`route`] reads it.
+fn route_fixture() -> Vec<Operation> {
+    route(None)
+}
+
+/// A customer's withdrawal from an outside network leaves the customer's own account, never the holding account of the
+/// operator's public node of the same name (the row review of #379, M1): Core names no address it leaves, so the
+/// question rests on the transaction the reserve reported, and the reader keeps the customer's transfer in it.
+// verifies: REQ-ORD-39, DEC-13
+#[test]
+fn customers_withdrawal_from_an_outside_network_is_asked_without_the_holding_address() {
+    let usdc = json!({ "id": "USDC", "decimals": 6 });
+    let at = |node: Value| json!({ "node": node, "asset": usdc });
+    let op = |kind: &str, provider: &str, from: Value, to: Value| {
+        json!({ "kind": kind, "provider": provider, "from": at(from), "to": at(to), "amount_in": "1000",
+                "fee": { "asset": "USDC", "amount": "0" }, "amount_out": "1000", "figures": ["f-1"] })
+    };
+    let route = route(Some(json!([
+        op(
+            "withdrawal",
+            "reserve-bank-co",
+            json!({ "network": "polygon" }),
+            json!("ledger-in")
+        ),
+        op(
+            "deposit",
+            "reserve-wallet",
+            json!("ledger-in"),
+            json!({ "network": "base" })
+        ),
+    ])));
+    // The operator's public node `polygon` holds value at its own address, and shares its name with the outside
+    // network the customer withdraws from.
+    let (_, catalogue) = through_a_public_node();
+    let nets = Networks::default();
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("base", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let bytes = naming_its_public_transaction(
+        "reserve-bank-co",
+        &result(
+            "withdrawal",
+            "reserve-bank-co",
+            "tx-0",
+            ("1000", "1000"),
+            ("USDC", "0"),
+            json!([piece(3, "book", "reserve-bank-co")]),
+        ),
+        HASH,
+    );
+    let _ = part.try_grade(
+        &mut grading(&catalogue, &nets, &books, &mut closing),
+        0,
+        "reserve-bank-co",
+        "tx-0",
+        &bytes,
+        "1000",
+    );
+    let asked = nets.asked.borrow();
+    let (network, matching) = asked
+        .iter()
+        .find(|(_, m)| m.transaction.as_str() == "tx-0")
+        .cloned()
+        .expect("the withdrawal asked");
+    assert_eq!(network, "polygon");
+    assert_eq!(
+        (matching.to.as_ref(), matching.from.as_ref()),
+        (None, None),
+        "the customer's account, not the holding account, sends a withdrawal"
+    );
+    assert!(matching.reported.is_some());
+    assert!(
+        matching.asked().is_some(),
+        "asked on the reported transaction alone"
+    );
+}
+
+// ---- F-020 Shape A: what a segment into a held public node keeps in the log (section 8.1a.3, F1) ----
+
+/// The held node's account, in canonical form.
+const HELD_ADDRESS: &str = "0x00000000000000000000000000000000000a11ce";
+
+/// The fixture's route with `ledger-in` a public node, its holding account registered by `hold`, and the withdrawal's
+/// movement tied to `destination` on the node's own network, graded by `pieces`: the segment's evidence.
+fn into_a_held_node(
+    hold: impl Fn(&mut Catalogue),
+    destination: &str,
+    pieces: Value,
+) -> Vec<(
+    String,
+    String,
+    EvidenceGrade,
+    String,
+    Option<PublicMovement>,
+)> {
+    into_a_node_declared(
+        hold,
+        &[("ledger-in", HELD_ADDRESS, "COP")],
+        destination,
+        pieces,
+    )
+}
+
+/// [`into_a_held_node`], the reserve `reserve-wallet` declaring `declared` as its holding accounts.
+fn into_a_node_declared(
+    hold: impl Fn(&mut Catalogue),
+    declared: &[(&str, &str, &str)],
+    destination: &str,
+    pieces: Value,
+) -> Vec<(
+    String,
+    String,
+    EvidenceGrade,
+    String,
+    Option<PublicMovement>,
+)> {
+    let route = route(None);
+    let mut catalogue = Catalogue::new();
+    catalogue.set_context(
+        snapshot_support::deployment(),
+        rutent_contracts::provider_role::VERSION,
+    );
+    catalogue.add_public_node("polygon").unwrap();
+    join_declaring(
+        &mut catalogue,
+        0,
+        ("reserve-bank-co", "bank-co", 1, &[]),
+        &[],
+    );
+    join_declaring(
+        &mut catalogue,
+        1,
+        ("exchange-a", "exchange-co", 3, &[]),
+        &[],
+    );
+    join_declaring(
+        &mut catalogue,
+        2,
+        ("reserve-wallet", "wallet-co", 1, &[]),
+        declared,
+    );
+    catalogue.add_public_node("ledger-in").unwrap();
+    hold(&mut catalogue);
+    let mut nets = Networks::default();
+    nets.moved("co-ach", "tx-w", "ach-77", "bank-side", "COP", W.0);
+    nets.moved("ledger-in", "tx-w", "in-77", destination, "COP", W.1);
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("polygon", "acct-9", ("USDC", 6), D.1),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let bytes = withdrawal("tx-w", pieces);
+    named(
+        &settles(part.grade(
+            &mut grading(&catalogue, &nets, &books, &mut closing),
+            0,
+            "reserve-bank-co",
+            "tx-w",
+            &bytes,
+            W.1,
+        ))
+        .1,
+    )
+}
+
+fn operator_held(catalogue: &mut Catalogue) {
+    catalogue.publish_operator_module("wallet-module").unwrap();
+    catalogue
+        .register_public_holding("ledger-in", "wallet-module", HELD_ADDRESS)
+        .unwrap();
+}
+
+fn reserve_held(catalogue: &mut Catalogue) {
+    catalogue
+        .register_reserve_holding("ledger-in", "reserve-wallet", HELD_ADDRESS, "COP")
+        .unwrap();
+}
+
+fn held_of(
+    entries: &[(
+        String,
+        String,
+        EvidenceGrade,
+        String,
+        Option<PublicMovement>,
+    )],
+) -> Option<rutent_contracts::core_internal::HeldAt> {
+    entries
+        .iter()
+        .filter_map(|(_, _, _, _, movement)| movement.as_ref())
+        .find_map(|m| m.held.as_deref().cloned())
+}
+
+fn on_the_record() -> Value {
+    json!([piece(1, "in-77", "ledger-in")])
+}
+
+/// Core compares the tied movement's own destination with the registered address, and keeps the holder where they are
+/// equal: an operator's module, or a reserve and its publisher (`REQ-CAT-23`, `REQ-ORD-33`).
+// verifies: REQ-CAT-23, REQ-ORD-33
+#[test]
+fn a_segment_into_a_held_node_keeps_the_holder_where_the_movements_own_destination_is_the_registered_address()
+ {
+    use rutent_contracts::core_internal::{HeldAt, Holder, RegisterText};
+    let held = held_of(&into_a_held_node(
+        operator_held,
+        HELD_ADDRESS,
+        on_the_record(),
+    ));
+    assert_eq!(
+        held,
+        Some(HeldAt {
+            node: id("ledger-in"),
+            address: RegisterText::new(HELD_ADDRESS).unwrap(),
+            holder: Holder::Operator {
+                reference: RegisterText::new("wallet-module").unwrap()
+            },
+        })
+    );
+    let held = held_of(&into_a_held_node(
+        reserve_held,
+        HELD_ADDRESS,
+        on_the_record(),
+    ));
+    assert_eq!(
+        held,
+        Some(HeldAt {
+            node: id("ledger-in"),
+            address: RegisterText::new(HELD_ADDRESS).unwrap(),
+            holder: Holder::Reserve {
+                owner: id("reserve-wallet"),
+                publisher: id("wallet-co")
+            },
+        })
+    );
+}
+
+/// R2-1: the reader's echo of the question's `to` is never compared. Here the reader answers a movement whose own
+/// destination is another address, and nothing is kept; nor where the evidence is no public record.
+// verifies: REQ-CAT-23, REQ-ORD-33
+#[test]
+fn a_movement_to_another_address_or_a_statement_keeps_no_holder() {
+    let elsewhere = "0x00000000000000000000000000000000000b0b00";
+    assert_eq!(
+        held_of(&into_a_held_node(reserve_held, elsewhere, on_the_record())),
+        None,
+        "a movement tied to another address"
+    );
+    assert_eq!(
+        held_of(&into_a_held_node(
+            reserve_held,
+            HELD_ADDRESS,
+            json!([piece(3, "book-w", "reserve-bank-co")])
+        )),
+        None,
+        "the provider's statement alone"
+    );
+}
+
+/// A node held by neither list keeps nothing: the held is written only where a registered account is compared (C1).
+// verifies: REQ-CAT-23
+#[test]
+fn a_segment_into_a_node_with_no_holding_account_keeps_no_holder() {
+    assert_eq!(
+        held_of(&into_a_held_node(|_| {}, HELD_ADDRESS, on_the_record())),
+        None
+    );
+}
+
+/// B1: the reviewer's scenario at closing. A node moved into the reserve register at an address its owner never
+/// declares (or declares for another node) is not a holding in force: the segment into it keeps no holder, so no
+/// `Reserve` is ever written for value the reserve doesn't have.
+// verifies: REQ-CAT-23, REQ-CAT-6
+#[test]
+fn a_reserve_entry_its_owner_does_not_declare_keeps_no_holder() {
+    for declared in [
+        &[][..],
+        &[("elsewhere", HELD_ADDRESS, "COP")][..],
+        &[(
+            "ledger-in",
+            "0x00000000000000000000000000000000000b0b00",
+            "COP",
+        )][..],
+        &[("ledger-in", HELD_ADDRESS, "EURC")][..],
+    ] {
+        assert_eq!(
+            held_of(&into_a_node_declared(
+                reserve_held,
+                declared,
+                HELD_ADDRESS,
+                on_the_record()
+            )),
+            None,
+            "{declared:?}"
+        );
+    }
+    // Declared exactly, it keeps the reserve as holder.
+    assert!(
+        held_of(&into_a_node_declared(
+            reserve_held,
+            &[("ledger-in", HELD_ADDRESS, "COP")],
+            HELD_ADDRESS,
+            on_the_record()
+        ))
+        .is_some()
+    );
+}
+
+/// One movement into the node, claimed by two orders' withdrawals: it backs the first alone (one movement evidences
+/// one segment), so the second is graded on its provider's word and keeps no holder, however the destination reads
+/// (`REQ-ORD-38`, `REQ-CAT-23`). The first keeps the reserve as holder.
+// verifies: REQ-CAT-23, REQ-ORD-38
+#[test]
+fn a_movement_another_order_took_backs_no_holder_for_the_second() {
+    let route = route(None);
+    let mut catalogue = Catalogue::new();
+    catalogue.set_context(
+        snapshot_support::deployment(),
+        rutent_contracts::provider_role::VERSION,
+    );
+    catalogue.add_public_node("polygon").unwrap();
+    join_declaring(
+        &mut catalogue,
+        0,
+        ("reserve-bank-co", "bank-co", 1, &[]),
+        &[],
+    );
+    join_declaring(
+        &mut catalogue,
+        1,
+        ("exchange-a", "exchange-co", 3, &[]),
+        &[],
+    );
+    join_declaring(
+        &mut catalogue,
+        2,
+        ("reserve-wallet", "wallet-co", 1, &[]),
+        &[("ledger-in", HELD_ADDRESS, "COP")],
+    );
+    catalogue.add_public_node("ledger-in").unwrap();
+    reserve_held(&mut catalogue);
+    let mut nets = Networks::default();
+    for tx in ["tx-w1", "tx-w2"] {
+        nets.moved("co-ach", tx, "ach-77", "bank-side", "COP", W.0);
+        nets.moved("ledger-in", tx, "in-77", HELD_ADDRESS, "COP", W.1);
+    }
+    let books = Kept::default();
+    let log = Log::default();
+    let mut closing = Closing::new();
+    let held: Vec<_> = [("ord-1", "tx-w1"), ("ord-2", "tx-w2")]
+        .into_iter()
+        .map(|(order, tx)| {
+            let part = Part::new(
+                order,
+                &route,
+                end("polygon", "acct-9", ("USDC", 6), D.1),
+                &log,
+            );
+            let bytes = withdrawal(tx, on_the_record());
+            held_of(&named(
+                &settles(part.grade(
+                    &mut grading(&catalogue, &nets, &books, &mut closing),
+                    0,
+                    "reserve-bank-co",
+                    tx,
+                    &bytes,
+                    W.1,
+                ))
+                .1,
+            ))
+        })
+        .collect();
+    assert!(
+        matches!(
+            held[0].as_ref().map(|h| &h.holder),
+            Some(rutent_contracts::core_internal::Holder::Reserve { .. })
+        ),
+        "{held:?}"
+    );
+    assert_eq!(held[1], None, "the second order's segment keeps no holder");
 }

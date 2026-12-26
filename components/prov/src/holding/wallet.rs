@@ -472,6 +472,7 @@ impl WalletHolding {
                 amount: units.to_string(),
                 dry_run: false,
                 inputs,
+                funding: None,
             })
         };
         // The wallet's signed answer, as the platform passed it on: a route handed on keeps it as the holding
@@ -519,7 +520,8 @@ impl Holdings {
     /// (`REQ-CAT-23`). The wallet must be a module the operator publishes, as the catalogue records
     /// ([`Catalogue::publish_operator_module`]), never a provider's (`T-016-04`); the platform must run it, admitted
     /// on the operator's own signed release and accepted; and the node must be on the operator's public list. The
-    /// way to the account is recorded in the catalogue. Nothing is registered otherwise.
+    /// way to the account, and its `address` on the node's network (`T-031-09`), are recorded in the catalogue.
+    /// Nothing is registered otherwise.
     pub fn register<W: World>(
         &mut self,
         catalogue: &mut Catalogue,
@@ -527,6 +529,7 @@ impl Holdings {
         node: &str,
         provider: &str,
         asset: &str,
+        address: &str,
     ) -> Result<(), RegisterError> {
         if asset.trim().is_empty() {
             return Err(RegisterError::BlankAsset);
@@ -547,7 +550,7 @@ impl Holdings {
             });
         }
         catalogue
-            .register_public_holding(node, provider)
+            .register_public_holding(node, provider, address)
             .map_err(RegisterError::Node)?;
         self.accounts
             .insert(node.to_owned(), WalletHolding::new(node, asset, provider));

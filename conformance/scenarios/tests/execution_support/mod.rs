@@ -158,6 +158,18 @@ pub fn quoted(core: &mut Core, request: OrderRequest) -> (Id, Told) {
     (order, told)
 }
 
+/// Where each listed network stands with Core's adapter, for a failure's message: a red run that couldn't read a
+/// network says which one and why (`T-032-06`: a CI run failed with only `NoRouteRightNow`).
+pub fn reader_standings(core: &Core) -> String {
+    let readers = core.readers();
+    readers
+        .listed()
+        .keys()
+        .map(|network| format!("{network}: {:?}", readers.standing(network)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The order `request` opens, quoted and accepted by the customer; not run.
 pub fn accepted(core: &mut Core, request: OrderRequest) -> Id {
     let (order, told) = quoted(core, request);
@@ -166,7 +178,7 @@ pub fn accepted(core: &mut Core, request: OrderRequest) -> Id {
         ..
     } = told
     else {
-        panic!("the order is quoted: {told:?}");
+        panic!("the order is quoted: {told:?}; {}", reader_standings(core));
     };
     core.accept(&kit::customer(), &order, &digest)
         .expect("accepted");

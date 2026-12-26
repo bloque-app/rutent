@@ -223,6 +223,7 @@ pub fn judge_call(
             | OperationKind::StatusQuery
             | OperationKind::Hold
             | OperationKind::InnerSegmentsQuery
+            | OperationKind::HandOnStart
     );
     let naming = routes
         .naming(asked.transaction, asked.caller, asked.callee, asked.kind)

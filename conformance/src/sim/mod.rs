@@ -15,8 +15,8 @@
 //!   book entry ([`Entry`]) the operation made, if it made one.
 //!
 //! **Where the books live.** A provider's process dies at its deadline, and again when it crashes, and a module that
-//! kept its books in its own memory would lose them there. The WIT world has no state write (`F-013`'s notes), so a
-//! simulated provider's books are a journal of [`Entry`] the platform's world keeps under [`BOOK_KEY`], one per
+//! kept its books in its own memory would lose them there. The WIT world's `state` interface has a conditional
+//! write (`binding.wit`), which this simulation does not use, so a simulated provider's books are a journal of [`Entry`] the platform's world keeps under [`BOOK_KEY`], one per
 //! operation that changed them. The module's outside part writes each entry by calling the provider's own backend,
 //! the rail it declares, which is an outbound call the platform records (`REQ-MDL-8`), and reads the journal back
 //! through the platform's state read. A module that finds the journal longer than what it has applied replays it
@@ -382,6 +382,9 @@ pub const GROSS_FEE: u128 = 5_000;
 /// - `sim-reserve-gross` charges [`GROSS_FEE`] on each movement, quoted, and reports gross (`T-024-13`): it states
 ///   giving out what it took in, its charge within it, so what arrives is that less the charge.
 /// - `sim-reserve-gross-charging` is that, charging 7 beyond what it quoted.
+/// - `sim-duo-in-proof` and `sim-duo-out-proof` are `sim-duo-in` and `sim-duo-out` on a public ledger of their own,
+///   `sim-duo-in-proof-ledger`, the first declaring a public record: a two-party world whose withdrawal its provider
+///   may evidence at grade 1.
 ///
 /// Two groups of providers that reach one another's nodes (`T-024-04`), each of one publisher where it has a private
 /// node (a private node is its publisher's alone) and its public nodes on the operator's list. The first is a route
@@ -392,7 +395,9 @@ pub const GROSS_FEE: u128 = 5_000;
 /// - `sim-join-exchange`, at that node, from COP to USD, a statement by its publisher;
 /// - `sim-join-ramp`, from that node to the public node `sim-join-chain`, in USD, charging nothing and declaring
 ///   600 seconds; `sim-join-ramp-quick`, the same tuple at 5 000 a transfer and 30 seconds; `sim-join-ramp-steps`,
-///   the first with internal steps (`REQ-CAT-21`);
+///   the first with internal steps (`REQ-CAT-21`); `sim-join-ramp-proof`, the quick one declaring a public record, so
+///   its own answer can back a done at grade 1 (`REQ-AUZ-4`), but only once its movement is recorded on the network:
+///   its answer names the movement, and grade 1 counts only where the network's reader ties it;
 /// - `sim-join-out`, a reserve in USD between that public node and its own bank;
 /// - `sim-join-cashier`, a reserve of the same publisher at the public node that declares no private node (`T-020-58`).
 ///
@@ -447,6 +452,14 @@ pub fn shape_of(provider: &str) -> Shape {
             settles_in: Some(30),
             ..join("sim-join-ledger")
         },
+        "sim-join-ramp-proof" => Shape {
+            asset: Some("USD".to_owned()),
+            outer: Some("sim-join-chain".to_owned()),
+            fee: 5_000,
+            settles_in: Some(30),
+            grade: Some(EvidenceGrade::PublicRecord),
+            ..join("sim-join-ledger")
+        },
         "sim-join-out" => Shape {
             asset: Some("USD".to_owned()),
             node: Some("sim-join-chain".to_owned()),
@@ -490,6 +503,15 @@ pub fn shape_of(provider: &str) -> Shape {
             publisher: Some("sim-pair-b-publisher".to_owned()),
             ..Shape::default()
         },
+        // The standalone test deployment's reserve (`sim-reserve-settled`): its ledger `sim-reserve-ledger` is the operator's public
+        // node, which a reader serves, and only its bank rail `sim-reserve-bank` is its publisher's declared-private node,
+        // so a withdrawal into the ledger and a deposit out of it are both recorded on the ledger's network
+        // (`SIM-SETTLED-STANDALONE`, `REQ-ORD-33`).
+        "sim-reserve-settled" => Shape {
+            public_node: true,
+            rail_private: true,
+            ..Shape::default()
+        },
         // A reserve out of the joined route's public node whose bank rail its publisher declares private, with no
         // public record of its own (`sim-join-out-private`); and one whose rail has no public record and is declared
         // by no one (`sim-join-out-silent`), which no route can end in (`AC-34`).
@@ -505,6 +527,16 @@ pub fn shape_of(provider: &str) -> Shape {
         // ledger `sim-duo-in-ledger`, which the operator lists public, and `sim-duo-out` between that ledger and its own
         // bank, so a route withdraws at the one and deposits at the other and its order involves two parties.
         "sim-duo-in" => Shape {
+            public_node: true,
+            ..Shape::default()
+        },
+        "sim-duo-in-proof" => Shape {
+            public_node: true,
+            grade: Some(rutent_contracts::provider_role::EvidenceGrade::PublicRecord),
+            ..Shape::default()
+        },
+        "sim-duo-out-proof" => Shape {
+            node: Some("sim-duo-in-proof-ledger".to_owned()),
             public_node: true,
             ..Shape::default()
         },
@@ -600,6 +632,10 @@ pub fn shape_of(provider: &str) -> Shape {
         },
         "sim-reserve-holding" => Shape {
             holds: true,
+            ..Shape::default()
+        },
+        "sim-reserve-starting" => Shape {
+            starts: true,
             ..Shape::default()
         },
         "sim-reserve-holding-briefly" => Shape {
@@ -722,9 +758,24 @@ pub struct Behaviour {
     pub unknown_then_fails: bool,
     /// On a dry run it accepts, the terms it hands back for the tuple asked: its own statement, nested in its answer,
     /// which the platform signs with its key (provider-role 4.0.0, `REQ-QTE-6`, `T-020-56`), stating this fee formula.
-    /// A reserve's or a ramp's tuple alone, whose two ends hold one asset: an exchange's sets a rate, whose slippage
-    /// regime the stand-in doesn't state. Nothing on a real operation, a refusal or another question.
+    /// Nothing on a real operation, a refusal or another question.
     pub terms: Option<rutent_contracts::provider_role::FeeFormula>,
+    /// Moves value on a public network and names no public transaction for it (`T-031-09`): a defect certification
+    /// catches, so the segment has no public match unless its question names both addresses. Written only when set, so
+    /// a journal of ordinary operations stays within the outside message (`REQ-MDL-11`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unreported: bool,
+    /// Names this public transaction's hash as its own (`T-031-09`): a provider reporting a transfer another segment
+    /// made, which the network's reader verifies and Core's rule that one movement evidences one segment stops. Written
+    /// only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reports: Option<String>,
+    /// The payer instruction a reserve's withdrawal hands the payer (provider-role 5.0.0), the one its module created
+    /// for the order: on a withdrawal that isn't a dry run, at its result's top beside its outcome; on a status query,
+    /// in the result it nests, which then says the withdrawal still waits on the payer (outcome unknown). Its result,
+    /// or its answer, is signed with it in, as any. Written only when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub payer_instruction: Option<rutent_contracts::provider_role::PayerInstruction>,
 }
 
 impl Behaviour {
@@ -875,6 +926,8 @@ pub struct Simulated {
     seen: BTreeSet<String>,
     /// The entries its books hold, in order: what a rebuild replays.
     log: Vec<Entry>,
+    /// The sessions the world named, which it was told of ([`Simulated::open_sessions`]).
+    opened: BTreeSet<String>,
 }
 
 impl Simulated {
@@ -888,6 +941,7 @@ impl Simulated {
             applied: 0,
             seen: BTreeSet::new(),
             log: Vec::new(),
+            opened: BTreeSet::new(),
         }
     }
 
@@ -901,7 +955,38 @@ impl Simulated {
     pub fn open_sessions(&mut self, sessions: &[String]) {
         for session in sessions {
             self.provider.open_session(session);
+            self.opened.insert(session.clone());
         }
+    }
+
+    /// Answers `operation` as `behaviour` says ([`Simulated::answer`]), the holder's register standing as the world
+    /// holds it: `sessions`, the sessions it issued, which the provider is told of first.
+    ///
+    /// Where the world names no session, as a production world, such as the core host's, holds no such state
+    /// (`T-030-16`, the engineer's ruling item 11), a withdrawal's session is taken as the holder's for that operation
+    /// only: the provider is told of it, answers, and forgets it, so nothing is kept between operations. A withdrawal
+    /// that names no session is answered as before, its dry run refused; and where the world names sessions, a session
+    /// it doesn't name is another session, refused as the role suite's probe expects (`REQ-CAT-4`).
+    pub fn answer_in(
+        &mut self,
+        operation: &Statement<Operation>,
+        behaviour: &Behaviour,
+        sessions: &[String],
+    ) -> Answer {
+        self.open_sessions(sessions);
+        let taken = match &operation.statement {
+            Operation::Withdrawal(w) if sessions.is_empty() => w.session.clone(),
+            _ => None,
+        }
+        .filter(|session| *session != self.context.session && !self.opened.contains(session));
+        if let Some(session) = &taken {
+            self.provider.open_session(session);
+        }
+        let answer = self.answer(operation, behaviour);
+        if let Some(session) = &taken {
+            self.provider.close_session(session);
+        }
+        answer
     }
 
     /// Its advertisement, as the stand-in signs it.
@@ -974,6 +1059,7 @@ impl Simulated {
         self.provider = self.spec.make(&self.context);
         self.seen.clear();
         self.log.clear();
+        self.opened.clear();
         for entry in entries {
             self.answer(&entry.operation, &entry.behaviour);
         }
@@ -1006,6 +1092,13 @@ impl Simulated {
                     let mut stated =
                         serde_json::to_value(result.statement()).expect("a result serialises");
                     made_now(&mut stated, &operation.made_at);
+                    if let Some(instruction) = &behaviour.payer_instruction
+                        && stated["statement"]["kind"] == "withdrawal"
+                    {
+                        stated["statement"]["outcome"] = json!({ "status": "unknown" });
+                        stated["statement"]["payer_instruction"] =
+                            serde_json::to_value(instruction).expect("an instruction serialises");
+                    }
                     json!({ "status": "answered", "result": stated })
                 }
                 None => json!({ "status": "not_known" }),
@@ -1049,6 +1142,17 @@ impl Simulated {
                 ))
                 .expect("a result serialises"),
             };
+            return Answer {
+                body: serde_json::to_vec(&body).expect("a result serialises"),
+                entry: None,
+                movements: Vec::new(),
+            };
+        }
+        // A hand-on start request moves nothing: the reserve that holds the value starts the linked order's route from it,
+        // with its own record of exactly the request's fields and a reference of its own, nested in its answer for the
+        // platform to sign; a reserve that doesn't says it holds no such value (Shape A, `REQ-ORD-16`).
+        if let Operation::HandOnStart(q) = &operation.statement {
+            let body = self.hand_on_start(operation, q);
             return Answer {
                 body: serde_json::to_vec(&body).expect("a result serialises"),
                 entry: None,
@@ -1120,6 +1224,14 @@ impl Simulated {
             deliver(&mut body, behaviour.delivery);
         }
         show_fault(&mut body, behaviour.fault);
+        if let Some(instruction) = &behaviour.payer_instruction
+            && matches!(operation.statement, Operation::Withdrawal(_))
+            && real_movement(&operation.statement)
+        {
+            body["payer_instruction"] =
+                serde_json::to_value(instruction).expect("an instruction serialises");
+        }
+        valid_from_the_question(&mut body, &operation.made_at);
         if let Some(fee) = &behaviour.terms {
             self.hand_back_terms(operation, &mut body, fee);
         }
@@ -1140,9 +1252,14 @@ impl Simulated {
         if movements.is_empty()
             && !behaviour.unrecorded
             && changed
-            && shape_of(&self.spec.provider).rail_private
             && let rutent_contracts::provider_role::Operation::Deposit(deposit) =
                 &operation.statement
+            && (shape_of(&self.spec.provider).rail_private
+                || the_rail_is_private_and_the_ledger_is_public(
+                    Some(&self.provider.advertisement().into_statement().statement),
+                    &deposit.destination.network,
+                    &deposit.origin,
+                ))
         {
             let mut into = deposit.clone();
             into.destination.network.clone_from(&deposit.origin);
@@ -1155,6 +1272,18 @@ impl Simulated {
         if behaviour.charge_misplaced {
             misplace_the_charge(&operation.statement, &body, &mut movements);
         }
+        let would = movements_made(
+            &operation.statement,
+            &body,
+            Some(&self.provider.advertisement().into_statement().statement),
+        );
+        name_the_public_transaction(
+            &operation.statement,
+            &mut body,
+            &would,
+            !movements.is_empty(),
+            (behaviour.unreported, behaviour.reports.as_deref()),
+        );
         let leaked = armed && !consumed;
         let entry = changed.then(|| Entry {
             operation: operation.clone(),
@@ -1262,6 +1391,53 @@ impl Simulated {
         })
     }
 
+    /// The answer to a hand-on start request: the reserve's own record of the start where it starts routes, is the
+    /// reserve asked, and holds the value the request names, with a reference of its own for the transaction asked;
+    /// `not_held` otherwise. The reserve keeps its books by the transaction of each operation it carried out (design
+    /// note 8.4.2), so it holds the value only where `into` is one it served: a request that names the segment's id,
+    /// or any transaction it never ran, is `not_held`. Nothing of the request is taken on trust.
+    fn hand_on_start(
+        &self,
+        operation: &Statement<Operation>,
+        request: &rutent_contracts::provider_role::HandOnStart,
+    ) -> Value {
+        let starts = self.spec.role == Role::Reserve
+            && shape_of(&self.spec.provider).starts
+            && request.provider == self.spec.provider
+            && self.seen.contains(&request.into);
+        let outcome = if starts {
+            let mut record = serde_json::json!({
+                "transaction": request.transaction,
+                "provider": request.provider,
+                "node": request.node,
+                "asset": request.asset,
+                "amount": request.amount,
+                "from_order": request.from_order,
+                "into": request.into,
+                "to_order": request.to_order,
+                "reference": format!("{}-start-{}", self.spec.provider, request.transaction),
+            });
+            if let Some(account) = &request.account {
+                record["account"] = account.clone().into();
+            }
+            serde_json::json!({
+                "status": "started",
+                "record": self.nested(
+                    operation,
+                    rutent_contracts::provider_role::RESERVE_RECORD_SHAPE,
+                    record,
+                ),
+            })
+        } else {
+            serde_json::json!({ "status": "refused", "refusal": { "class": "not_held" } })
+        };
+        serde_json::json!({
+            "kind": "hand_on_start",
+            "transaction": request.transaction,
+            "outcome": outcome,
+        })
+    }
+
     /// The reserve's hold of what `request` asks, where it declares that it answers hold requests and is the reserve
     /// asked; `None` otherwise.
     fn hold(
@@ -1317,7 +1493,7 @@ impl Simulated {
     }
 
     /// The tuple a dry run asks about, as terms name it: the provider, and each end's node with its asset in its unit
-    /// there, as the provider advertises it. A reserve's withdrawal or deposit, or a ramp's transfer; `None` for any
+    /// there, as the provider advertises it. A reserve's withdrawal or deposit, a ramp's transfer, or an exchange's conversion; `None` for any
     /// other operation, a real one, or a tuple it doesn't advertise.
     fn tuple_asked(&self, operation: &Operation) -> Option<Value> {
         use rutent_contracts::provider_role::NodeRef;
@@ -1342,6 +1518,24 @@ impl Simulated {
                     "provider": self.spec.provider,
                     "from": end(o.origin.clone().into(), &o.asset, tuple.decimals.origin),
                     "to": end(o.destination.clone().into(), &o.asset, tuple.decimals.destination),
+                }));
+            }
+            // A conversion at the exchange's node: the tuple's two ends are both at it, in the assets taken in and given
+            // out, each in its unit there (`T-030-16`, the review of #453, M1: Core prices an exchange's tuple from
+            // signed terms alone).
+            Operation::Conversion(c) if c.dry_run => {
+                let tuple = advertised
+                    .offers
+                    .exchange
+                    .as_ref()?
+                    .tuples
+                    .iter()
+                    .find(|t| t.node == c.node && t.from.id == c.from && t.to.id == c.to)?;
+                let node = serde_json::to_value(NodeRef::Inner(c.node.clone())).ok()?;
+                return Some(serde_json::json!({
+                    "provider": self.spec.provider,
+                    "from": end(node.clone(), &c.from, tuple.from.decimals),
+                    "to": end(node, &c.to, tuple.to.decimals),
                 }));
             }
             _ => return None,
@@ -1494,6 +1688,25 @@ fn later_by(time: &str, seconds: u64) -> Option<String> {
     ))
 }
 
+/// How long a dry run's answer holds from its question, where the stand-in's own fixed validity has passed by then.
+pub const DRY_RUN_VALID_SECONDS: u64 = 3_600;
+
+/// Holds a dry run's answer valid from its question (`T-030-16`, part 4a): the stand-ins state a fixed `valid_until`,
+/// which a question asked after it, on a deployment's own clock rather than a scenario's, would find already passed, and
+/// no quote could be made from it. Where the answer's validity ends before `asked`, the question's time, it ends
+/// [`DRY_RUN_VALID_SECONDS`] after it; a question asked before the fixed time, as every scenario's is, keeps it.
+fn valid_from_the_question(body: &mut Value, asked: &str) {
+    let Some(valid_until) = body["outcome"]["valid_until"].as_str() else {
+        return;
+    };
+    if let (Some(until), Some(at)) = (seconds_of(valid_until), seconds_of(asked))
+        && until < at
+        && let Some(later) = later_by(asked, DRY_RUN_VALID_SECONDS)
+    {
+        body["outcome"]["valid_until"] = later.into();
+    }
+}
+
 /// `amount` less `bps` basis points of it, where it is a number.
 fn short_of(amount: &str, bps: u16) -> Option<String> {
     let whole = amount.parse::<u128>().ok()?;
@@ -1568,8 +1781,67 @@ fn deliver(body: &mut Value, delivery: Delivery) {
     }
 }
 
+/// The simulated network's hash of the transaction an operation ran under (`T-031-09`): the on-chain transaction its
+/// provider names as its public transaction, in the canonical spelling.
+pub fn public_hash(transaction: &str) -> String {
+    crate::role::stand_in::transaction_hash(transaction)
+}
+
+/// The id of the `n`th movement, counted from zero, the operation run under `transaction` made on a public network: its
+/// transaction's hash and the movement's position among its logs, the canonical spelling an EVM network's reader gives
+/// (`T-031-03`, `T-031-09`).
+pub fn movement_id(transaction: &str, n: usize) -> String {
+    format!("{}:{n}", public_hash(transaction))
+}
+
+/// A public node's holding account's address on its network, as the simulated world registers it and its stand-ins
+/// deliver to it (`T-031-09`): the node's own name, which no other node's account holds.
+pub fn holding_address(node: &str) -> String {
+    node.to_owned()
+}
+
+/// Names, in a succeeded result, the on-chain transaction its movements on a public network are in (`T-031-09`):
+/// [`public_hash`] of the operation's transaction, which the world's movements' ids are under, in place of what the
+/// stand-in named. A result that moved nothing on a public network names none, and one whose behaviour leaves it
+/// unreported (a provider's defect certification catches) names none either; one whose behaviour reports another's
+/// names that. A reversal names the one its value came back under.
+fn name_the_public_transaction(
+    operation: &Operation,
+    body: &mut Value,
+    would: &[Movement],
+    recorded: bool,
+    (unreported, reports): (bool, Option<&str>),
+) {
+    let Some(outcome) = body.get_mut("outcome").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if outcome.get("status").and_then(Value::as_str) != Some("succeeded") {
+        return;
+    }
+    let reversal = matches!(operation, Operation::Reversal(_));
+    let moved = reversal || recorded || !would.is_empty();
+    if let Some(hash) = reports {
+        outcome.insert(
+            "public_transaction".to_owned(),
+            serde_json::json!({ "hash": hash }),
+        );
+        return;
+    }
+    match transaction_of(operation) {
+        Some(transaction) if moved && !unreported => {
+            outcome.insert(
+                "public_transaction".to_owned(),
+                serde_json::json!({ "hash": public_hash(&transaction) }),
+            );
+        }
+        _ => {
+            outcome.remove("public_transaction");
+        }
+    }
+}
+
 /// The movements on public networks an operation made, from its result: none unless it succeeded. A result with
-/// several evidence pieces made as many movements, `{transaction}.{n}` each, which split what it moved. What the
+/// several evidence pieces made as many movements in one transaction, [`movement_id`] each, which split what it moved. What the
 /// network moved is what a public node saw: value entering a reserve from a public network is what entered, its
 /// charge included (`amount_in`); value leaving onto one is what arrives, a gross segment's `amount_out` less its
 /// charge. Without the advertisement's terms a tuple counts as net.
@@ -1610,26 +1882,43 @@ pub fn movements_made(
     let operation_json = serde_json::to_value(operation).expect("an operation serialises");
     let text = |name: &str| operation_json[name].as_str().unwrap_or_default().to_owned();
     let (network, destination, asset) = match operation {
+        // A withdrawal from a rail its publisher declares private into a ledger that is a public node enters the
+        // network of the node's own name (the network its movement is read on, `REQ-CAT-22`), at the node's holding
+        // account; one from a public rail is on that rail.
+        Operation::Withdrawal(w)
+            if the_rail_is_private_and_the_ledger_is_public(
+                advertisement,
+                &w.origin.network,
+                &w.destination,
+            ) =>
+        {
+            (
+                w.destination.clone(),
+                holding_address(&w.destination),
+                w.asset.clone(),
+            )
+        }
         Operation::Withdrawal(w) => (
             w.origin.network.clone(),
             format!("{}-ledger", text("provider")),
             w.asset.clone(),
         ),
+        // A deposit to a beneficiary delivers to it; one that leaves the value at a public node delivers it to the
+        // node's holding account (`T-031-09`).
         Operation::Deposit(d) => (
             d.destination.network.clone(),
             d.inputs
                 .get("beneficiary.bank_account")
                 .or_else(|| d.inputs.get("beneficiary.address"))
                 .cloned()
-                .unwrap_or_else(|| format!("{}-beneficiary", text("provider"))),
+                .unwrap_or_else(|| holding_address(&d.destination.network)),
             d.asset.clone(),
         ),
+        // A transfer leaves the value at a node, never at the route's end, which only a part's final deposit reaches
+        // (`DEC-13`): it delivers it to the node's holding account (`T-031-09`).
         Operation::Transfer(t) => (
             t.destination.clone(),
-            t.inputs
-                .get("beneficiary.address")
-                .cloned()
-                .unwrap_or_else(|| format!("{}-beneficiary", text("provider"))),
+            holding_address(&t.destination),
             t.asset.clone(),
         ),
         Operation::Conversion(c) => (
@@ -1649,11 +1938,7 @@ pub fn movements_made(
     (0..pieces)
         .map(|i| Movement {
             network: network.clone(),
-            id: if pieces == 1 {
-                transaction.clone()
-            } else {
-                format!("{transaction}.{}", i + 1)
-            },
+            id: movement_id(&transaction, i),
             destination: destination.clone(),
             asset: asset.clone(),
             amount: if i + 1 == pieces {
@@ -1664,6 +1949,19 @@ pub fn movements_made(
             .to_string(),
         })
         .collect()
+}
+
+/// Whether `advertisement` declares `rail` a private node and `ledger` none: a reserve whose bank rail has no public record
+/// and whose ledger is the operator's public node, so the movement into or out of the ledger is the one network the
+/// ledger names records.
+fn the_rail_is_private_and_the_ledger_is_public(
+    advertisement: Option<&rutent_contracts::provider_role::Advertisement>,
+    rail: &str,
+    ledger: &str,
+) -> bool {
+    advertisement.is_some_and(|ad| {
+        ad.private_nodes.iter().any(|n| n == rail) && !ad.private_nodes.iter().any(|n| n == ledger)
+    })
 }
 
 /// One segment a provider on a private node served inside it, as its publisher records it (`REQ-ORD-41`, `DEC-24`):

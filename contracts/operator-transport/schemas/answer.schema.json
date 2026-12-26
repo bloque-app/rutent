@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:operator-transport:answer",
+  "title": "Operator transport answer",
+  "description": "What a call answers: 200 with `done`, `not_done` or `withheld`, or a refusal (400, 403, 404, 503) with `refused` and why.",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "done"
+      ],
+      "properties": {
+        "done": {
+          "description": "The entry point carried the call out; the call's own result (catalogue.json says which)."
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "not_done"
+      ],
+      "properties": {
+        "not_done": {
+          "type": "string",
+          "description": "The entry point did not carry it out: policy's refusal among the reasons. Nothing moved."
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "withheld"
+      ],
+      "properties": {
+        "withheld": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "A read not handed to its reader, the same whatever the reason."
+        }
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "refused"
+      ],
+      "properties": {
+        "refused": {
+          "type": "string",
+          "description": "Why the transport refused the call before any entry point."
+        }
+      }
+    }
+  ]
+}

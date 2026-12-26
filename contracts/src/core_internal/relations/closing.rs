@@ -80,8 +80,24 @@ fn relied_on(entry: &VerifiedEntry) -> Option<(&PublicMovement, &Id, &Id)> {
     }
 }
 
+/// The plan segments a route entry of `order` holds: a `route_chosen`'s, a `route_recalculated`'s or a
+/// `destination_changed`'s.
+fn planned<'a>(entry: &'a VerifiedEntry, order: &Id) -> Vec<&'a crate::state_machine::SegmentPlan> {
+    let Some(i) = input(entry).filter(|i| i.subject.order.as_str() == order.as_str()) else {
+        return Vec::new();
+    };
+    match &i.observed {
+        Observed::RouteChosen { parts, .. } => {
+            parts.iter().flat_map(|p| p.segments.iter()).collect()
+        }
+        Observed::RouteRecalculated { segments, .. }
+        | Observed::DestinationChanged { segments, .. } => segments.iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The rows, in the order the engine reads them. `contracts/core-internal/README.md` lists them with the rest.
-pub static CLOSING_RELATIONS: [Relation; 5] = [
+pub static CLOSING_RELATIONS: [Relation; 6] = [
     Relation {
         name: "final-deposit-closes-on-a-public-record",
         spec: &["REQ-ORD-33", "REQ-ORD-39"],
@@ -339,6 +355,43 @@ pub static CLOSING_RELATIONS: [Relation; 5] = [
                 ],
             ),
             _ => Match::NotTarget,
+        },
+    },
+    Relation {
+        name: "held-at-names-the-segments-node",
+        spec: &["REQ-CAT-23", "REQ-ORD-33"],
+        quantifier: Quantifier::Exists,
+        refusal: "what a movement shows an into-segment paid (`held`) rests on that segment's plan: a route of its order names the segment",
+        fields: &[(
+            "node",
+            "`held` names the inner node the segment's plan goes into: the plan's `to`, never another node",
+        )],
+        // The register isn't in the log, so the comparison with it is Core's own word; the log holds what it can: the
+        // node the comparison names is the node the segment goes into.
+        cites: |e, _| match relied_on(e) {
+            Some((movement, _, _)) if movement.held.is_some() => by_fields(0),
+            _ => none(),
+        },
+        answers: |e, _, t, _| {
+            let (Some((movement, order, segment)), Some(target)) = (relied_on(e), verified(t))
+            else {
+                return Match::NotTarget;
+            };
+            let Some(held) = movement.held.as_ref() else {
+                return Match::NotTarget;
+            };
+            let Some(plan) = planned(target, order)
+                .into_iter()
+                .find(|p| p.segment_id.as_str() == segment.as_str())
+            else {
+                return Match::NotTarget;
+            };
+            judge(
+                true,
+                &[
+                    matches!(&plan.to.node, crate::state_machine::NodeRef::Inner(n) if n.as_str() == held.node.as_str()),
+                ],
+            )
         },
     },
 ];

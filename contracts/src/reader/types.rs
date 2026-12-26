@@ -6,7 +6,7 @@ use core::fmt;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::Violation;
-use crate::provider_role::{NoDetail, StatementShape};
+use crate::provider_role::{NoDetail, PublicTransaction, StatementShape};
 use crate::router_api::{Amount, Id, Timestamp, Version};
 
 /// The `shape` of a reader's answer: the `$id` of `contracts/reader/schemas/answer.schema.json`.
@@ -348,10 +348,42 @@ pub enum Asked {
         /// The movement asked about.
         movement: Id,
     },
-    /// The movement the network ties to a segment's transaction, by the network's own matching.
+    /// The movement the network ties to a segment's transaction (2.0.0, `T-031-09`): first by the on-chain
+    /// transaction its provider reported, where there is one, which the reader verifies itself; otherwise, the
+    /// fallback, by the one transfer of the asset and exact amount between the two addresses in a bounded window of
+    /// blocks. It names the addresses at the segment's public end Core knows, and with no reported transaction both
+    /// ([`Asked::check`]). A holding account at a public node is shared by every order that rests
+    /// there, so its address alone never singles out a segment's movement.
     MovementOf {
-        /// The segment's transaction.
+        /// The segment's transaction, Core's own: what the answer is held to.
         transaction: Id,
+        /// The asset, by its id on the network.
+        asset: Id,
+        /// The amount the segment moved there, in the asset's unit on the network: the least a reported transfer
+        /// carries, and exactly what a transfer found by the fallback carries.
+        amount: Amount,
+        /// The address the movement reaches: the route's destination at a part's final deposit, or the holding
+        /// account's where the segment leaves value at a public node.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        to: Option<Id>,
+        /// The address the movement leaves: the holding account's where the segment takes value from a public node.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        from: Option<Id>,
+        /// The on-chain transaction the segment's provider reported, as its settlement names it.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        reported: Option<PublicTransaction>,
     },
 }
 
@@ -364,6 +396,23 @@ impl Asked {
             Asked::MovementOf { .. } => "movement_of",
         }
     }
+
+    /// Checks the rules of a question the schema states too: a `movement_of` names a reported transaction, or both
+    /// addresses, so the fallback never ties a stranger's transfer to the shared holding address alone. With a reported
+    /// transaction its addresses are optional, and Core names every one it knows (the milestone reviewer, 2026-12-03).
+    pub fn check(&self) -> Result<(), Violation> {
+        if let Asked::MovementOf {
+            to, from, reported, ..
+        } = self
+            && reported.is_none()
+            && (to.is_none() || from.is_none())
+        {
+            return Err(Violation(
+                "a movement_of question with no reported transaction names both addresses",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// A question from Core to a reader host (`DEC-28`): which reader it asks about which network, what it asks, under a
@@ -371,7 +420,7 @@ impl Asked {
 /// link, whose client certificate the operator's CA issued for Core, and is not a signed statement: only Core asks.
 /// Schema: `urn:rutent:reader:question`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct ReaderQuestion {
     /// The request id, drawn at random for this question alone ([`RequestId`]).
     pub request: RequestId,
@@ -384,6 +433,13 @@ pub struct ReaderQuestion {
     pub deadline: Timestamp,
     /// What is asked.
     pub asked: Asked,
+}
+
+impl ReaderQuestion {
+    /// Checks the rules of a question the schema states too ([`Asked::check`]).
+    pub fn check(&self) -> Result<(), Violation> {
+        self.asked.check()
+    }
 }
 
 /// A network's rules, as its reader answers them. Schema: `urn:rutent:reader:answer#/$defs/network_rules`.
@@ -459,6 +515,48 @@ pub struct Tied {
     pub destination: Id,
 }
 
+/// The most candidates an ambiguous answer names (`T-031-09`): a stranger's transfers can't make an answer, or the
+/// difference Core raises from it, any larger.
+pub const MOST_CANDIDATES: usize = 8;
+
+/// The movements that match a `movement_of` question equally, so none is the segment's (`T-031-09`): at least two, at
+/// most [`MOST_CANDIDATES`], each once, and whether there are more than it names. Schema:
+/// `urn:rutent:reader:answer#/$defs/ambiguous`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ambiguous {
+    /// The candidates, by their ids on the network, in the network's order.
+    pub candidates: Vec<Id>,
+    /// Whether more movements matched than it names: only when it names [`MOST_CANDIDATES`].
+    pub more: bool,
+}
+
+impl Ambiguous {
+    /// Checks its rules: two candidates or more, at most [`MOST_CANDIDATES`], each once, and `more` only at the cap.
+    pub fn check(&self) -> Result<(), Violation> {
+        let n = self.candidates.len();
+        if !(2..=MOST_CANDIDATES).contains(&n) {
+            return Err(Violation(
+                "an ambiguous answer names at least two candidates and at most its contract's number",
+            ));
+        }
+        if self
+            .candidates
+            .iter()
+            .enumerate()
+            .any(|(i, c)| self.candidates[..i].contains(c))
+        {
+            return Err(Violation("an ambiguous answer names each candidate once"));
+        }
+        if self.more && n < MOST_CANDIDATES {
+            return Err(Violation(
+                "an ambiguous answer says there are more only when it names its contract's number",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// What a reader answers, by `answer`: the kind of the question asked, or that it can't stand behind an answer.
 /// Schema: `urn:rutent:reader:answer#/$defs/answered`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -474,7 +572,9 @@ pub enum Answered {
         /// Where it stands.
         standing: Standing,
     },
-    /// The movement tied to the transaction asked about, to a `movement_of` question: absent where it ties none.
+    /// The movement tied to the transaction asked about, to a `movement_of` question: absent where it ties none,
+    /// and, where several match equally, none tied and the candidates named (2.0.0). An ambiguous answer settles
+    /// nothing and grades nothing down, as an unreadable one doesn't, and leaves only its own segment waiting.
     MovementOf {
         /// The movement, where there is one.
         #[serde(
@@ -483,6 +583,13 @@ pub enum Answered {
             skip_serializing_if = "Option::is_none"
         )]
         movement: Option<Tied>,
+        /// The candidates, where several match and none is the segment's: never beside a movement.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        ambiguous: Option<Ambiguous>,
     },
     /// The reader can't stand behind an answer: its trust rule is not met, its start-up checks have not passed, or it
     /// failed. Settles nothing and grades nothing down (ADR-0007 as amended). The host gives it, for any question, for
@@ -538,8 +645,21 @@ impl ReaderAnswer {
                 "an answer answers the kind of question it names, or is unreadable",
             ));
         }
-        if let Answered::NetworkRules { rules } = &self.answer {
-            rules.check()?;
+        self.asked.check()?;
+        match &self.answer {
+            Answered::NetworkRules { rules } => rules.check()?,
+            Answered::MovementOf {
+                movement,
+                ambiguous: Some(ambiguous),
+            } => {
+                if movement.is_some() {
+                    return Err(Violation(
+                        "a movement_of answer ties a movement or names candidates, never both",
+                    ));
+                }
+                ambiguous.check()?;
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -568,4 +688,4 @@ macro_rules! checked_serde {
     )*};
 }
 
-checked_serde!(TrustRule, ReaderAnswer);
+checked_serde!(TrustRule, ReaderQuestion, ReaderAnswer);

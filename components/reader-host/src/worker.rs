@@ -17,7 +17,7 @@ use std::process::Child;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rutent_contracts::module_interface::Identifier;
 use rutent_contracts::reader::{
@@ -25,12 +25,16 @@ use rutent_contracts::reader::{
 };
 
 use crate::config::{READ_FRAMES, ReaderConfig, WRITE_BYTES, WRITE_FRAMES};
-use crate::egress::{ReaderEgress, Serving};
+use crate::egress::{Begun, Dialed, ReaderEgress, Relay, Serving};
 use crate::host::ReaderState;
 use crate::jail;
+use crate::keys::{resolve_seal_key, seal_holds, seal_state};
 use crate::records::START_UP;
 use crate::time::past;
-use crate::wire::{FromReader, RpcResult, ToReader, read_frame, write_frame};
+use crate::wire::{
+    FromReader, ReceiveResult, RpcResult, SealResult, ToReader, read_frame, write_frame,
+};
+use rutent_prov::keys::Resolver;
 
 /// The most lines the host keeps of a reader's log.
 const LOG_LINES: usize = 256;
@@ -56,6 +60,12 @@ pub(crate) enum Event {
     Frame(u64, FromReader, usize),
     /// The process of this generation ended its channel, broke it or went over a bound: why.
     Gone(u64, &'static str),
+    /// What a light client's connection, opened for the process of this generation, gave: its number, and the bytes
+    /// or its end (`T-031-02` part 6).
+    Relayed(u64, u64, ReceiveResult),
+    /// What an opening the dialing pool took came to, for the reader's call of this number, of this generation: the
+    /// answer to the reader is the worker's to send, and the relay is the one the connection will give its bytes to.
+    Dialed(u64, u64, Dialed, Relay),
     /// The host is stopping.
     Stop,
 }
@@ -74,6 +84,24 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// Keeps `line` in the log, cut to [`LOG_LINE`] bytes, and the last [`LOG_LINES`] lines.
+    pub(crate) fn push(&self, line: String) {
+        let mut line = line;
+        if line.len() > LOG_LINE {
+            let mut end = LOG_LINE;
+            while !line.is_char_boundary(end) {
+                end -= 1;
+            }
+            line.truncate(end);
+        }
+        if let Ok(mut log) = self.log.lock() {
+            if log.len() == LOG_LINES {
+                log.pop_front();
+            }
+            log.push_back(line);
+        }
+    }
+
     pub(crate) fn new() -> Self {
         Shared {
             state: Mutex::new(ReaderState::Starting),
@@ -155,17 +183,74 @@ pub(crate) fn forward_frames(
     }
 }
 
+/// The most lines of one process's standard error the host keeps and prints: a reader that panics says why in a few
+/// lines, and one that floods its standard error must not flood the host's log.
+pub(crate) const STDERR_LINES: usize = 64;
+
+/// What the host reads of one line of a reader's standard error, in bytes: the rest of a longer line is dropped.
+pub(crate) const STDERR_LINE: usize = 1024;
+
+/// Reads a reader's standard error to its end: the first [`STDERR_LINES`] lines, each cut to [`STDERR_LINE`] bytes,
+/// go to the host's own log and to the reader's, marked with the reader's name; the rest is read and dropped, so the
+/// reader never blocks on a full pipe, and said so once.
+pub(crate) fn forward_stderr(error: impl Read, shared: &Shared, name: &str) {
+    use std::io::{BufRead, BufReader};
+    let mut error = BufReader::new(error);
+    let mut kept = 0usize;
+    let mut buffer = Vec::new();
+    loop {
+        buffer.clear();
+        // At most one line's worth, and the rest of the line, if longer, read on and dropped.
+        match (&mut error)
+            .take(STDERR_LINE as u64)
+            .read_until(b'\n', &mut buffer)
+        {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if buffer.last() != Some(&b'\n') {
+            let mut rest = Vec::new();
+            loop {
+                rest.clear();
+                match (&mut error).take(4096).read_until(b'\n', &mut rest) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) if rest.last() == Some(&b'\n') => break,
+                    Ok(_) => {}
+                }
+            }
+        }
+        kept += 1;
+        if kept > STDERR_LINES + 1 {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&buffer);
+        let text = text.trim_end_matches(['\n', '\r']);
+        let line = if kept == STDERR_LINES + 1 {
+            format!("reader {name}: standard error: further lines dropped after {STDERR_LINES}")
+        } else {
+            format!("reader {name}: standard error: {text}")
+        };
+        eprintln!("{line}");
+        shared.push(line);
+    }
+}
+
 enum Phase {
     Starting {
         until: Instant,
     },
     Ready,
     Asking {
-        question: ReaderQuestion,
+        /// Boxed: a `movement_of` question carries its matching fields (`T-031-09`).
+        question: Box<ReaderQuestion>,
         reply: Sender<Reply>,
         until: Instant,
         tainted: bool,
         agreed: bool,
+    },
+    /// The host is shutting down and has told the reader to stop: it is served its calls until it exits or `until`.
+    Stopping {
+        until: Instant,
     },
     Down {
         restart_at: Instant,
@@ -182,22 +267,82 @@ struct Running {
     unwritten: Arc<AtomicUsize>,
     gauge: Arc<Gauge>,
     workdir: PathBuf,
+    /// Whether `workdir` is the host's to remove when the process stops: a new one is; a light client's state
+    /// directory is never removed.
+    own_workdir: bool,
     /// Whether the host has held the process to its jail: before then it is served nothing.
     confined: bool,
-    /// The egress calls asked for in the phase it is in.
+    /// The RPC requests asked for in the phase it is in.
     calls: u32,
+    /// The light client's connections and sends asked for in the window that started at `window_from`.
+    background: u32,
+    window_from: Instant,
 }
 
 impl Running {
-    fn stop(mut self) {
+    /// Stops the process; how it ended, if it had ended (its exit code or the signal that killed it). `grace` is how
+    /// long to wait for a process whose output has just closed to be reaped, which is a moment after.
+    fn stop(mut self, grace: Duration) -> String {
+        let until = Instant::now() + grace;
+        let status = loop {
+            match self.child.try_wait() {
+                Ok(Some(status)) => break status.to_string(),
+                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(10)),
+                _ => break "still running, killed by the host".to_owned(),
+            }
+        };
         let _ = self.child.kill();
         let _ = self.child.wait();
-        let _ = std::fs::remove_dir_all(&self.workdir);
+        if self.own_workdir {
+            let _ = std::fs::remove_dir_all(&self.workdir);
+        }
+        status
+    }
+}
+
+/// What keeps a crash loop from flooding the host's log: the first time a reader is down, each change of reason, and
+/// then every [`DOWN_LOG_EVERY`]th repeat, with the count.
+#[derive(Default)]
+struct DownNotes {
+    why: Option<&'static str>,
+    repeats: u64,
+}
+
+const DOWN_LOG_EVERY: u64 = 10;
+
+impl DownNotes {
+    /// The line to log for this down, if any. Name, reason and exit status only: never the reader's own output.
+    fn note(
+        &mut self,
+        name: &str,
+        why: &'static str,
+        restart_secs: f64,
+        status: &str,
+    ) -> Option<String> {
+        if self.why == Some(why) {
+            self.repeats += 1;
+        } else {
+            self.why = Some(why);
+            self.repeats = 1;
+        }
+        if self.repeats != 1 && !self.repeats.is_multiple_of(DOWN_LOG_EVERY) {
+            return None;
+        }
+        let times = if self.repeats > 1 {
+            format!(" ({} times in a row)", self.repeats)
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "rutent-reader-host: reader {name} is down: {why}{times}; its process: {status}; it starts again in {restart_secs} s"
+        ))
     }
 }
 
 pub(crate) struct Worker {
+    down_notes: DownNotes,
     config: Arc<ReaderConfig>,
+    keys: Arc<dyn Resolver + Send + Sync>,
     egress: ReaderEgress,
     shared: Arc<Shared>,
     events: Receiver<Event>,
@@ -211,13 +356,16 @@ pub(crate) struct Worker {
 impl Worker {
     pub(crate) fn new(
         config: Arc<ReaderConfig>,
+        keys: Arc<dyn Resolver + Send + Sync>,
         egress: ReaderEgress,
         shared: Arc<Shared>,
         events: Receiver<Event>,
         sender: Sender<Event>,
     ) -> Self {
         Worker {
+            down_notes: DownNotes::default(),
             config,
+            keys,
             egress,
             shared,
             events,
@@ -244,25 +392,14 @@ impl Worker {
     }
 
     fn log(&self, line: String) {
-        let mut line = line;
-        if line.len() > LOG_LINE {
-            let mut end = LOG_LINE;
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
-            line.truncate(end);
-        }
-        if let Ok(mut log) = self.shared.log.lock() {
-            if log.len() == LOG_LINES {
-                log.pop_front();
-            }
-            log.push_back(line);
-        }
+        self.shared.push(line);
     }
 
     fn timer(&self) -> Option<Instant> {
         match &self.phase {
-            Phase::Starting { until } | Phase::Asking { until, .. } => Some(*until),
+            Phase::Starting { until } | Phase::Asking { until, .. } | Phase::Stopping { until } => {
+                Some(*until)
+            }
             Phase::Down { restart_at, .. } => Some(*restart_at),
             Phase::Ready => None,
         }
@@ -314,15 +451,85 @@ impl Worker {
                 {
                     self.down(why)
                 }
+                Some(Event::Relayed(generation, conn, result))
+                    if generation == self.generation && self.running.is_some() =>
+                {
+                    self.on_relayed(conn, result)
+                }
+                // A reader's opening that settled: answered to the reader that asked; one of a reader that is gone is
+                // dropped here, and its connection shut (`Connected`'s drop), the pool having recorded it.
+                Some(Event::Dialed(generation, call, dialed, relay))
+                    if generation == self.generation && self.running.is_some() =>
+                {
+                    let result = self.egress.open_finish(dialed, relay);
+                    self.send(&ToReader::Opened { call, result });
+                }
                 Some(_) => {}
             }
         }
-        self.down("host_stopping");
+        self.stop_reader();
         while let Ok(event) = self.events.try_recv() {
             if let Event::Ask(_, reply) = event {
                 self.reply(&reply, Err("host_stopping"));
             }
         }
+    }
+
+    /// Stops the reader at the host's clean shutdown. One that is ready or on a question, and has been held to its
+    /// jail, is told to stop and given [`ReaderLimits::stop_within_ms`] to exit, its seal calls served meanwhile, so a
+    /// light client can save its state; every other reader, and any that is still there when the time is out, is killed
+    /// as it always was.
+    fn stop_reader(&mut self) {
+        let confined = self.running.as_ref().is_some_and(|r| r.confined);
+        if !confined || !matches!(self.phase, Phase::Ready | Phase::Asking { .. }) {
+            self.down("host_stopping");
+            return;
+        }
+        let until = Instant::now() + self.config.limits.stop_within();
+        let phase = std::mem::replace(&mut self.phase, Phase::Stopping { until });
+        if let Phase::Asking { reply, .. } = phase {
+            self.reply(&reply, Err("host_stopping"));
+        }
+        for (_, reply) in std::mem::take(&mut self.queue) {
+            self.reply(&reply, Err("host_stopping"));
+        }
+        self.send(&ToReader::Stop);
+        let generation = self.generation;
+        while self.running.is_some() {
+            if self
+                .running
+                .as_ref()
+                .is_some_and(|r| r.gauge.stopped().is_some())
+            {
+                break;
+            }
+            let Some(left) = until.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            match self.events.recv_timeout(left) {
+                Ok(Event::Frame(g, frame, size)) if g == generation => {
+                    if let Some(running) = &self.running {
+                        running.gauge.give(size);
+                    }
+                    self.on_frame(frame);
+                }
+                Ok(Event::Relayed(g, conn, result)) if g == generation => {
+                    self.on_relayed(conn, result)
+                }
+                // An opening that settled meanwhile: its slot is free, the connection made for it is shut, and the reader
+                // is told how it ended, so it has what it waited for.
+                Ok(Event::Dialed(g, call, dialed, _)) if g == generation => {
+                    let result = self.egress.open_abandon(dialed);
+                    self.send(&ToReader::Opened { call, result });
+                }
+                // It exited, or its output ended.
+                Ok(Event::Gone(g, _)) if g == generation => break,
+                Ok(Event::Ask(_, reply)) => self.reply(&reply, Err("host_stopping")),
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        self.down("host_stopping");
     }
 
     /// Starts the reader's process, in its jail, and hands it its start frame. A start that fails is a reader down,
@@ -332,28 +539,37 @@ impl Worker {
         self.generation += 1;
         let generation = self.generation;
         self.shared.starts.fetch_add(1, Ordering::SeqCst);
-        // A directory of its own, new, mode 0700: one already there is refused, and left as it is (`T-015-05`).
-        let workdir =
-            match jail::workdir(&std::env::temp_dir(), self.config.name.as_str(), generation) {
-                Ok(workdir) => workdir,
-                Err(e) => {
-                    self.log(format!(
-                        "host: the reader's working directory wasn't made: {e}"
-                    ));
-                    self.phase = Phase::Down {
-                        restart_at: Instant::now() + self.config.limits.restart_after(),
-                        why: "reader_did_not_start",
-                    };
-                    self.set_state(ReaderState::Down);
-                    return;
-                }
-            };
+        // A directory of its own, new, mode 0700: one already there is refused, and left as it is (`T-015-05`). A
+        // light client's state directory instead, where it has one, held to the same rules but kept (`T-031-02`).
+        let own_workdir = self.config.state_dir.is_none();
+        let made = match &self.config.state_dir {
+            Some(dir) => jail::state_dir(dir),
+            None => jail::workdir(&std::env::temp_dir(), self.config.name.as_str(), generation),
+        };
+        let workdir = match made {
+            Ok(workdir) => workdir,
+            Err(e) => {
+                self.log(format!(
+                    "host: the reader's working directory wasn't made: {e}"
+                ));
+                self.phase = Phase::Down {
+                    restart_at: Instant::now() + self.config.limits.restart_after(),
+                    why: "reader_did_not_start",
+                };
+                self.set_state(ReaderState::Down);
+                return;
+            }
+        };
         let started = jail::command(&self.config, &workdir).and_then(|mut command| command.spawn());
         let mut child = match started {
             Ok(child) => child,
             Err(e) => {
+                // To the host's log as it happens, not only to the reader's own buffer.
+                eprintln!("{}", crate::config::did_not_start_line(&self.config, &e));
                 self.log(format!("host: the reader didn't start: {e}"));
-                let _ = std::fs::remove_dir_all(&workdir);
+                if own_workdir {
+                    let _ = std::fs::remove_dir_all(&workdir);
+                }
                 self.phase = Phase::Down {
                     restart_at: Instant::now() + self.config.limits.restart_after(),
                     why: "reader_did_not_start",
@@ -372,6 +588,10 @@ impl Worker {
             self.set_state(ReaderState::Down);
             return;
         };
+        if let Some(error) = child.stderr.take() {
+            let (shared, name) = (self.shared.clone(), self.config.name.as_str().to_owned());
+            std::thread::spawn(move || forward_stderr(error, &shared, &name));
+        }
         let (sender, gauge) = (self.sender.clone(), Arc::new(Gauge::default()));
         let max = self.config.limits.max_frame as usize;
         let reading = gauge.clone();
@@ -396,8 +616,11 @@ impl Worker {
             unwritten,
             gauge,
             workdir,
+            own_workdir,
             confined: false,
             calls: 0,
+            background: 0,
+            window_from: Instant::now(),
         });
         self.phase = Phase::Starting {
             until: Instant::now() + self.config.limits.start_within(),
@@ -440,8 +663,23 @@ impl Worker {
     /// Stops the process, answers the question it was on and every one waiting as unreadable for `why`, and waits to
     /// start it again.
     fn down(&mut self, why: &'static str) {
-        if let Some(running) = self.running.take() {
-            running.stop();
+        // A reader whose output ended is dying: give it a moment to be reaped, to name how it ended.
+        let grace = match why {
+            "reader_crashed" | "reader_sent_malformed_frame" => Duration::from_millis(500),
+            _ => Duration::ZERO,
+        };
+        let status = self.running.take().map(|running| running.stop(grace));
+        // A host that is stopping is not a reader that failed.
+        if why != "host_stopping" {
+            let restart = self.config.limits.restart_after().as_secs_f64();
+            let status = status.as_deref().unwrap_or("never ran");
+            if let Some(line) =
+                self.down_notes
+                    .note(self.config.name.as_str(), why, restart, status)
+            {
+                eprintln!("{line}");
+                self.log(line);
+            }
         }
         self.egress.reset();
         let phase = std::mem::replace(
@@ -477,6 +715,7 @@ impl Worker {
                 self.reply(&reply, Err(why))
             }
             Phase::Asking { .. } => self.queue.push_back((question, reply)),
+            Phase::Stopping { .. } => self.reply(&reply, Err("host_stopping")),
             Phase::Ready => {
                 let _ = self.ask(question, reply);
             }
@@ -496,7 +735,7 @@ impl Worker {
             running.calls = 0;
         }
         self.phase = Phase::Asking {
-            question: question.clone(),
+            question: Box::new(question.clone()),
             reply,
             until: Instant::now() + self.config.limits.hang_after(),
             tainted: false,
@@ -510,6 +749,8 @@ impl Worker {
     /// recursion: however many dead questions wait, the worker's stack holds one frame (`T-015-05`'s review, L2).
     fn next(&mut self) {
         self.phase = Phase::Ready;
+        // A reader that is up again starts its crash count over: its next down is news.
+        self.down_notes = DownNotes::default();
         self.set_state(ReaderState::Ready);
         while let Some((question, reply)) = self.queue.pop_front() {
             if self.ask(question, reply) {
@@ -533,12 +774,23 @@ impl Worker {
         }
     }
 
-    /// Counts one egress call in the phase; false once the reader asked for more than its bound.
-    fn count_call(&mut self) -> bool {
-        let bound = self.config.limits.calls_per_question;
+    /// Counts one egress call; false once the reader asked for more than its bound. An RPC request counts in the
+    /// phase it serves, a question or the start-up checks. A light client's connection or send is its background
+    /// traffic, counted in its own window whatever the phase (`T-031-02` part 7), so its peers' traffic never stops a
+    /// question at the question's cap, and a quiet stretch between questions never accrues against the next one.
+    fn count_call(&mut self, background: bool) -> bool {
+        let limits = self.config.limits;
         self.running.as_mut().is_some_and(|r| {
-            r.calls += 1;
-            r.calls <= bound
+            if !background {
+                r.calls += 1;
+                return r.calls <= limits.calls_per_question;
+            }
+            if r.window_from.elapsed() >= limits.background_window() {
+                r.window_from = Instant::now();
+                r.background = 0;
+            }
+            r.background += 1;
+            r.background <= limits.background_calls_per_window
         })
     }
 
@@ -563,9 +815,47 @@ impl Worker {
             .is_some_and(|n| n.to_string() == id.as_str())
     }
 
+    /// The reader's sealing key, resolved now from the store, given up with an egress call's bound or the phase's end:
+    /// `None` if none is configured or the store gives none.
+    fn seal_secret(&self) -> Option<rutent_contracts::module_interface::SecretValue> {
+        let key = self.config.state_seal_key.as_deref()?;
+        let due = self.serving().until.map_or(
+            Instant::now() + self.config.limits.egress_give_up_after(),
+            |until| until.min(Instant::now() + self.config.limits.egress_give_up_after()),
+        );
+        resolve_seal_key(&*self.keys, &self.config.name, key, Some(due)).ok()
+    }
+
+    /// Hands the reader what one of its connections gave, as it arrived, and counts it out of the connection's window
+    /// once it is with the reader's writer. A connection's end is news only if the reader hadn't closed it itself.
+    fn on_relayed(&mut self, conn: u64, result: ReceiveResult) {
+        match &result {
+            ReceiveResult::Bytes { bytes } => {
+                let n = bytes.len();
+                self.send(&ToReader::Received { conn, result });
+                self.egress.relayed(conn, n);
+            }
+            ReceiveResult::Closed => {
+                if self.egress.ended(conn) {
+                    self.send(&ToReader::Received { conn, result });
+                }
+            }
+        }
+    }
+
     fn on_frame(&mut self, frame: FromReader) {
         if let FromReader::Log { line } = frame {
             self.log(line);
+            return;
+        }
+        // A reader told to stop may finish what it is doing (its seal calls); an answer or a check it was still busy
+        // with is no longer wanted, and is no breach of the wire.
+        if matches!(self.phase, Phase::Stopping { .. })
+            && matches!(
+                frame,
+                FromReader::Answer { .. } | FromReader::Checked { .. }
+            )
+        {
             return;
         }
         // Nothing but its log is taken from a process the host hasn't held to its jail: not a call, not a check, not
@@ -573,19 +863,31 @@ impl Worker {
         if let Some(running) = &mut self.running
             && !running.confined
         {
-            if let Some(why) = jail::check_confined(running.pid) {
+            let light = self.config.light_client.is_some();
+            if let Some(why) = jail::check_confined_as(running.pid, light) {
                 self.log(format!("host: the reader is not confined: {why}"));
                 self.down(why);
                 return;
             }
             running.confined = true;
         }
-        if matches!(
-            frame,
-            FromReader::Rpc { .. } | FromReader::Open { .. } | FromReader::Send { .. }
-        ) && !self.count_call()
+        let counted = match frame {
+            FromReader::Rpc { .. } => Some(false),
+            // A seal is a call to the key store, about the reader's own state, not a question's.
+            FromReader::Open { .. }
+            | FromReader::Send { .. }
+            | FromReader::Seal { .. }
+            | FromReader::CheckSeal { .. } => Some(true),
+            _ => None,
+        };
+        if let Some(background) = counted
+            && !self.count_call(background)
         {
-            self.log("host: the reader asked for more calls than its bound".to_owned());
+            self.log(if background {
+                "host: the reader's background traffic went over its budget".to_owned()
+            } else {
+                "host: the reader asked for more calls than its bound".to_owned()
+            });
             self.down("reader_hit_a_limit");
             return;
         }
@@ -631,15 +933,64 @@ impl Worker {
                 port,
             } => {
                 let serving = self.serving();
-                let result = self.egress.open(&serving, protocol, &host, port);
-                self.send(&ToReader::Opened { call, result });
+                let (events, generation) = (self.sender.clone(), self.generation);
+                let relay: Relay = Arc::new(move |conn, result| {
+                    let _ = events.send(Event::Relayed(generation, conn, result));
+                });
+                // Every check of the reader's rule and the cap is made here, on this thread; only resolving the name,
+                // the public-range check of what it gives and the connection are handed to the dialing pool, so a slow
+                // or unreachable peer never stops this loop from handing the reader its frames.
+                let done_relay = relay.clone();
+                let done_events = self.sender.clone();
+                let done: Box<dyn FnOnce(Dialed) + Send> = Box::new(move |dialed| {
+                    let _ = done_events.send(Event::Dialed(generation, call, dialed, done_relay));
+                });
+                if let Begun::Done(result) = self
+                    .egress
+                    .open_begin(&serving, protocol, &host, port, done)
+                {
+                    self.send(&ToReader::Opened { call, result });
+                }
             }
             FromReader::Send { conn, bytes } => {
-                let serving = self.serving();
-                let result = self.egress.send(&serving, conn, &bytes);
-                self.send(&ToReader::Received { conn, result });
+                if let Some(result) = self.egress.send(conn, &bytes) {
+                    self.send(&ToReader::Received { conn, result });
+                }
             }
             FromReader::Close { conn } => self.egress.close(conn),
+            FromReader::Seal { call, digest } => {
+                let result = match self.seal_secret() {
+                    Some(secret) => match seal_state(
+                        &secret,
+                        &self.config.statement_key,
+                        &self.config.name,
+                        &self.config.network,
+                        &digest,
+                    ) {
+                        Ok(seal) => SealResult::Sealed { seal },
+                        Err(_) => SealResult::Refused {
+                            why: "not_sealed".to_owned(),
+                        },
+                    },
+                    None => SealResult::Refused {
+                        why: "no_seal_key".to_owned(),
+                    },
+                };
+                self.send(&ToReader::Sealed { call, result });
+            }
+            FromReader::CheckSeal { call, digest, seal } => {
+                let holds = self.seal_secret().is_some_and(|secret| {
+                    seal_holds(
+                        &secret,
+                        &self.config.statement_key,
+                        &self.config.name,
+                        &self.config.network,
+                        &digest,
+                        &seal,
+                    )
+                });
+                self.send(&ToReader::SealChecked { call, holds });
+            }
             FromReader::Answer { answer } => {
                 let Phase::Asking {
                     question,
@@ -715,11 +1066,82 @@ pub(crate) fn holds(
 
 #[cfg(test)]
 mod tests {
-    use super::{Event, Gauge, PAST_DEADLINE, Phase, Shared, Worker, forward_frames};
-    use crate::config::{MAX_PENDING, READ_FRAMES, ReaderConfig, ReaderLimits};
+    use super::{STDERR_LINE, STDERR_LINES, forward_stderr};
+
+    // verifies: T-015-04
+    #[test]
+    fn a_readers_standard_error_goes_to_its_log_a_line_at_a_time_and_capped() {
+        let shared = Shared::new();
+        let long = "x".repeat(STDERR_LINE * 3);
+        let mut input = format!("thread 'main' panicked at src/a.rs:1:2:\nreason\n{long}\n");
+        for n in 0..(STDERR_LINES * 2) {
+            input.push_str(&format!("noise {n}\n"));
+        }
+        forward_stderr(input.as_bytes(), &shared, "kreivo");
+        let log: Vec<String> = shared.log.lock().unwrap().iter().cloned().collect();
+        assert_eq!(
+            log[0],
+            "reader kreivo: standard error: thread 'main' panicked at src/a.rs:1:2:"
+        );
+        assert_eq!(log[1], "reader kreivo: standard error: reason");
+        // A longer line is cut, and the rest of it is not a line of its own.
+        assert!(log[2].len() <= "reader kreivo: standard error: ".len() + STDERR_LINE);
+        assert!(log[3].ends_with("noise 0"), "got {:?}", log[3]);
+        // At most the cap, and a last line that says the rest was dropped.
+        assert_eq!(log.len(), STDERR_LINES + 1);
+        assert!(log.last().unwrap().contains("further lines dropped"));
+    }
+
+    // verifies: T-015-04
+    #[test]
+    fn a_readers_standard_error_that_is_not_text_or_has_no_end_of_line_is_still_read() {
+        let shared = Shared::new();
+        forward_stderr(&b"\xff\xfe broken\nlast words"[..], &shared, "kreivo");
+        let log: Vec<String> = shared.log.lock().unwrap().iter().cloned().collect();
+        assert_eq!(log.len(), 2, "got {log:?}");
+        assert!(log[1].ends_with("last words"));
+    }
+
+    // verifies: T-015-04
+    #[test]
+    fn a_crash_loop_is_logged_first_on_each_change_and_every_tenth_repeat() {
+        let mut notes = super::DownNotes::default();
+        let mut said = Vec::new();
+        for n in 1..=21 {
+            if let Some(line) = notes.note("base", "reader_crashed", 5.0, "exit status: 1") {
+                said.push((n, line));
+            }
+        }
+        assert_eq!(
+            said.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            [1, 10, 20]
+        );
+        assert!(said[0].1.contains("reader base is down: reader_crashed;"));
+        assert!(said[0].1.contains("exit status: 1"));
+        assert!(said[1].1.contains("(10 times in a row)"));
+        let changed = notes.note(
+            "base",
+            "checks_timed_out",
+            5.0,
+            "still running, killed by the host",
+        );
+        assert!(changed.is_some_and(|l| l.contains("checks_timed_out")));
+        // Reaching Ready resets the notes (`Worker::next` replaces them with a default): the same reason is news again.
+        notes = super::DownNotes::default();
+        assert!(
+            notes
+                .note("base", "checks_timed_out", 5.0, "exit status: 1")
+                .is_some()
+        );
+    }
+
+    use super::{Event, Gauge, PAST_DEADLINE, Phase, Running, Shared, Worker, forward_frames};
+    use crate::config::{
+        MAX_PENDING, READ_FRAMES, ReaderConfig, ReaderLimits, WRITE_BYTES, WRITE_FRAMES,
+    };
     use crate::egress::{Network, ReaderEgress};
     use crate::records::MemoryRecords;
-    use crate::wire::{FromReader, write_frame};
+    use crate::wire::{FromReader, ToReader, write_frame};
 
     use std::net::{IpAddr, SocketAddr, TcpStream};
     use std::num::NonZeroU16;
@@ -737,6 +1159,20 @@ mod tests {
     use rutent_prov::egress::{
         ConnectError, Connector, Dial, Dialer, NameResolver, Request, Response,
     };
+
+    /// A key store that holds nothing: the worker under test seals nothing.
+    struct NoKeys;
+
+    impl rutent_prov::keys::Resolver for NoKeys {
+        fn resolve(
+            &self,
+            _provider: &rutent_contracts::module_interface::Identifier,
+            _name: &rutent_contracts::module_interface::Name,
+        ) -> Result<rutent_contracts::module_interface::SecretValue, rutent_prov::keys::ResolveError>
+        {
+            Err(rutent_prov::keys::ResolveError::NotFound)
+        }
+    }
 
     /// A network that reaches nothing: the worker under test asks it nothing.
     struct Nowhere;
@@ -773,6 +1209,158 @@ mod tests {
         }
     }
 
+    /// A worker with a process that never reads: a `sleep` child, and a write queue nobody drains.
+    fn worker_with_a_reader_that_never_reads() -> (Worker, std::sync::mpsc::Receiver<Vec<u8>>) {
+        let config = Arc::new(ReaderConfig {
+            name: Id::new("base").unwrap(),
+            network: Id::new("base").unwrap(),
+            version: Version::new("0.1.0").unwrap(),
+            identity: NetworkIdentity::ChainId {
+                id: ChainId::new("8453").unwrap(),
+            },
+            trust: TrustRule::RpcPool {
+                endpoints: vec![RpcEndpoint::new("https://rpc-a.base.example").unwrap()],
+                quorum: 1,
+            },
+            program: "/nonexistent".into(),
+            args: Vec::new(),
+            statement_key: rutent_conformance::signing::public_key(&SigningKey::from_bytes(
+                &[3u8; 32],
+            )),
+            state_seal_key: None,
+            state_dir: None,
+            light_client: None,
+            limits: ReaderLimits::default(),
+        });
+        let network = Network {
+            resolver: Arc::new(Nowhere),
+            connector: Arc::new(Nowhere),
+            dialer: Arc::new(Nowhere),
+            mapped: Vec::new(),
+        };
+        let egress =
+            ReaderEgress::new(config.clone(), network, Arc::new(MemoryRecords::new())).unwrap();
+        let (events, receiver) = std::sync::mpsc::channel();
+        let keys: Arc<dyn rutent_prov::keys::Resolver + Send + Sync> = Arc::new(NoKeys);
+        let mut worker = Worker::new(
+            config,
+            keys,
+            egress,
+            Arc::new(Shared::new()),
+            receiver,
+            events,
+        );
+        let child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .expect("a child that never reads");
+        let pid = child.id();
+        let (writer, queued) = std::sync::mpsc::sync_channel(WRITE_FRAMES);
+        worker.running = Some(Running {
+            child,
+            pid,
+            writer,
+            unwritten: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            gauge: Arc::new(Gauge::default()),
+            workdir: std::env::temp_dir(),
+            own_workdir: false,
+            confined: true,
+            calls: 0,
+            background: 0,
+            window_from: Instant::now(),
+        });
+        worker.phase = Phase::Ready;
+        (worker, queued)
+    }
+
+    fn why_down(worker: &Worker) -> Option<&'static str> {
+        match &worker.phase {
+            Phase::Down { why, .. } => Some(why),
+            _ => None,
+        }
+    }
+
+    // verifies: REQ-MDL-11
+    #[test]
+    fn a_reader_whose_queue_of_frames_is_full_is_stopped_for_not_reading() {
+        // The write side's own bound, with no timing in it: the queue holds `WRITE_FRAMES` frames and nobody takes
+        // them, so the next frame finds it full.
+        let (mut worker, _queued) = worker_with_a_reader_that_never_reads();
+        for _ in 0..WRITE_FRAMES {
+            worker.send(&ToReader::Stop);
+            assert_eq!(
+                why_down(&worker),
+                None,
+                "within its bound it is not stopped"
+            );
+        }
+        worker.send(&ToReader::Stop);
+        assert_eq!(why_down(&worker), Some("reader_stopped_reading"));
+    }
+
+    // verifies: REQ-MDL-11
+    #[test]
+    fn a_burst_of_small_frames_while_the_writer_is_not_yet_draining_does_not_stop_a_reader() {
+        // The frame count is not the signal that a reader has stopped reading: the writer thread can be descheduled for
+        // a moment while the worker queues what a burst of answers and relayed bytes asks of it. Two hundred small frames
+        // wait, nobody taking them, and the reader is not stopped; the bytes bound is the one that stops it (next test).
+        let (mut worker, _queued) = worker_with_a_reader_that_never_reads();
+        for _ in 0..200 {
+            worker.send(&ToReader::Stop);
+        }
+        assert_eq!(
+            why_down(&worker),
+            None,
+            "a burst is not a reader that doesn't read"
+        );
+    }
+
+    // verifies: REQ-MDL-11
+    #[test]
+    fn a_burst_of_large_frames_is_stopped_by_the_bytes_waiting_not_by_their_number() {
+        // The memory a reader's queue may hold is the bytes bound, whatever the frames' number: frames of 64 KiB, nobody
+        // taking them, are accepted until the bytes waiting would pass `WRITE_BYTES`, well before `WRITE_FRAMES`, and the
+        // next one stops the reader.
+        let (mut worker, _queued) = worker_with_a_reader_that_never_reads();
+        let frame = ToReader::Rpc {
+            call: 1,
+            result: crate::wire::RpcResult::Agreed {
+                body: "x".repeat(64 << 10),
+            },
+        };
+        let size = serde_json::to_vec(&frame).unwrap().len();
+        let mut accepted = 0;
+        while why_down(&worker).is_none() && accepted < WRITE_FRAMES {
+            worker.send(&frame);
+            if why_down(&worker).is_none() {
+                accepted += 1;
+            }
+        }
+        assert_eq!(why_down(&worker), Some("reader_stopped_reading"));
+        assert!(
+            accepted < WRITE_FRAMES,
+            "stopped by the bytes, not the count"
+        );
+        assert!(
+            accepted * size <= WRITE_BYTES && (accepted + 1) * size > WRITE_BYTES,
+            "{accepted} frames of {size} bytes were queued against a bound of {WRITE_BYTES}"
+        );
+    }
+
+    // verifies: REQ-MDL-11
+    #[test]
+    fn a_reader_with_more_bytes_waiting_than_its_bound_is_stopped_for_not_reading() {
+        // The same bound in bytes: one answer past `WRITE_BYTES` while the reader has read nothing.
+        let (mut worker, _queued) = worker_with_a_reader_that_never_reads();
+        worker.send(&ToReader::Rpc {
+            call: 1,
+            result: crate::wire::RpcResult::Agreed {
+                body: "x".repeat(WRITE_BYTES),
+            },
+        });
+        assert_eq!(why_down(&worker), Some("reader_stopped_reading"));
+    }
+
     // verifies: REQ-MDL-11
     #[test]
     fn thousands_of_expired_questions_behind_a_slow_one_are_dropped_without_growing_the_workers_stack()
@@ -793,6 +1381,8 @@ mod tests {
             statement_key: rutent_conformance::signing::public_key(&SigningKey::from_bytes(
                 &[3u8; 32],
             )),
+            state_seal_key: None,
+            state_dir: None,
             light_client: None,
             limits: ReaderLimits {
                 pending: MAX_PENDING,
@@ -803,18 +1393,27 @@ mod tests {
             resolver: Arc::new(Nowhere),
             connector: Arc::new(Nowhere),
             dialer: Arc::new(Nowhere),
+            mapped: Vec::new(),
         };
         let egress =
             ReaderEgress::new(config.clone(), network, Arc::new(MemoryRecords::new())).unwrap();
         let (events, receiver) = std::sync::mpsc::channel();
-        let mut worker = Worker::new(config, egress, Arc::new(Shared::new()), receiver, events);
+        let keys: Arc<dyn rutent_prov::keys::Resolver + Send + Sync> = Arc::new(NoKeys);
+        let mut worker = Worker::new(
+            config,
+            keys,
+            egress,
+            Arc::new(Shared::new()),
+            receiver,
+            events,
+        );
 
         // The slow question is with the reader; behind it wait as many questions as the bound lets, each of them
         // already past its deadline.
         let slow = question(0, "2099-01-01T00:00:00Z");
         let (slow_reply, slow_replied) = std::sync::mpsc::channel();
         worker.phase = Phase::Asking {
-            question: slow.clone(),
+            question: Box::new(slow.clone()),
             reply: slow_reply,
             until: Instant::now() + Duration::from_secs(60),
             tainted: false,

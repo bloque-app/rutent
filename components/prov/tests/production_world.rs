@@ -350,7 +350,7 @@ fn pinned(provider: &str) -> String {
 /// public address) and `pinned` (only `185.12.64.10`) with the secret `own.key`; and `admin.call` with
 /// `admin.key`. It may call each of `callees` for withdrawals, and declares its provider's statements key.
 fn release(provider: &str, callees: &[&str]) -> Declaration {
-    let destination = |name: &str, host: String, addresses: serde_json::Value| json!({ "name": name, "scheme": "https", "host": host, "port": 443, "addresses": addresses });
+    let destination = |name: &str, host: String, addresses: serde_json::Value| json!({ "name": name, "scheme": "https", "host": host, "port": 443, "response_cap_bytes": 1048576, "addresses": addresses });
     serde_json::from_value(json!({
         "provider": provider,
         "version": "1.0.0",
@@ -370,6 +370,7 @@ fn release(provider: &str, callees: &[&str]) -> Declaration {
                 .iter()
                 .map(|c| json!({ "callee": c, "kinds": ["withdrawal"] }))
                 .collect::<Vec<_>>(),
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
             "statement_key": public_key(&statements_key(provider)),
         },
     }))
@@ -447,7 +448,7 @@ fn running_platform_resolves_a_destination_once_and_dials_only_the_checked_addre
     );
     assert!(
         checked.requests()[0]
-            .starts_with(&format!("POST / HTTP/1.0\r\nHost: {}\r\n", api(RESERVE))),
+            .starts_with(&format!("POST / HTTP/1.1\r\nHost: {}\r\n", api(RESERVE))),
         "{}",
         checked.requests()[0]
     );
@@ -1354,6 +1355,7 @@ fn operator_wallets_results_are_signed_on_the_production_world() {
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("the operator registers its wallet");
     holdings

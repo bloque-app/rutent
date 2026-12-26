@@ -46,6 +46,13 @@
 //! effect's result is done, this module records the part's `handed_on` and the linked order's route the same way
 //! (`stuck-resolved-follows-a-done-resolution`).
 //!
+//! The linked order keeps the stuck order's ends: the destination (its reserve and node), the account at it (the
+//! beneficiary's) and the asset delivered, as the log holds the two orders' authorisations
+//! ([`linked_keeps_ends`], [`HandOnError::EndsDiffer`], `INV-10`). The operator never chooses where the money goes, so
+//! a linked order that ends elsewhere is refused before anything is recorded, and the production mover refuses it
+//! before the holding account is asked anything. The customer's own destination change and resume are held to their
+//! own checks ([`HandOn::change_destination`], [`HandOn::resume`]), which this doesn't touch.
+//!
 //! Every value-moving effect of the linked order, or of the new route, stays under policy's decision and its own
 //! authorisation, as every move does (`F-021`).
 //!
@@ -79,10 +86,14 @@ use crate::snapshot::{Clock, Exposures, OrchestrationLog};
 use crate::stuck::{Stuck, StuckError, is_receipt_of};
 
 pub use rule::{
-    Accepted, InForce, Refused, Unproven, acceptance_of, after_failed_final_deposit,
-    destination_change, fresh_terms, in_force, new_terms, proves_start, requester_of, waited_from,
+    Accepted, EndsDiffer, InForce, Refused, Unproven, acceptance_of, after_failed_final_deposit,
+    destination_change, fresh_terms, in_force, linked_keeps_ends, new_terms, proves_start,
+    requester_of, waited_from,
 };
-pub use withdrawn::{accepted_in_the_log, linked_segment_id, withdrawn_in_the_log};
+pub use withdrawn::{
+    ReserveStartInLog, accepted_in_the_log, linked_segment_id, reserve_started_in_the_log,
+    withdrawn_in_the_log,
+};
 
 /// How many times in all an append the log can't take now is tried.
 const APPEND_TRIES: usize = 3;
@@ -111,6 +122,12 @@ pub struct Parts<'a> {
 /// Why the hand-on did nothing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandOnError {
+    /// The linked order's reserve answered `started`, so the hand-on is not taken back (`QA6`): the `route_chosen` is
+    /// retried.
+    ReserveStarted {
+        /// The linked order.
+        linked: Id,
+    },
     /// Core's own rules refuse it: nothing was asked or recorded.
     Refused(Refused),
     /// The router's choice for the customer's new destination isn't inside the new authorisation, or the state
@@ -159,6 +176,9 @@ pub enum HandOnError {
     NotItsAuthorisation,
     /// The operator's hand-on isn't stated by the operator.
     NotTheOperator,
+    /// The linked order doesn't keep the stuck order's ends (destination, to asset, the beneficiary's account): the
+    /// operator never chooses where the money goes, so nothing was recorded or asked (`INV-10`, `REQ-ORD-43`).
+    EndsDiffer(EndsDiffer),
     /// No done `resolve_stuck` effect handing this part on to the linked order is in the log
     /// (`stuck-resolved-follows-a-done-resolution`).
     NoDoneResolution,
@@ -317,6 +337,34 @@ pub struct Start<'a> {
     /// label to the party the record's maker states for (`REQ-ORD-40`, `holding-withdrawal-rests-on-its-record`).
     /// `None` at a public node, where the record is the operator's own module's.
     pub publisher: Option<&'a Id>,
+}
+
+/// A route handed on's start, as the reserve holding the value recorded it itself, with no withdrawal
+/// (`ReserveStart`, `REQ-ORD-40`).
+#[derive(Debug, Clone, Copy)]
+pub struct ReserveStartProof<'a> {
+    /// The linked order whose route it starts.
+    pub linked: &'a Id,
+    /// The stuck order whose value is handed on, and the part of it.
+    pub from: &'a Id,
+    /// The part handed on.
+    pub part: &'a Id,
+    /// The reserve holding the value: the one that answered, and the one the route's first segment runs at.
+    pub reserve: &'a Id,
+    /// The inner node the value rests at.
+    pub node: &'a Id,
+    /// The taken `segment_settled` of the stuck order's segment that brought the value to the node: Core's log basis.
+    pub into: &'a Receipt,
+    /// The `resolve_stuck` effect, a hand-on by the reserve to the linked order, whose result is done.
+    pub effect: &'a Receipt,
+    /// The receipt of the reserve's own signed answer, which the log holds verified (`reserve-start-rests-on-its-record`).
+    pub record: &'a Receipt,
+    /// Whose word the record is, labelled as such.
+    pub publisher: &'a Id,
+    /// At a public node whose holding account is the reserve's own, that account's address.
+    pub account: Option<&'a str>,
+    /// Core, acting on its own account: who writes the start.
+    pub core: &'a Actor,
 }
 
 /// A part waiting for the customer, resumed on a route to its own destination under the customer's new terms.
@@ -500,6 +548,25 @@ pub struct HandOn {
     /// The linked orders a Core that reopened found started in the log whose holding record it can't read back
     /// (`T-020-46`): failing closed, each refuses every record, since the one the log took can't be told from another.
     unread_starts: std::collections::BTreeSet<String>,
+    /// The starts the reserve's own record proved, by linked order (`ReserveStart`): a linked order has one start, of
+    /// either kind, so one in `started` or in here refuses the other.
+    reserve_started: BTreeMap<String, ReserveStarted>,
+    /// The resting values a reserve's start has been written for, by the stuck order and the `segment_settled` the
+    /// value rests on (`one-start-per-resting-value`), with the linked order each started.
+    resting_spent: BTreeMap<(String, String), String>,
+    /// The linked orders whose reserve answered `started` (design note 8.3.5): the reserve's word ties the value to
+    /// the linked order, so a hand-on to one is never taken back while it stands.
+    reserve_held: std::collections::BTreeSet<String>,
+}
+
+/// A linked order's start by the reserve's own record, as the log took it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ReserveStarted {
+    record: Receipt,
+    into: Receipt,
+    effect: Receipt,
+    publisher: Id,
+    receipt: Receipt,
 }
 
 /// A hand-on the log holds half of: the first order's `handed_on`, with its receipt, and the first order as it stood
@@ -1177,6 +1244,13 @@ impl HandOn {
         at: &(String, String),
     ) -> Result<HandedOn, HandOnError> {
         let stranded = self.stranded.get_mut(at).ok_or(HandOnError::Unknown)?;
+        // The reserve said `started`: it holds the value for the linked order, and nothing takes the hand-on back
+        // while its word stands. The part is raised to the operator, and the `route_chosen` is retried.
+        if self.reserve_held.contains(stranded.linked.as_str()) {
+            return Err(HandOnError::ReserveStarted {
+                linked: stranded.linked.clone(),
+            });
+        }
         match stranded.taken_back.0.append(parts.log) {
             Ok(_) => {
                 let stranded = self.stranded.remove(at).ok_or(HandOnError::Unknown)?;
@@ -1251,8 +1325,8 @@ impl HandOn {
             .iter()
             .find(|p| p.part_id.as_str() == handing.part.as_str())
             .ok_or(Refused::Unknown)?;
-        let entries: Vec<Entry> = handing.recorded.iter().map(|(_, e)| e.clone()).collect();
-        let requester = requester_of(&entries, handing.order).ok_or(HandOnError::Unknown)?;
+        let entries = handing.recorded.iter().map(|(_, e)| e);
+        let requester = requester_of(entries.clone(), handing.order).ok_or(HandOnError::Unknown)?;
         let (at, settled, amount) = at_rest(parts.segments, handing.order, part)?;
         // The linked order's starting reserve, the holding account's provider, from Core's records, never the
         // caller's: the reserve the customer's linked route starts at, or the provider the operator's resolution
@@ -1298,13 +1372,25 @@ impl HandOn {
             return Err(HandOnError::AlreadyOpened);
         }
         let accepted = linked_accepted(
-            &entries,
+            entries.clone(),
             requester,
             handing.linked,
             handing.decision_record,
             handing.acceptance,
             handing.plan,
         )?;
+        // The operator never chooses where the money goes: the linked order keeps the stuck order's ends
+        // (`INV-10`, `REQ-ORD-43`). The customer's own hand-on is held to its own checks above.
+        if matches!(handing.basis, Basis::Resolution { .. }) {
+            linked_keeps_ends(
+                entries,
+                handing.order,
+                handing.part,
+                handing.linked,
+                accepted.authorisation,
+            )
+            .map_err(HandOnError::EndsDiffer)?;
+        }
         let now = now(parts.clock)?;
         let route_chosen = RecordedInput {
             record_id: stm::RecordId::new(parts.fresh.id().as_str())
@@ -1405,7 +1491,9 @@ impl HandOn {
     ) -> Result<Receipt, HandOnError> {
         let (linked, record) = (start.linked, start.record);
         // A start the log took whose record a reopened Core can't read back: failing closed, no record proves it.
-        if self.unread_starts.contains(linked.as_str()) {
+        if self.unread_starts.contains(linked.as_str())
+            || self.reserve_started.contains_key(linked.as_str())
+        {
             return Err(HandOnError::Unproven(Unproven::AlreadyStarted));
         }
         // A linked order has one start: the entry the log took, retried, is answered with its receipt; another
@@ -1507,6 +1595,99 @@ impl HandOn {
         taken
     }
 
+    /// Holds that the reserve of `linked` answered `started`: the hand-on to it is never taken back while it stands.
+    pub fn hold_reserve(&mut self, linked: &Id) {
+        self.reserve_held.insert(linked.as_str().to_owned());
+    }
+
+    /// Records a linked order's start by the reserve's own record (`ReserveStart`), and once the log takes it has the
+    /// segments hand the linked order's segments over. One linked order has one start, of either kind; one resting
+    /// value starts one route (`one-start-per-resting-value`); and the start rests on what Core itself handed on:
+    /// the reserve is the one the route starts at, and the node is the route's first segment's. A linked order this
+    /// record of Core's didn't hand on is [`HandOnError::Unknown`].
+    pub fn prove_reserve_start(
+        &mut self,
+        parts: &mut Parts<'_>,
+        start: ReserveStartProof<'_>,
+    ) -> Result<Receipt, HandOnError> {
+        let linked = start.linked;
+        if self.unread_starts.contains(linked.as_str())
+            || self.started.contains_key(linked.as_str())
+        {
+            return Err(HandOnError::Unproven(Unproven::AlreadyStarted));
+        }
+        let kept = ReserveStarted {
+            record: start.record.clone(),
+            into: start.into.clone(),
+            effect: start.effect.clone(),
+            publisher: start.publisher.clone(),
+            receipt: placeholder(),
+        };
+        if let Some(taken) = self.reserve_started.get(linked.as_str()) {
+            let same = ReserveStarted {
+                receipt: placeholder(),
+                ..taken.clone()
+            };
+            if same == kept {
+                return Ok(taken.receipt.clone());
+            }
+            return Err(HandOnError::Unproven(Unproven::AlreadyStarted));
+        }
+        // One start per resting value: the stuck order's value, as the log's `segment_settled` placed it.
+        let value = (
+            start.from.as_str().to_owned(),
+            format!("{}:{:?}", start.into.log.as_str(), start.into.index),
+        );
+        if self
+            .resting_spent
+            .get(&value)
+            .is_some_and(|started| started != linked.as_str())
+        {
+            return Err(HandOnError::Unproven(Unproven::ReferenceSpent));
+        }
+        let held = self
+            .linked
+            .get(linked.as_str())
+            .ok_or(HandOnError::Unknown)?;
+        if held.from != *start.from || held.reserve != *start.reserve {
+            return Err(HandOnError::Unproven(Unproven::NotTheStartingReserves));
+        }
+        let node = match &held.first.from.node {
+            rutent_contracts::provider_role::NodeRef::Inner(node) => Id::new(node.as_str()),
+            rutent_contracts::provider_role::NodeRef::Outer(_) => None,
+        }
+        .ok_or(HandOnError::NotAHandedOnRoute)?;
+        if node != *start.node {
+            return Err(HandOnError::Unproven(Unproven::AnotherNode));
+        }
+        let mut step = built_what(
+            parts,
+            start.core,
+            What::ReserveStart {
+                order: linked.clone(),
+                handed_on_from: start.from.clone(),
+                part: start.part.clone(),
+                reserve: start.reserve.clone(),
+                node,
+                into: start.into.clone(),
+                effect: start.effect.clone(),
+                record: start.record.clone(),
+                publisher: start.publisher.clone(),
+                account: start.account.map(str::to_owned),
+            },
+        )?;
+        let receipt = Self::record_start(parts, &mut step, linked)?;
+        self.resting_spent.insert(value, linked.as_str().to_owned());
+        self.reserve_started.insert(
+            linked.as_str().to_owned(),
+            ReserveStarted {
+                receipt: receipt.clone(),
+                ..kept
+            },
+        );
+        Ok(receipt)
+    }
+
     /// Rebuilds, from the log's `entries`, the starts a restarted Core's `segments` forget: each route handed on
     /// whose `holding_withdrawal` the log holds is proven again, so its segments are handed over without the
     /// holding account being asked again (`REQ-ORD-43`, `REQ-ORD-40`). Returns how many it proved.
@@ -1592,6 +1773,71 @@ impl HandOn {
             });
             let handed = handed_at.is_some();
             if opened && handed {
+                seen.push(order.as_str());
+                segments.prove_start(order);
+                proven += 1;
+            }
+        }
+        proven + Self::recover_reserve_starts(segments, entries)
+    }
+
+    /// The `reserve_start`s of [`HandOn::recover_starts`]: each is proven again once per linked order, and only as
+    /// Core's own observed entry (`reserve-start-rests-on-its-record`), for a linked order the log opened by a
+    /// `route_chosen` naming the order it was handed on from, every part of which starts at the node the start names
+    /// with the reserve it names as the first segment's provider, with a `handed_on` of that order naming it, and a
+    /// done hand-on by that reserve. Anything else proves nothing, and the order's segments are refused as before.
+    fn recover_reserve_starts(segments: &mut Segments, entries: &[Entry]) -> usize {
+        let mut proven = 0;
+        let mut seen: Vec<&str> = Vec::new();
+        for entry in entries {
+            let Entry::Verified(v) = entry else {
+                continue;
+            };
+            let What::ReserveStart {
+                order,
+                handed_on_from,
+                reserve,
+                node,
+                ..
+            } = &v.what
+            else {
+                continue;
+            };
+            if v.who.role != Role::Core
+                || !matches!(v.outcome, Outcome::Observed {})
+                || seen.contains(&order.as_str())
+            {
+                continue;
+            }
+            let handed = entries.iter().any(|e| {
+                matches!(e, Entry::Verified(v) if matches!(&v.what, What::Input { input }
+                    if input.subject.order.as_str() == handed_on_from.as_str()
+                        && matches!(&input.observed, Observed::HandedOn { linked_order, .. }
+                            if linked_order.as_str() == order.as_str())))
+            });
+            let by_the_reserve = entries.iter().any(|e| {
+                matches!(e, Entry::Verified(v) if matches!(&v.what, What::Effect {
+                    action: Action::ResolveStuck {
+                        order: resolved,
+                        resolution: Resolution::HandOn { by, linked_order, .. },
+                        ..
+                    }, ..
+                } if resolved.as_str() == handed_on_from.as_str()
+                    && linked_order.as_str() == order.as_str()
+                    && by.as_str() == reserve.as_str()))
+            });
+            let opened = entries.iter().any(|e| {
+                matches!(e, Entry::Verified(v) if matches!(&v.what, What::Input { input }
+                    if input.subject.order.as_str() == order.as_str()
+                        && matches!(&input.observed, Observed::RouteChosen { parts, handed_on_from: Some(from), .. }
+                            if from.as_str() == handed_on_from.as_str()
+                                && !parts.is_empty()
+                                && parts.iter().all(|part| part.segments.first().is_some_and(|s|
+                                    s.provider.as_str() == reserve.as_str()
+                                        && matches!(&s.from.node,
+                                            rutent_contracts::provider_role::NodeRef::Inner(n) if n.as_str() == node.as_str()))))))
+            });
+            if handed && by_the_reserve && opened {
                 seen.push(order.as_str());
                 segments.prove_start(order);
                 proven += 1;
@@ -1723,7 +1969,7 @@ fn at_rest(
 /// plan, in order, each from the reserve its first segment runs at (`chosen-route-rests-on-its-orders-acceptance`).
 /// The production mover runs it before the holding account is asked anything (`T-020-17`).
 pub(crate) fn linked_accepted<'a>(
-    entries: &'a [Entry],
+    entries: impl IntoIterator<Item = &'a Entry> + Clone,
     requester: &Id,
     linked: &Id,
     record_id: &Id,
@@ -1731,7 +1977,7 @@ pub(crate) fn linked_accepted<'a>(
     plan: &[PartPlan],
 ) -> Result<Accepted<'a>, HandOnError> {
     // Its route cites a decision record of its own (`input-cites-its-decision-record`).
-    let recorded_route = entries.iter().any(|e| {
+    let recorded_route = entries.clone().into_iter().any(|e| {
         matches!(e, Entry::Verified(v) if matches!(&v.what,
                 What::DecisionRecord { decision_record, order, .. }
                     if decision_record == record_id && order == linked))

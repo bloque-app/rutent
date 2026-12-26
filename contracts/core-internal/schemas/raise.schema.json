@@ -51,7 +51,12 @@
             "public_end",
             "pair_not_built",
             "holding_not_read",
-            "reader_not_started"
+            "reader_not_started",
+            "reader_started",
+            "ambiguous_movement",
+            "unlisted_network",
+            "segment_not_read",
+            "reserve_holding"
           ]
         }
       },
@@ -204,6 +209,81 @@
           },
           "then": {
             "$ref": "#/$defs/difference_reader_not_started"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "reader_started"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_reader_started"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "ambiguous_movement"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_ambiguous_movement"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "unlisted_network"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_unlisted_network"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "segment_not_read"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_segment_not_read"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "reserve_holding"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_reserve_holding"
           }
         }
       ]
@@ -406,7 +486,8 @@
           "description": "Whose word the balance was.",
           "enum": [
             "checked",
-            "publisher"
+            "publisher",
+            "reserve"
           ]
         }
       }
@@ -432,7 +513,8 @@
           "description": "Whose word the balance was.",
           "enum": [
             "checked",
-            "publisher"
+            "publisher",
+            "reserve"
           ]
         },
         "asset": {
@@ -513,6 +595,136 @@
         "stated": {
           "description": "What the provider said it moved.",
           "$ref": "#/$defs/public_figures"
+        }
+      }
+    },
+    "difference_ambiguous_movement": {
+      "description": "A segment's movement its network's reader couldn't single out (T-031-09, DEC-13): several of the network's movements match its movement_of question equally, so none is tied to it. The segment settles nothing on any of them and waits; it moves nothing (ADR-0009). Raised once per segment; it cites the segment's result.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order",
+        "segment",
+        "network",
+        "candidates"
+      ],
+      "properties": {
+        "kind": {
+          "const": "ambiguous_movement"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "segment": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "network": {
+          "description": "The network, as its listing names it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "candidates": {
+          "description": "The candidates, as the reader named them.",
+          "$ref": "urn:rutent:reader:answer#/$defs/ambiguous"
+        }
+      }
+    },
+    "difference_unlisted_network": {
+      "description": "A segment whose evidence waits on a network no listing names (REQ-CAT-22): never listed, or taken off by a decided delisting. Core has no reader of it to ask, so the segment settles nothing and waits. Advisory: it moves nothing, takes no input, changes no state and never fails the segment (ADR-0009). Raised once per segment, including across a restart; it cites the segment's result. network is exactly the name grading read (a public inner node's is the node's own id).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order",
+        "segment",
+        "network"
+      ],
+      "properties": {
+        "kind": {
+          "const": "unlisted_network"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "segment": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "network": {
+          "description": "The network grading read.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "difference_segment_not_read": {
+      "description": "A segment a reopened Core holds unread (REQ-ORD-29): handed over, but its record, operation or start effect's logged time couldn't be read back, so it is held as acted on, never handed over again, and counted in the value in flight. Raised once when the reopening finds it; it cites the segment's start effect. Advisory: it moves nothing and takes no input (ADR-0009). The stuck watch times the segment on from there.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order",
+        "part",
+        "segment",
+        "why"
+      ],
+      "properties": {
+        "kind": {
+          "const": "segment_not_read"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "part": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "segment": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "why": {
+          "$ref": "#/$defs/segment_not_read"
+        }
+      }
+    },
+    "segment_not_read": {
+      "description": "Why a reopened Core couldn't read a segment it handed over back.",
+      "enum": [
+        "start_not_timed",
+        "plan_not_read",
+        "record_not_read",
+        "operation_not_read",
+        "question_not_read",
+        "statement_not_read",
+        "entry_not_read"
+      ]
+    },
+    "difference_reserve_holding": {
+      "description": "A public node whose holding account a reserve owns, where Core refused to let value move out of it, or found its records apart (REQ-CAT-23, F-020 Shape A): the node's kept holder (what the into-segment's closing kept) is missing, or is not the live register's entry, or a segment out of the node is another provider's. It moves nothing (ADR-0009). It cites the entry that shows it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order",
+        "node",
+        "why"
+      ],
+      "properties": {
+        "kind": {
+          "const": "reserve_holding"
+        },
+        "order": {
+          "description": "The order whose value rests at the node.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "node": {
+          "description": "The public node.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "why": {
+          "description": "What Core found: no kept holder where the node's live entry is a reserve's (`held_not_kept`); a kept holder that is not the live entry, or a live entry that is not the kept holder (`kept_not_live`); a segment out of a reserve-owned node by a provider that is not its owner (`out_by_another`).",
+          "enum": [
+            "held_not_kept",
+            "kept_not_live",
+            "out_by_another"
+          ]
         }
       }
     },
@@ -711,6 +923,24 @@
         },
         "why": {
           "$ref": "#/$defs/reader_not_started"
+        }
+      }
+    },
+    "difference_reader_started": {
+      "description": "A listed public network whose reader passed Core's start-up check again after it hadn't (T-030-17b, REQ-CAT-22, DEC-28): the network is on the catalogue's public list again. Written before the network is served again, citing the listing its reader passed against. It moves nothing (ADR-0009).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "network"
+      ],
+      "properties": {
+        "kind": {
+          "const": "reader_started"
+        },
+        "network": {
+          "description": "The network, as its listing names it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
         }
       }
     },

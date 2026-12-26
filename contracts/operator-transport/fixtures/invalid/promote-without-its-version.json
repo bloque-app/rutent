@@ -1,0 +1,7 @@
+{
+  "call": "promote",
+  "body": {
+    "role": "operator",
+    "provider": "sim-reserve-a"
+  }
+}

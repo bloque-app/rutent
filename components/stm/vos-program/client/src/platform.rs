@@ -23,62 +23,49 @@ impl Backend {
     }
 }
 
-/// What a run note records of the machine it ran on.
+/// What a run note records of the machine it ran on. Each fact is read with no subprocess, by a syscall or a `/proc`
+/// read (STM-APPARMOR): the release's AppArmor profile lets serve and the host check exec only the release's own
+/// binaries. A fact that can't be read keeps why, never an empty value.
 #[derive(Debug, Clone)]
 pub struct Facts {
-    pub os: String,
-    pub kernel: String,
-    pub cpu: String,
+    /// The system's and the machine's names, as `uname -sm` prints them (`Linux x86_64`).
+    pub os: Result<String, String>,
+    /// The kernel's release, as `uname -r` prints it.
+    pub kernel: Result<String, String>,
+    pub cpu: Result<String, String>,
     pub vcpus: usize,
-    pub memory_mib: u64,
+    pub memory_mib: Result<u64, String>,
     /// The userfaultfd probe: `Ok` when write-protect is there, else why not.
     pub uffd: Result<(), String>,
+}
+
+/// A fact as a run note or a log line shows it: its value, or that it couldn't be read and why.
+pub fn shown<T: std::fmt::Display>(fact: &Result<T, String>) -> String {
+    match fact {
+        Ok(value) => value.to_string(),
+        Err(why) => format!("unreadable ({why})"),
+    }
 }
 
 impl Facts {
     /// The facts of this machine.
     pub fn read() -> Facts {
-        let kernel = command("uname", &["-r"]);
-        let os = command("uname", &["-sm"]);
-        let cpu = std::fs::read_to_string("/proc/cpuinfo")
-            .ok()
-            .and_then(|text| {
-                text.lines()
-                    .find(|l| l.starts_with("model name"))
-                    .and_then(|l| l.split_once(':'))
-                    .map(|(_, v)| v.trim().to_string())
-            })
-            .unwrap_or_else(|| command("sysctl", &["-n", "machdep.cpu.brand_string"]));
-        let vcpus = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let memory_mib = std::fs::read_to_string("/proc/meminfo")
-            .ok()
-            .and_then(|text| {
-                text.lines()
-                    .find(|l| l.starts_with("MemTotal:"))
-                    .and_then(|l| l.split_whitespace().nth(1))
-                    .and_then(|kib| kib.parse::<u64>().ok())
-                    .map(|kib| kib / 1024)
-            })
-            .or_else(|| {
-                command("sysctl", &["-n", "hw.memsize"])
-                    .parse::<u64>()
-                    .ok()
-                    .map(|b| b >> 20)
-            })
-            .unwrap_or(0);
+        let named = uname();
         Facts {
-            os,
-            kernel,
-            cpu,
-            vcpus,
-            memory_mib,
+            os: named
+                .clone()
+                .map(|(system, machine, _)| format!("{system} {machine}")),
+            kernel: named.map(|(_, _, release)| release),
+            cpu: cpu(),
+            vcpus: std::thread::available_parallelism().map_or(1, |n| n.get()),
+            memory_mib: memory_mib(),
             uffd: uffd_probe(),
         }
     }
 
-    /// The kernel's version as (major, minor), if `uname -r` reads as one.
+    /// The kernel's version as (major, minor), if its release reads as one.
     pub fn kernel_version(&self) -> Option<(u32, u32)> {
-        let mut parts = self.kernel.split(['.', '-']);
+        let mut parts = self.kernel.as_ref().ok()?.split(['.', '-']);
         let major = parts.next()?.parse().ok()?;
         let minor = parts.next()?.parse().ok()?;
         Some((major, minor))
@@ -86,15 +73,18 @@ impl Facts {
 
     /// Fails unless this machine can run the JIT: Linux x86_64, kernel 6.7 or later, and the userfaultfd probe.
     pub fn assert_jit(&self) -> Result<(), String> {
-        if self.os != "Linux x86_64" {
-            return Err(format!("the JIT needs Linux x86_64, not {}", self.os));
+        let os = self.os.as_deref().map_err(|why| {
+            format!("the JIT needs Linux x86_64, and the OS couldn't be read: {why}")
+        })?;
+        if os != "Linux x86_64" {
+            return Err(format!("the JIT needs Linux x86_64, not {os}"));
         }
         match self.kernel_version() {
             Some(v) if v >= (6, 7) => {}
             _ => {
                 return Err(format!(
                     "the JIT needs kernel 6.7 or later, not {}",
-                    self.kernel
+                    shown(&self.kernel)
                 ));
             }
         }
@@ -107,11 +97,11 @@ impl Facts {
     pub fn markdown(&self) -> String {
         format!(
             "| OS, architecture | {} |\n| Kernel | {} |\n| CPU | {} |\n| vCPUs | {} |\n| Memory | {} MiB |\n| userfaultfd write-protect probe | {} |\n",
-            self.os,
-            self.kernel,
-            self.cpu,
+            shown(&self.os),
+            shown(&self.kernel),
+            shown(&self.cpu),
             self.vcpus,
-            self.memory_mib,
+            shown(&self.memory_mib),
             match &self.uffd {
                 Ok(()) => "succeeded".to_string(),
                 Err(e) => format!("failed: {e}"),
@@ -120,13 +110,123 @@ impl Facts {
     }
 }
 
-fn command(program: &str, args: &[&str]) -> String {
-    std::process::Command::new(program)
-        .args(args)
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default()
+/// What `uname(2)` says of this machine: its system's name, its machine's and its kernel's release. A syscall, not
+/// the `uname` program.
+fn uname() -> Result<(String, String, String), String> {
+    // SAFETY: `uname` fills the struct it is given, every field a NUL-terminated string, and says if it failed.
+    let mut name: libc::utsname = unsafe { std::mem::zeroed() };
+    if unsafe { libc::uname(&mut name) } != 0 {
+        return Err(format!("uname(2): {}", std::io::Error::last_os_error()));
+    }
+    // SAFETY: each field is NUL-terminated within its array, as `uname` wrote it.
+    let field = |f: &[libc::c_char]| {
+        unsafe { std::ffi::CStr::from_ptr(f.as_ptr()) }
+            .to_string_lossy()
+            .into_owned()
+    };
+    Ok((
+        field(&name.sysname),
+        field(&name.machine),
+        field(&name.release),
+    ))
+}
+
+/// The CPU's model: `/proc/cpuinfo`'s `model name` on Linux.
+#[cfg(target_os = "linux")]
+fn cpu() -> Result<String, String> {
+    let text =
+        std::fs::read_to_string("/proc/cpuinfo").map_err(|e| format!("/proc/cpuinfo: {e}"))?;
+    text.lines()
+        .find(|l| l.starts_with("model name"))
+        .and_then(|l| l.split_once(':'))
+        .map(|(_, v)| v.trim().to_string())
+        .ok_or_else(|| "/proc/cpuinfo names no model".to_string())
+}
+
+/// The machine's memory: `/proc/meminfo`'s `MemTotal` on Linux.
+#[cfg(target_os = "linux")]
+fn memory_mib() -> Result<u64, String> {
+    let text =
+        std::fs::read_to_string("/proc/meminfo").map_err(|e| format!("/proc/meminfo: {e}"))?;
+    text.lines()
+        .find(|l| l.starts_with("MemTotal:"))
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|kib| kib.parse::<u64>().ok())
+        .map(|kib| kib / 1024)
+        .ok_or_else(|| "/proc/meminfo names no MemTotal".to_string())
+}
+
+/// The CPU's model, on macOS (development runs alone): `sysctlbyname("machdep.cpu.brand_string")`, not the program.
+#[cfg(target_os = "macos")]
+fn cpu() -> Result<String, String> {
+    let bytes = sysctl(c"machdep.cpu.brand_string")?;
+    let text = std::ffi::CStr::from_bytes_until_nul(&bytes)
+        .map_err(|e| format!("machdep.cpu.brand_string: {e}"))?;
+    Ok(text.to_string_lossy().trim().to_string())
+}
+
+/// The machine's memory, on macOS (development runs alone): `sysctlbyname("hw.memsize")`, not the program.
+#[cfg(target_os = "macos")]
+fn memory_mib() -> Result<u64, String> {
+    let bytes = sysctl(c"hw.memsize")?;
+    let bytes: [u8; 8] = bytes
+        .try_into()
+        .map_err(|_| "hw.memsize isn't eight bytes".to_string())?;
+    Ok(u64::from_ne_bytes(bytes) >> 20)
+}
+
+/// The value of the sysctl `name`, by `sysctlbyname(3)`.
+#[cfg(target_os = "macos")]
+fn sysctl(name: &std::ffi::CStr) -> Result<Vec<u8>, String> {
+    let error = || {
+        format!(
+            "sysctlbyname({}): {}",
+            name.to_string_lossy(),
+            std::io::Error::last_os_error()
+        )
+    };
+    let mut size = 0usize;
+    // SAFETY: the first call asks only the size; the second fills a buffer of that size, and says how much it wrote.
+    unsafe {
+        if libc::sysctlbyname(
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        ) != 0
+        {
+            return Err(error());
+        }
+        let mut value = vec![0u8; size];
+        if libc::sysctlbyname(
+            name.as_ptr(),
+            value.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        ) != 0
+        {
+            return Err(error());
+        }
+        value.truncate(size);
+        Ok(value)
+    }
+}
+
+/// Elsewhere there is nothing to read the CPU's model from.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn cpu() -> Result<String, String> {
+    Err(format!("no CPU model is read on {}", std::env::consts::OS))
+}
+
+/// Elsewhere there is nothing to read the machine's memory from.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn memory_mib() -> Result<u64, String> {
+    Err(format!(
+        "no memory size is read on {}",
+        std::env::consts::OS
+    ))
 }
 
 /// Opens a userfaultfd with `UFFD_USER_MODE_ONLY` and asks for the features VOS's write tracking asks for,
@@ -278,13 +378,37 @@ mod tests {
 
     fn machine(os: &str, kernel: &str, uffd: Result<(), String>) -> Facts {
         Facts {
-            os: os.into(),
-            kernel: kernel.into(),
-            cpu: "a CPU".into(),
+            os: Ok(os.into()),
+            kernel: Ok(kernel.into()),
+            cpu: Ok("a CPU".into()),
             vcpus: 4,
-            memory_mib: 16_000,
+            memory_mib: Ok(16_000),
             uffd,
         }
+    }
+
+    // A probe that fails keeps why (STM-APPARMOR): the assertion names the reason, and the run note shows it in its
+    // cell, never an empty one.
+    // verifies: DEC-6
+    #[test]
+    fn a_fact_that_cannot_be_read_says_why() {
+        let mut facts = machine("Linux x86_64", "6.8.0", Ok(()));
+        facts.os = Err("uname(2): Permission denied (os error 13)".into());
+        facts.cpu = Err("/proc/cpuinfo: Permission denied (os error 13)".into());
+        let refused = facts.assert_jit().expect_err("an OS that can't be read");
+        assert!(refused.contains("uname(2): Permission denied"), "{refused}");
+        let note = facts.markdown();
+        assert!(
+            note.contains("| OS, architecture | unreadable (uname(2): Permission denied"),
+            "{note}"
+        );
+        assert!(note.contains("| CPU | unreadable (/proc/cpuinfo"), "{note}");
+        assert!(!note.contains("|  |"), "{note}");
+
+        let mut facts = machine("Linux x86_64", "6.8.0", Ok(()));
+        facts.kernel = Err("uname(2): Permission denied (os error 13)".into());
+        let refused = facts.assert_jit().expect_err("a kernel that can't be read");
+        assert!(refused.contains("unreadable (uname(2)"), "{refused}");
     }
 
     // verifies: DEC-6

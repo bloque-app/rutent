@@ -19,6 +19,21 @@ pub enum NodeError {
     /// A public network is taken onto the public list only from a decided listing naming its reader service
     /// (`DEC-28`, `T-020-60`), and this names none.
     NoListing(String),
+    /// A public node's holding account names its address on the node's network, so the network's reader can tell a
+    /// transfer to it or from it (`T-031-09`), and this names none.
+    NoAddress(String),
+    /// Another public node's holding account already holds this address (`T-031-09`). The catalogue doesn't record a
+    /// network's chain, so an address is held once across the public list: a reversible default, to loosen to
+    /// (chain, address) once the catalogue records chain ids (the milestone reviewer, 2026-12-03).
+    AddressTaken {
+        /// The address.
+        address: String,
+        /// The node whose account holds it.
+        node: String,
+    },
+    /// The reserve named as the owner of a public node's holding account is no provider of this catalogue
+    /// (`REQ-CAT-23`, F-020 Shape A).
+    NotAProvider(String),
     /// A private node's holding account comes from its publisher, and this isn't the one on record.
     NotItsPublisher {
         /// The node.
@@ -35,6 +50,16 @@ pub enum HoldingSource {
     Operator,
     /// A private node's publisher gave the operator its interface.
     Publisher(String),
+    /// A public node's holding account that a reserve owns, which the operator registered as that reserve's: value
+    /// leaves it only by the owner's own tuples, and no wallet module is ever lent for it (`REQ-CAT-23`).
+    Reserve {
+        /// The reserve provider that owns the account.
+        owner: String,
+        /// The owner's publisher.
+        publisher: String,
+        /// The asset the operator's register names for the account, which the owner's declaration must name too.
+        asset: String,
+    },
 }
 
 /// The way to a node's holding account.
@@ -44,6 +69,26 @@ pub struct HoldingAccount {
     pub reference: String,
     /// Who gave it.
     pub source: HoldingSource,
+    /// The account's address on its node's network, for a public node's (`T-031-09`): what Core names to the network's
+    /// reader as the address a segment's movement reaches or leaves. A private node's has none: its value is its
+    /// publisher's word, read by no reader.
+    pub address: Option<String>,
+}
+
+/// An address in the one spelling the catalogue holds it in (the row review of #379, L1): an EVM address, `0x` and 40
+/// hexadecimal characters, in lower case, as a reader answers it, whatever casing (its checksum's) it was given in;
+/// any other address as given, since a network that spells its addresses otherwise (Substrate's base58) is case
+/// sensitive. So one address, in two casings, is held once, and Core's comparisons with a reader's answer hold.
+pub fn canonical_address(address: &str) -> String {
+    match address
+        .strip_prefix("0x")
+        .or_else(|| address.strip_prefix("0X"))
+    {
+        Some(hex) if hex.len() == 40 && hex.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            format!("0x{}", hex.to_ascii_lowercase())
+        }
+        _ => address.to_owned(),
+    }
 }
 
 /// The operator's public nodes and the holding account of every node.
@@ -72,10 +117,26 @@ impl NodeBook {
         &mut self,
         node: &str,
         reference: &str,
+        address: &str,
         operators: bool,
     ) -> Result<(), NodeError> {
         if reference.trim().is_empty() {
             return Err(NodeError::Blank);
+        }
+        if address.trim().is_empty() {
+            return Err(NodeError::NoAddress(node.to_owned()));
+        }
+        let address = canonical_address(address);
+        let address = address.as_str();
+        if let Some((holder, _)) = self
+            .holdings
+            .iter()
+            .find(|(other, account)| *other != node && account.address.as_deref() == Some(address))
+        {
+            return Err(NodeError::AddressTaken {
+                address: address.to_owned(),
+                node: holder.clone(),
+            });
         }
         if !self.public.contains(node) {
             return Err(NodeError::NotPublic(node.to_owned()));
@@ -88,6 +149,54 @@ impl NodeBook {
             HoldingAccount {
                 reference: reference.to_owned(),
                 source: HoldingSource::Operator,
+                address: Some(address.to_owned()),
+            },
+        );
+        Ok(())
+    }
+
+    /// Registers a public node's holding account as `owner`'s own, an account at `address` on the node's network
+    /// (`REQ-CAT-23`). No module is published for it: its `reference` names the owner, and the account is read by
+    /// the owner's own module. The address is held once across the list, in any casing (`T-031-09`).
+    pub(super) fn hold_reserve(
+        &mut self,
+        node: &str,
+        owner: &str,
+        publisher: Option<&str>,
+        address: &str,
+        asset: &str,
+    ) -> Result<(), NodeError> {
+        if node.trim().is_empty() || owner.trim().is_empty() || asset.trim().is_empty() {
+            return Err(NodeError::Blank);
+        }
+        if address.trim().is_empty() {
+            return Err(NodeError::NoAddress(node.to_owned()));
+        }
+        let Some(publisher) = publisher else {
+            return Err(NodeError::NotAProvider(owner.to_owned()));
+        };
+        let address = canonical_address(address);
+        if let Some((holder, _)) = self.holdings.iter().find(|(other, account)| {
+            *other != node && account.address.as_deref() == Some(address.as_str())
+        }) {
+            return Err(NodeError::AddressTaken {
+                address,
+                node: holder.clone(),
+            });
+        }
+        if !self.public.contains(node) {
+            return Err(NodeError::NotPublic(node.to_owned()));
+        }
+        self.holdings.insert(
+            node.to_owned(),
+            HoldingAccount {
+                reference: owner.to_owned(),
+                source: HoldingSource::Reserve {
+                    owner: owner.to_owned(),
+                    publisher: publisher.to_owned(),
+                    asset: asset.to_owned(),
+                },
+                address: Some(address),
             },
         );
         Ok(())
@@ -117,6 +226,7 @@ impl NodeBook {
             HoldingAccount {
                 reference: reference.to_owned(),
                 source: HoldingSource::Publisher(publisher.to_owned()),
+                address: None,
             },
         );
         Ok(())

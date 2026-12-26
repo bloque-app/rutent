@@ -21,6 +21,7 @@ use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::Deployment;
 use rutent_contracts::provider_role::{
     Advertisement, EvidenceGrade, JUDGEMENT_SHAPE, PublicKey, RESULT_SHAPE, SafeInteger, Statement,
+    TERMS_SHAPE,
 };
 use rutent_contracts::router_api::{
     FeeFormula, Id, PolicyBounds, Request, Router, Timestamp, TupleKey, Version,
@@ -221,18 +222,36 @@ pub struct Sim {
     pub overclaim: BTreeMap<String, u64>,
     /// Each provider's flat fee on its deposits, in place of `fees`, where set.
     pub deposit_fees: BTreeMap<String, u64>,
+    /// The signed terms a provider hands back in each accepted answer, where set (`signed_terms`).
+    pub terms: BTreeMap<String, Value>,
     /// Providers whose tuple reports gross: their answers give out all they took in, the fee within it.
     pub gross: BTreeSet<String>,
     /// Providers that refuse, finally.
     pub refuse: BTreeSet<String>,
+    /// Providers whose accepted answers are valid only up to the moment they were made: already lapsed on arrival.
+    pub expired: BTreeSet<String>,
+    /// Providers whose accepted answers are not signed at all.
+    pub unsigned: BTreeSet<String>,
+    /// Providers that answer about a transaction Core never asked under, not the one asked.
+    pub other_transaction: BTreeSet<String>,
     /// Providers that answer nothing.
     pub silent: BTreeSet<String>,
     /// Providers that sign with a key their advertisement doesn't list.
     pub wrong_key: BTreeSet<String>,
+    /// Providers whose answers another provider makes and signs, with its own listed key: provider to maker.
+    pub answer_as: BTreeMap<String, String>,
+    /// Providers that answer about the transaction of the question they were asked before, not the one asked.
+    pub stale_transaction: BTreeSet<String>,
     /// Providers that answer with these bytes instead.
     pub relay: BTreeMap<String, Vec<u8>>,
     /// Verifiers that judge no.
     pub deny: BTreeSet<String>,
+    /// The payer instruction a reserve's accepted withdrawal dry runs carry, where set (provider-role 5.0.0).
+    pub payer_instruction: BTreeMap<String, Value>,
+    /// Each signed answer given, by provider, as it was sent.
+    pub answered: Vec<(String, Vec<u8>)>,
+    /// Reserves whose withdrawal dry run's payer instruction is changed after they signed their answer.
+    pub swaps_payer_instruction: BTreeSet<String>,
 }
 
 impl Sim {
@@ -243,12 +262,21 @@ impl Sim {
             fees: BTreeMap::new(),
             overclaim: BTreeMap::new(),
             deposit_fees: BTreeMap::new(),
+            terms: BTreeMap::new(),
             gross: BTreeSet::new(),
             refuse: BTreeSet::new(),
+            expired: BTreeSet::new(),
+            unsigned: BTreeSet::new(),
+            other_transaction: BTreeSet::new(),
             silent: BTreeSet::new(),
             wrong_key: BTreeSet::new(),
+            answer_as: BTreeMap::new(),
+            stale_transaction: BTreeSet::new(),
             relay: BTreeMap::new(),
             deny: BTreeSet::new(),
+            payer_instruction: BTreeMap::new(),
+            answered: Vec::new(),
+            swaps_payer_instruction: BTreeSet::new(),
         }
     }
 
@@ -304,6 +332,25 @@ pub fn answer(
     )
 }
 
+/// `tuple`'s provider's signed terms, its fee formula `flat` plus `numerator` over `denominator` of the amount.
+pub fn signed_terms(tuple: &TupleKey, flat: &str, numerator: &str, denominator: &str) -> Value {
+    let body = json!({
+        "tuple": tuple,
+        "fee": { "flat": flat, "proportional": { "numerator": numerator, "denominator": denominator } },
+    });
+    let bytes = sign(
+        envelope(
+            &deployment(),
+            TERMS_SHAPE,
+            tuple.provider.as_str(),
+            JOINED_AT,
+            body,
+        ),
+        &statements_key(tuple.provider.as_str(), 1),
+    );
+    serde_json::from_slice(&bytes).expect("a terms statement")
+}
+
 impl Providers for Sim {
     fn ask(&mut self, provider: &Id, question: &[u8]) -> Option<Vec<u8>> {
         let question: Value = serde_json::from_slice(question).unwrap();
@@ -332,8 +379,13 @@ impl Providers for Sim {
             Some(fee) if operation["kind"] == "deposit" => *fee,
             _ => self.fees.get(&provider).copied().unwrap_or(0),
         };
+        let maker = self
+            .answer_as
+            .get(&provider)
+            .cloned()
+            .unwrap_or_else(|| provider.clone());
         let value = answer(
-            &provider,
+            &maker,
             &operation,
             now,
             fee,
@@ -341,6 +393,22 @@ impl Providers for Sim {
             self.refuse.contains(&provider),
         );
         let mut value = value;
+        if self.expired.contains(&provider)
+            && value["statement"]["outcome"]["status"] == "dry_run_accepted"
+        {
+            value["statement"]["outcome"]["valid_until"] = Instant(now).rfc3339().unwrap().into();
+        }
+        if let Some(terms) = self.terms.get(&provider)
+            && value["statement"]["outcome"]["status"] == "dry_run_accepted"
+        {
+            value["statement"]["outcome"]["terms"] = terms.clone();
+        }
+        if let Some(instruction) = self.payer_instruction.get(&provider)
+            && operation["kind"] == "withdrawal"
+            && value["statement"]["outcome"]["status"] == "dry_run_accepted"
+        {
+            value["statement"]["outcome"]["payer_instruction"] = instruction.clone();
+        }
         if let Some(more) = self.overclaim.get(&provider)
             && operation["kind"] == "withdrawal"
             && let Some(out) = value["statement"]["outcome"]["amount_out"].as_str()
@@ -348,12 +416,35 @@ impl Providers for Sim {
             let out: u64 = out.parse().unwrap();
             value["statement"]["outcome"]["amount_out"] = (out + more).to_string().into();
         }
+        if self.stale_transaction.contains(&provider) {
+            let before = self.asked(&provider);
+            let before = before[..before.len() - 1]
+                .last()
+                .expect("a question asked before");
+            value["statement"]["transaction"] = before["transaction"].clone();
+        }
+        if self.other_transaction.contains(&provider) {
+            value["statement"]["transaction"] = "tx-never-asked".into();
+        }
+        if self.unsigned.contains(&provider) {
+            return Some(serde_json::to_vec(&value).unwrap());
+        }
         let n = if self.wrong_key.contains(&provider) {
             2
         } else {
             1
         };
-        Some(sign(value, &statements_key(&provider, n)))
+        let mut signed = sign(value, &statements_key(&maker, n));
+        if self.swaps_payer_instruction.contains(&provider) {
+            let mut swapped: Value = serde_json::from_slice(&signed).expect("JSON");
+            if swapped["statement"]["outcome"]["payer_instruction"].is_object() {
+                swapped["statement"]["outcome"]["payer_instruction"]["value"] =
+                    "made-up-qr-payload/someone-else".into();
+                signed = serde_json::to_vec(&swapped).expect("JSON");
+            }
+        }
+        self.answered.push((provider, signed.clone()));
+        Some(signed)
     }
 }
 
@@ -794,42 +885,55 @@ pub fn verifier_ad(provider: &str) -> Advertisement {
 impl Env {
     /// Joins a verifier to the catalogue, granted judgements until 100 000, with an accepted release.
     pub fn add_verifier(&mut self, provider: &str) {
-        let ad = verifier_ad(provider);
-        join(
-            &mut self.catalogue,
-            &format!("g-{provider}"),
-            &ad,
-            Category::Verifier,
-        );
-        self.releases
-            .record(&accepted_release(provider, json!([])))
-            .unwrap();
+        add_verifier_to(&mut self.catalogue, &mut self.releases, provider);
     }
 }
 
-/// A catalogue of a reserve on `polygon`, one on `base`, two ramps from `polygon` to `mid` and one from `mid` to
-/// `base`, each joined at [`JOINED_AT`].
-pub fn ramp_catalogue() -> Catalogue {
-    let mut catalogue = Catalogue::new();
-    catalogue.set_context(deployment(), rutent_contracts::provider_role::VERSION);
-    catalogue.publish_operator_module("wallet-module").unwrap();
-    for node in ["polygon", "mid", "base"] {
-        catalogue.add_public_node(node).unwrap();
-        catalogue
-            .register_public_holding(node, "wallet-module")
-            .unwrap();
-    }
+/// Joins a verifier to `catalogue`, granted judgements until 100 000, with an accepted release in `releases`: what
+/// [`Env::add_verifier`] does, for another test's environment (intake's, `T-030-15`).
+pub fn add_verifier_to(catalogue: &mut Catalogue, releases: &mut Releases, provider: &str) {
+    let ad = verifier_ad(provider);
+    join(catalogue, &format!("g-{provider}"), &ad, Category::Verifier);
+    releases
+        .record(&accepted_release(provider, json!([])))
+        .unwrap();
+}
+
+/// The advertisements of the ramp catalogue: a reserve on `polygon`, one on `base`, two ramps from `polygon` to `mid` and
+/// one from `mid` to `base`.
+pub fn ramp_ads() -> Vec<(Advertisement, Category)> {
     let mut base = reserve(BASE_RESERVE, "acme");
     let mut offers = serde_json::to_value(&base.offers).unwrap();
     polygon_to_base(&mut offers["reserve"]["tuples"]);
     base.offers = serde_json::from_value(offers).unwrap();
-    let ads = [
+    vec![
         (reserve(FREE_RESERVE, "acme"), Category::Reserve),
         (base, Category::Reserve),
         (ramp_ad(RAMP_A, "polygon", "mid"), Category::Ramp),
         (ramp_ad(RAMP_B, "polygon", "mid"), Category::Ramp),
         (ramp_ad(RAMP_C, "mid", "base"), Category::Ramp),
-    ];
+    ]
+}
+
+/// A catalogue of a reserve on `polygon`, one on `base`, two ramps from `polygon` to `mid` and one from `mid` to
+/// `base`, each joined at [`JOINED_AT`].
+pub fn ramp_catalogue() -> Catalogue {
+    ramp_catalogue_of(&["polygon", "mid", "base"], &ramp_ads())
+}
+
+/// A catalogue over the public nodes `nodes` of the advertisements `ads`, each joined at [`JOINED_AT`].
+pub fn ramp_catalogue_of(nodes: &[&str], ads: &[(Advertisement, Category)]) -> Catalogue {
+    let mut catalogue = Catalogue::new();
+    catalogue.set_context(deployment(), rutent_contracts::provider_role::VERSION);
+    catalogue.publish_operator_module("wallet-module").unwrap();
+    for node in nodes {
+        catalogue.add_public_node(node).unwrap();
+        catalogue
+            .register_public_holding(node, "wallet-module", &format!("{}-holding", node))
+            .unwrap();
+        // A public inner node is read at the network of its own name: listed and started (`REQ-CAT-22`).
+        catalogue.list_public_network(node, true, true).unwrap();
+    }
     for (i, (ad, category)) in ads.iter().enumerate() {
         join(&mut catalogue, &format!("g-{i}"), ad, *category);
         // Each outer end's network listed and started: the snapshot routes over no other (`T-020-60`).
@@ -871,6 +975,7 @@ pub fn priced(tuple: TupleKey, fee: u64) -> Price {
         .unwrap(),
         rate: None,
         settlement_seconds: SafeInteger::try_from(60).unwrap(),
+        valid_until: None,
     }
 }
 

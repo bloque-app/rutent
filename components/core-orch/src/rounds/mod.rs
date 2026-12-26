@@ -49,12 +49,68 @@
 //! (`REQ-ORD-2`, `REQ-ORD-22`). Every other part still needs its yes. [`History::recorded`] gives back an order's
 //! history as the log holds it.
 //!
+//! **The origin reserve's withdrawal, priced at the quote** (`T-030-16`, the engineer's ruling item 8 of 2026-12-04; a
+//! change to this module outside its owning row, which the row's PLAN hunk names). A withdrawal's dry run needs the
+//! holder's session, so Core holds no standing price for one, and the router cuts an operation with no price
+//! (`no_price`), so a route starting with one would never be shortlisted. Before the shortlist round, a holder's own
+//! order asks its origin reserve the dry run of each withdrawal tuple the request starts from, in the order's session,
+//! charged as fanned-out work and asked as every withdrawal is; a sufficient answer its maker's key binds, still valid,
+//! prices that tuple for this routing alone (`Run::price_at_quote`). A refused or insufficient one leaves it
+//! unpriced, cut as before. The answer prices; it doesn't confirm: the choice round counts only statements made from
+//! the shortlist's snapshot on, so the shortlisted withdrawal is asked again after it, as above.
+//!
+//! **A tuple whose terms require inputs, priced at the quote** (the engineer's ruling item 12(2) of 2026-12-04, item
+//! 8 generalised). A standing dry run carries no order's inputs, so the price refresh asks no tuple whose terms require
+//! one. In the same pass, before the shortlist, the order asks each such tuple the snapshot advertises its dry run with
+//! the order's own inputs, where the order holds every one its terms require, under item 8's conditions: charged as
+//! fanned-out work with the withdrawal's, used for this routing alone and never kept, and asked again after the
+//! shortlist where it is shortlisted. A tuple whose required inputs the order doesn't hold stays unpriced, and the router
+//! cuts it as before (`Run::price_at_quote`).
+//!
+//! **A sessionless tuple with no price in force, priced at the quote** (the engineer's ruling of 2026-12-13, items 8 and
+//! 12(2) carried to every tuple). The price refresh runs on Core's first tick and then once per cadence, while a
+//! provider's quote holds only for its own validity, so a ramp, a reserve's deposit or an exchange whose terms need no
+//! input has a price for part of each cadence, and none for a release that joins between two refreshes. In the same pass,
+//! before the shortlist, the order also asks each such tuple the snapshot advertises that has no price in force, at its
+//! smallest band, under item 8's conditions: charged as fanned-out work with the others and counted against the same
+//! limits (`REQ-OPS-1`), and priced from the answer only where it is Core's own question, its maker's key binds it, its
+//! maker is the tuple's provider, it is an accepted dry run and it is still valid.
+//!
+//! - **No price in force.** A tuple has one where `Routing::prices` holds a price of it that carries no end or whose end
+//!   is still to come ([`Price::valid_until`](crate::snapshot::Price)); the caller passes the book's current prices, and
+//!   a price that has passed its own end is none even if it is passed (the quote asks again, and the snapshot is formed
+//!   without it). A tuple that has one is not asked again, so the common case adds no question; the match is by tuple,
+//!   not by amount, since a price is a fee formula, not a quote at one amount.
+//! - **Only the tuples a route can use** (`prices::on_a_path`). A tuple is asked only where some path of at most the
+//!   bounds' `max_hops` segments from the request's origin to its destination runs through it, over every tuple the
+//!   snapshot advertises: the router's own search space. A deployment's other ramps, and a tuple that would need more
+//!   hops than the bound allows, are never asked for this order; a tuple on a loop through the route may be, as the
+//!   search may walk it. The count asked, and so the fan-out charge, is that of the tuples a route can use.
+//! - **Where the time is bounded.** Each question is one synchronous [`Providers::ask`], which the assembly hands to the
+//!   provider's module; the platform stops a module that doesn't answer at its operation deadline
+//!   (`rutent_prov::module::platform::OPERATION_DEADLINE`, ten seconds, `REQ-MDL-11`), and the ask comes back with no
+//!   answer. So a quote waits at most that long for each tuple it asks, a silent one is asked once in the routing, and
+//!   the tuple stays unpriced (the router cuts it as before: fails closed). No negative answer is remembered: a
+//!   refused or silent tuple is asked again by the next order.
+//! - **Not kept, and not the book's.** The answer prices this routing alone and is never put into the price book: it is
+//!   the answer to an order's question, so it serves no other order, and the refresh remains the only source of a
+//!   standing price. Nor does the answer reach the order's placement: [`crate::intake::Intake::accept`] redeems the quote
+//!   shown by its digest and starts the order from the candidate shown, and reads no price (`Intake::quote` alone passes
+//!   the book's prices to a routing); the quote shown rests on the answers the choice round asked for after the
+//!   shortlist, which a pricing answer never stands in for, and its validity is the earliest of its figures'
+//!   (`quote_validity`). A Core that reopens holds no price, and quotes an order again on a new routing, asking again.
+//! - **No cap by the window.** The book caps a price it keeps at the deployment's window, and sets that end on the price
+//!   ([`Price::valid_until`](crate::snapshot::Price)). A price taken at the quote has the end its answer states, and
+//!   no more: it lives in the routing that asked for it and is dropped with it, so one routing's lifetime is far inside
+//!   any window and the cap would change nothing.
+//!
 //! **Core checks the router's record against what it gave it.** A record whose request, snapshot or bounds aren't
 //! the round's own is refused before it is recorded or acted on ([`RoutingError::NotItsRecord`]).
 
 mod ask;
 mod journal;
 mod ports;
+pub mod prices;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
@@ -66,8 +122,8 @@ use rutent_contracts::core_internal::{
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::{
-    Denomination, JUDGEMENT_SHAPE, Judgement, JudgementAnswer, NodeRef, ResultBody, SafeInteger,
-    Statement,
+    Denomination, JUDGEMENT_SHAPE, Judgement, JudgementAnswer, NodeRef, PayerInstruction,
+    ResultBody, SafeInteger, Statement,
 };
 use rutent_contracts::router_api::{
     Candidate, CatalogueSnapshot, DecisionRecord, Distinct, DropReason, Endpoint, FigureValue, Id,
@@ -84,7 +140,7 @@ use crate::snapshot::{
 
 pub use ask::Unsigned;
 pub use journal::Unappended;
-pub use ports::{Fresh, OperatorKey, Providers};
+pub use ports::{Fresh, OperatorKey, OwnerMac, Providers};
 
 /// Signs `body` as the operator's statement of shape `shape`, made by `maker` at `made_at`, under `bounds`' deployment
 /// and protocol version: the envelope the rounds sign their questions in, for Core's other statements (an order's
@@ -342,6 +398,8 @@ pub struct Sent {
     pub amount: Option<PositiveAmount>,
     /// After which choice round it was asked: 0 after the shortlist.
     pub batch: usize,
+    /// Whether it was asked before the shortlist, to price its tuple for this routing alone (`Run::price_at_quote`).
+    pub pricing: bool,
     /// The receipt of its stated entry, appended before it was sent.
     pub receipt: Receipt,
 }
@@ -417,6 +475,11 @@ pub struct Routed {
     /// starts, so the caller takes them for the segments that do ([`crate::quote::TakesTerms`]); the router itself
     /// reads none of them.
     pub terms: Vec<Vec<u8>>,
+    /// The payer instruction each reserve's yes carries, by the yes's receipt (provider-role 5.0.0): only from a yes
+    /// the round kept, made by the reserve asked, whose instruction passes the contract's check
+    /// ([`rutent_contracts::provider_role::check_payer_instruction`]), each as it arrived inside the signed answer. The
+    /// caller hands it on unchanged; the router reads none of it.
+    pub payer_instructions: Vec<(Receipt, PayerInstruction)>,
 }
 
 /// Why a routing stopped. Nothing after the failing step was asked or recorded.
@@ -467,6 +530,9 @@ struct Answer {
     ours: bool,
     /// A withdrawal's dry run at the origin reserve the catalogue read as a yes, asked in the user's session.
     yes: bool,
+    /// A dry run asked before the shortlist to price its tuple for this routing (`Run::price_at_quote`): it prices, and
+    /// never confirms nor stands as the reserve's yes, which is the answer asked after the shortlist (item 9).
+    pricing: bool,
     receipt: Option<Receipt>,
     /// Whether a snapshot's refusal of it was recorded: each refusal is recorded once.
     refusal_recorded: bool,
@@ -483,6 +549,10 @@ struct Run<'r, 'p> {
     asked: Vec<(TupleKey, String)>,
     sent: Vec<Sent>,
     refused_checks: Vec<(Id, CheckRefusal)>,
+    /// The prices of the origin reserve's withdrawal tuples, and of the tuples whose terms require the order's inputs,
+    /// each from its dry run asked before the shortlist (`T-030-16`, the engineer's ruling items 8 and 12(2)): this
+    /// routing's alone, never a standing price.
+    priced: Vec<Price>,
 }
 
 /// Runs one routing of one order (see the module's docs), with router `R`.
@@ -511,7 +581,11 @@ impl<R: Router> Rounds<R> {
             asked: Vec::new(),
             sent: Vec::new(),
             refused_checks: Vec::new(),
+            priced: Vec::new(),
         };
+        // The origin reserve's withdrawal, in the order's own session, and each tuple needing the order's inputs, with
+        // them: priced before the shortlist from their dry runs.
+        let over = run.price_at_quote()?;
         let mut request = routing.request.clone();
         request.request_id = run.parts.fresh.id();
         request.round = Round::Shortlist {};
@@ -522,9 +596,13 @@ impl<R: Router> Rounds<R> {
             choices,
             offer,
             terms: terms_handed_back(&run.answers),
+            payer_instructions: payer_instructions_of_yes(&run.answers),
             sent: run.sent,
             refused_checks: run.refused_checks,
         };
+        if let Some(why) = over {
+            return Ok(finish(run, shortlist, choices, Offer::NotOffered(why)));
+        }
         let Ok(asks) = shortlist::asks(&shortlist.record) else {
             return Ok(finish(
                 run,
@@ -581,7 +659,7 @@ impl<R: Router> Rounds<R> {
             }
         }
         for question in &questions {
-            run.ask(question, &shortlist.record, 0)?;
+            run.ask(question, &shortlist.record.snapshot, 0)?;
         }
 
         let refines = Refines {
@@ -608,7 +686,7 @@ impl<R: Router> Rounds<R> {
             }
             let last = &choices.last().expect("a choice round").record;
             for question in &again {
-                run.ask(question, last, batch)?;
+                run.ask(question, &last.snapshot, batch)?;
             }
         }
         let offer = match over {
@@ -642,6 +720,8 @@ impl<R: Router> Rounds<R> {
                 .collect(),
         };
         let snapshot_id = run.parts.fresh.id();
+        let mut prices = in_force(run.routing.prices, &run.now()?);
+        prices.extend(run.priced.iter().cloned());
         let formed = Snapshots::new(
             run.parts.catalogue,
             run.parts.clock,
@@ -651,7 +731,7 @@ impl<R: Router> Rounds<R> {
         .form(&Ask {
             snapshot_id: snapshot_id.as_str(),
             bounds: run.bounds.as_ref().unwrap_or(run.routing.bounds),
-            prices: run.routing.prices,
+            prices: &prices,
             statements: &statements,
         })
         .map_err(RoutingError::Form)?;
@@ -725,6 +805,39 @@ impl<R: Router> Rounds<R> {
     }
 }
 
+/// The withdrawal tuples of `reserve` the snapshot advertises: from an outer node into the ledger.
+fn withdrawal_tuples(snapshot: &CatalogueSnapshot, reserve: &Id) -> Vec<TupleKey> {
+    snapshot
+        .figures
+        .iter()
+        .filter_map(|figure| {
+            let FigureValue::ReserveTuple { tuple } = &figure.value else {
+                return None;
+            };
+            if figure.origin.provider() != Some(reserve)
+                || !matches!(tuple.origin, NodeRef::Outer(_))
+            {
+                return None;
+            }
+            let unit = |decimals| Denomination {
+                id: tuple.asset.clone(),
+                decimals,
+            };
+            Some(TupleKey {
+                provider: reserve.clone(),
+                from: Endpoint {
+                    node: tuple.origin.clone(),
+                    asset: unit(tuple.decimals.origin),
+                },
+                to: Endpoint {
+                    node: tuple.destination.clone(),
+                    asset: unit(tuple.decimals.destination),
+                },
+            })
+        })
+        .collect()
+}
+
 /// The caller's bounds with every withdrawal tuple of the snapshot excluded but the origin reserve's: the yes an
 /// order is routed on is its origin reserve's (`REQ-ORD-32`), and no other reserve is asked about the holder's funds.
 fn origin_only(
@@ -773,6 +886,20 @@ fn origin_only(
     Ok(bounds)
 }
 
+/// The prices of `prices` still in force at `now`: all but those that carry an end and have reached it.
+fn in_force(prices: &[Price], now: &Timestamp) -> Vec<Price> {
+    prices
+        .iter()
+        .filter(|price| {
+            price
+                .valid_until
+                .as_ref()
+                .is_none_or(|until| until.unix_nanos() > now.unix_nanos())
+        })
+        .cloned()
+        .collect()
+}
+
 impl Run<'_, '_> {
     fn now(&self) -> Result<Timestamp, RoutingError> {
         self.parts
@@ -780,6 +907,127 @@ impl Run<'_, '_> {
             .now()
             .timestamp()
             .ok_or(RoutingError::Clock)
+    }
+
+    /// Prices, for this routing alone, the tuples no standing price can be asked for (`T-030-16`, the engineer's ruling
+    /// items 8 and 12(2)); the router cuts an operation with no price (`no_price`).
+    ///
+    /// - **The origin reserve's withdrawal tuples a route can start with**, from the request's `from`: a withdrawal's
+    ///   dry run needs the holder's session, so each is asked in the order's own session, at the request's amount, as
+    ///   the rounds ask a withdrawal, a balance check the catalogue lets out. Only a holder's own order is priced so: a
+    ///   routing with no user present (a part recalculated) asks no withdrawal here.
+    /// - **Each tuple whose terms require inputs** (a deposit, a transfer, a conversion), where the order holds every
+    ///   input they require: a standing dry run carries no order's inputs, so it is asked with the order's own, at its
+    ///   smallest band, as the refresh asks one. A tuple whose required inputs the order doesn't hold isn't asked, and
+    ///   stays unpriced.
+    ///
+    /// All are charged first, together, as fanned-out work, then each asked under a fresh transaction, signed and logged
+    /// about the order before it is sent. An answer prices its tuple where it is the answer to Core's own question, its
+    /// maker's key binds it, its maker is the tuple's provider, it is an accepted dry run still valid, and, for a
+    /// withdrawal, the catalogue reads it as a sufficient yes (`prices::price_of`). A refused or insufficient one leaves
+    /// the tuple unpriced, and the router cuts it as before. Nothing becomes a standing price, and no answer serves
+    /// another order or holder.
+    ///
+    /// The answer prices the step; it doesn't confirm it. A choice round counts only statements made at or after its
+    /// shortlist's snapshot (router-api's two rounds), so a shortlisted tuple is asked again after the shortlist, as
+    /// every shortlisted tuple is, and that answer is the one the route is confirmed on, and, for the withdrawal, the
+    /// reserve's yes. A routing asks its origin reserve's withdrawal twice, each a balance check of its own.
+    ///
+    /// A sessionless tuple of the snapshot with no price in force in `Routing::prices` is asked too, at its smallest
+    /// band, and priced the same way (the ruling of 2026-12-13).
+    ///
+    /// `Some(why)` where policy didn't let the questions go out.
+    fn price_at_quote(&mut self) -> Result<Option<NotOffered>, RoutingError> {
+        let order = self.routing.order;
+        let request = self.routing.request;
+        let snapshot_id = self.parts.fresh.id();
+        // The prices in force now: one that carries an end and has passed it is none, whatever the caller handed in.
+        let standing = in_force(self.routing.prices, &self.now()?);
+        let formed = Snapshots::new(
+            self.parts.catalogue,
+            self.parts.clock,
+            self.parts.exposures,
+            self.parts.releases,
+        )
+        .form(&Ask {
+            snapshot_id: snapshot_id.as_str(),
+            bounds: self.routing.bounds,
+            prices: &standing,
+            statements: &[],
+        })
+        .map_err(RoutingError::Form)?;
+        let wanted = |key: &TupleKey| {
+            !standing.iter().any(|p| &p.tuple == key)
+                && !self.routing.bounds.excluded_tuples.contains(key)
+        };
+        // Only the tuples some path from the request's origin to its destination can use are worth a question.
+        let usable = prices::on_a_path(
+            &formed.snapshot,
+            &request.from,
+            &request.to,
+            self.routing.bounds.max_hops.get(),
+        );
+        let mut questions: Vec<Question> = Vec::new();
+        if matches!(order.presence, Presence::User { .. }) {
+            questions.extend(
+                withdrawal_tuples(&formed.snapshot, &order.origin_reserve)
+                    .into_iter()
+                    .filter(|key| key.from == request.from && wanted(key))
+                    .map(|tuple| Question {
+                        tuple,
+                        kind: OperationKind::Withdrawal,
+                        amount_in: request.amount.clone(),
+                    }),
+            );
+        }
+        questions.extend(
+            prices::sessionless(&formed.snapshot)
+                .into_iter()
+                .filter(|tuple| {
+                    tuple
+                        .required_inputs
+                        .iter()
+                        .all(|name| order.inputs.contains_key(name))
+                        && wanted(&tuple.question.tuple)
+                        && usable.contains(&tuple.question.tuple)
+                })
+                .map(|tuple| tuple.question),
+        );
+        if questions.is_empty() {
+            return Ok(None);
+        }
+        if let Some(why) = self.charge(Work::FanOut, questions.len())? {
+            return Ok(Some(why));
+        }
+        for question in questions {
+            let before = self.answers.len();
+            let sent = self.sent.len();
+            self.ask(&question, &formed.snapshot, 0)?;
+            if let Some(sent) = self.sent.get_mut(sent) {
+                sent.pricing = true;
+            }
+            let Some(answer) = self.answers.get_mut(before) else {
+                continue;
+            };
+            answer.pricing = true;
+            let withdrawal = question.kind == OperationKind::Withdrawal;
+            let (Some(transaction), true) = (&answer.transaction, answer.ours) else {
+                continue;
+            };
+            if withdrawal && !answer.yes {
+                continue;
+            }
+            if let Ok((price, _)) = prices::price_of(
+                self.parts.catalogue,
+                self.parts.clock,
+                &question,
+                transaction,
+                &answer.bytes,
+            ) {
+                self.priced.push(price);
+            }
+        }
+        Ok(None)
     }
 
     /// A transaction never asked under, naming nothing of the order.
@@ -875,6 +1123,7 @@ impl Run<'_, '_> {
             tuple: need.tuple.clone(),
             amount: None,
             batch: 0,
+            pricing: false,
             receipt,
         });
         if let Some(answer) = self.parts.providers.ask(&need.verifier, &bytes) {
@@ -895,6 +1144,7 @@ impl Run<'_, '_> {
                 yes: false,
                 receipt: None,
                 refusal_recorded: false,
+                pricing: false,
             });
         }
         Ok(true)
@@ -905,7 +1155,7 @@ impl Run<'_, '_> {
     fn ask(
         &mut self,
         question: &Question,
-        record: &DecisionRecord,
+        snapshot: &CatalogueSnapshot,
         batch: usize,
     ) -> Result<(), RoutingError> {
         let order = self.routing.order;
@@ -919,7 +1169,7 @@ impl Run<'_, '_> {
             question.amount_in.amount().as_str().to_owned(),
         ));
         let transaction = self.transaction()?;
-        let inputs = ask::inputs_for(&record.snapshot, &question.tuple, &order.inputs);
+        let inputs = ask::inputs_for(snapshot, &question.tuple, &order.inputs);
         let session = withdrawal.then(|| order.presence.session());
         let Some(operation) = ask::operation(question, &transaction, session, inputs) else {
             return Ok(());
@@ -962,6 +1212,7 @@ impl Run<'_, '_> {
             tuple: question.tuple.clone(),
             amount: Some(question.amount_in.clone()),
             batch,
+            pricing: false,
             receipt,
         });
         let Some(answer) = self.parts.providers.ask(&provider, &bytes) else {
@@ -999,6 +1250,7 @@ impl Run<'_, '_> {
             yes,
             receipt: None,
             refusal_recorded: false,
+            pricing: false,
         });
         Ok(())
     }
@@ -1104,8 +1356,10 @@ impl Run<'_, '_> {
             if self.routing.request.follows.is_some() && first.kind != OperationKind::Withdrawal {
                 continue;
             }
+            // The reserve's yes is the answer asked after the shortlist, never the one that priced the step (item 9).
             let yes = self.answers.iter().find(|a| {
                 a.yes
+                    && !a.pricing
                     && a.provider == first.provider
                     && a.tuple.from == first.from
                     && a.tuple.to == first.to
@@ -1226,6 +1480,33 @@ fn terms_handed_back(answers: &[Answer]) -> Vec<Vec<u8>> {
         }
     }
     terms
+}
+
+/// The payer instruction each reserve's yes carries (`Routed::payer_instructions`), by the yes's receipt: an answer the
+/// round kept and its snapshot refused none of, Core's own withdrawal dry run in the user's session, made by the reserve
+/// asked, whose instruction passes the contract's check. A yes whose instruction fails it hands none on.
+fn payer_instructions_of_yes(answers: &[Answer]) -> Vec<(Receipt, PayerInstruction)> {
+    let mut out = Vec::new();
+    for answer in answers {
+        let Some(receipt) = &answer.receipt else {
+            continue;
+        };
+        if !answer.ours || !answer.yes || answer.refusal_recorded {
+            continue;
+        }
+        let Ok(result) = serde_json::from_slice::<Statement<ResultBody>>(&answer.bytes) else {
+            continue;
+        };
+        if result.maker != answer.provider.as_str()
+            || rutent_contracts::provider_role::check_payer_instruction(&result).is_err()
+        {
+            continue;
+        }
+        if let Some(instruction) = result.statement.payer_instruction() {
+            out.push((receipt.clone(), instruction.clone()));
+        }
+    }
+    out
 }
 
 /// A question Core asks one provider alone, outside a round, and what came back (`T-020-56`'s hold request).
@@ -1596,6 +1877,7 @@ mod tests {
             yes: false,
             receipt,
             refusal_recorded: refused,
+            pricing: false,
         };
         let honest = || {
             answer(

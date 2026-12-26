@@ -1,5 +1,294 @@
 # core-internal changelog
 
+## 6.0.0
+- Breaking, forced by provider-role 7.0.0 (`AMD-025`; the contract guard's major rule): this contract names provider-role's URNs or uses a contract that does, so its shapes changed with that major. No shape, type or rule of its own changed. Stacked after the open provider-role 6.0.0 (#521), which claims this contract's next major too, so this is the major after it (`AMD-025`'s design note). `VERSION` is `6.0.0`. (DEC-4, DEC-20, AMD-025)
+
+## 4.0.0
+- Within the unreleased 4.0.0 (`REQ-AUZ-4`, `ADR-0011`, #719): `outcome-confirmation-rests-on-its-report` widens its
+  `evidence` field by one case, with no change to any entry, schema or field name, and the relation count unchanged. A
+  stuck segment's `done` may be confirmed on the report's own evidence, the moving provider's own statement: the
+  `confirm_outcome` says `done`, its `confirmed_with` is the report's `evidence`, the effect it confirms is a
+  `move_value` of the report's order, and that statement is a verified `result` whose maker is that move's `provider`,
+  about that segment (`about_the_segment`), and the confirmer neither acts as that provider nor is of the party that
+  makes its statement, as Core refuses a confirmer that is the segment's provider or of its publisher's party. A maker
+  the deployment's operator publishes is labelled `operator` on the log, while Core compares the confirmer with the
+  operator's own party, which may be another: for such a maker the confirmer is not of the deployment operator's party
+  either (`DeploymentOperator::party`); makers are not relabelled, so old logs read as they did. Two smaller
+  differences remain, and in each the stricter side wins, so nothing Core refuses is admitted: with no publisher the
+  row still refuses the maker's own party (the provider itself), which Core doesn't compare; and the label is fixed
+  when the statement is appended, while Core reads the publisher when it confirms. The
+  other fields stand as they were: another party and another login than the reporter, and no decline of the report. Every other confirmation still needs another statement than the report's,
+  by another maker's party, as before: a `failed`, a statement by any other maker cited as the report's own, and every
+  stuck resolution (`resolve_stuck`). Core holds what the log can't read before it asks policy: grade 1, a public
+  record, whatever the tuple's floor, whose movement reached the registered holding account in force of the node the
+  route pays the segment into. Every log admitted before is admitted still, with each entry's verdict unchanged; a log
+  holding such a confirmation is refused by the row as it stood, so it is ignorable: no, for a verifier of the log's
+  rows. Fixtures: 2 admission cases admitted and 8 refused added. (DEC-4, REQ-AUZ-4)
+- Within the unreleased 4.0.0 (`REQ-OPS-1`, `INV-7`, `INV-8`): the log's admission reads the index it keeps for four more relation rows, and
+  walks the history for them no more: `permit-backs-one-effect`, `effect-has-one-result`, `status-is-asked-under-a-fresh-transaction` and
+  `nothing-cites-an-erased-statement` each found the entries they weigh by their fields, so each append cost the length of the log. The
+  `Index` trait gains four methods with a default that says nothing (`effects_on_permit`, `results_of`, `naming_transaction`, `erasing`),
+  which a row answers by the walk as before; `HistoryIndex` answers them from posting lists it keeps as it takes each entry, and `Cite`
+  gains `within`, the positions the index names. A citation by receipt reads the entry at the receipt's position. Rust only, with no
+  change to any entry, schema, fixture or relation: every row admits and refuses what it did. Ignorable: yes. (DEC-4, REQ-OPS-1, INV-7, INV-8)
+  The host's loop (`core-host`, Rust only, no contract change) answers the calls queued during a tick, and runs a due backup or cold
+  sweep, in the gap before the next tick, up to one period, so ticks that overrun the period no longer run back to back. A call is
+  therefore answered within one tick plus one gap of its arrival: that meets the answer bound only while a tick stays under it,
+  which this change does not ensure. Not covered here: the tick still copies and walks the whole history for some jobs (follow-up
+  bloque-app/rutent#699).
+- Within the unreleased 4.0.0 (`REQ-OPS-1`, part of bloque-app/rutent#699): a tick no longer copies the history. `AppendOnly<T>` (the log's
+  history, pushed in place and read as a slice) and `Frozen<T>` (a reader's view of the entries it held when taken, which shares them,
+  reads as the same slice and sees no later append) are new in `core_internal`; `Ports::history` returns a `Frozen<(Receipt, Entry)>`
+  instead of an owned `Vec`, and `Stuck::follow` takes the entries as an iterator. Rust only, with no change to any entry, schema,
+  fixture or relation, to what the log holds or to its order, and nothing is kept across a restart that was not: the log reads its
+  history from its store as before. Source-breaking for a Rust implementor of `Ports` (core-orch's trait: `history` now returns the
+  `Frozen` view) and for a caller of `Stuck::follow` (it takes `impl IntoIterator<Item = &Entry> + Clone`, not a `&[Entry]`): each
+  fails to compile until changed. Nothing else changes, so for a consumer of the contracts' data it is ignorable: yes. Not covered:
+  the walks a tick still makes over the history, nor the whole-history copies off the tick's status path (bloque-app/rutent#709's body
+  lists each). (DEC-4, REQ-OPS-1)
+- Within the unreleased 4.0.0 (`REQ-OPS-1`, part of bloque-app/rutent#699): `AppendOnly::reserve(room)` makes room for `room` more values (cloning where a view still reads the old store), and `AppendOnly::frozen` makes room first only where no other view is held: under a held view it makes none ("no room under a held view"), as making room would clone the run, and the push that fills the store grows it instead. `core_internal::frozen_while_viewed()` counts the `frozen` calls made under a live view, for tests. `AuditLog::reserve` and `Core::give_the_log_room` (the scenarios assembly) are used by the tick-cost test. Rust only, no change to any entry, schema, fixture or relation. Ignorable: yes. (DEC-4, REQ-OPS-1)
+- Within the unreleased 4.0.0 (`REQ-OPS-1`, part of bloque-app/rutent#699): `core_internal::frozen_while_viewed()` counts per thread (with the `std` feature) the `frozen` calls made under a live view, so a test that ticks its own Core reads only its own; it counts `frozen` only, not the `view()` that `Ports::history` falls back to under a shared borrow of the log. Rust only, no change to any entry, schema, fixture or relation. Ignorable: yes. (DEC-4, REQ-OPS-1)
+- Within the unreleased 4.0.0 (`REQ-OPS-1`, part of bloque-app/rutent#699, part 2): `core_internal::cloned_to_grow()` counts per thread (with the `std` feature) the times a run was cloned to make room because a view of it was held when its store filled, for tests; the guard test of `check_holdings` reads it. The whole-history copies off the tick's status path now read the log's view instead of copying it: core-orch's `quote::Recorded::history`, `segments::lifecycle::Journal::history`, `stuck::ReserveReads::history` and `stuck::LogRead::entries` return a `Frozen<(Receipt, Entry)>` (`LogRead::entries` with the receipts, not a `Vec<Entry>`), core-authz's `stuck::Receipted::receipted` returns one, `settings::listing::Advertising::history` returns one, and `hand_on::{requester_of, acceptance_of, in_force, linked_keeps_ends}` take an iterator of entries (`impl IntoIterator<Item = &Entry>`, `+ Clone` where they read twice) instead of a `&[Entry]`. Rust only, no change to any entry, schema, fixture or relation. Source-breaking for a Rust implementor of those traits and a caller passing a non-slice, which fail to compile until changed; a `&[Entry]` or `&Vec<Entry>` still works as the iterator. Ignorable: yes for a consumer of the contracts' data. (DEC-4, REQ-OPS-1)
+- Within the unreleased 4.0.0 (`REQ-OPS-1`, part of bloque-app/rutent#699): `AppendOnly` and `Frozen` share their storage with an `Arc` and an atomic count where the target has atomics, and with an `Rc` and a plain cell where it has none (the VOS guest), so the crate builds on both. Rust only, with no change to any entry, schema, fixture or relation. Ignorable: yes. (DEC-4, REQ-OPS-1)
+- Within the unreleased 4.0.0 (`REQ-OPS-1`, `INV-7`): the position lists the four new `Index` methods return are `Places`, a shared
+  `Rc<Vec<usize>>`, so an admission takes a pointer and not a copy of a list; and `entries_weighed()` is a process-wide count of the entries
+  admission weighs as candidates, for tests (it reads 0 on a target without atomics). Rust only, with no change to any entry, schema,
+  fixture or relation. Ignorable: yes. (DEC-4, REQ-OPS-1, INV-7)
+- Within the unreleased 4.0.0 (`REQ-ORD-29`, public issue #706): `Difference::SegmentNotRead {order, part, segment, why}` (`segment_not_read`), the raise Core makes, once for each segment it holds unread (a later reopening finds the delivered raise in the log and raises nothing more; one recorded as not delivered is raised again): handed over, but its record, operation or start effect's logged time couldn't be read back, so it is held as acted on and never handed over again. `why` is one of `start_not_timed`, `plan_not_read`, `record_not_read`, `operation_not_read`, `question_not_read`, `statement_not_read`, `entry_not_read`. Advisory only: no input, no state change, nothing is handed over again or rolled back. It cites the segment's start effect. Additive: one schema branch and one enum, one valid fixture (`raise-of-an-unread-segment`) and one invalid (`…-without-its-part`), and no relation changes. Where such a segment's start can't be read, the part's `stuck_call` entry carries a `held_seconds` that was never measured: the least value over the bound (twice `figure_seconds`, plus one), not an observed hold (description of the field only; no schema change). Ignorable: yes. (DEC-4, REQ-ORD-29)
+- Within the unreleased 4.0.0 (Rutent's ruling of 2026-12-17, `REQ-CAT-22`): `Difference::UnlistedNetwork {order, segment, network}` (`unlisted_network`), the raise Core makes once per segment when its evidence waits on a network no listing names (never listed, or taken off by a decided delisting). Advisory only: no input, no state change, the segment keeps waiting and is never failed. It cites the segment's result, `network` is exactly the name grading read (a public inner node's is the node's own id). Additive: one schema branch, one valid fixture (`raise-of-an-unlisted-network`) and one invalid (`…-without-its-network`), and no relation changes. Ignorable: yes. (DEC-4, REQ-CAT-22, REQ-ORD-39)
+- Within the unreleased 4.0.0 (Rutent's ruling of 2026-12-17, `REQ-ORD-24`, `REQ-AUD-6`, THR-111): `destination_check` gains two
+  optional fields. `accepted_owner` is `{key_id, version, mac}`, a keyed commitment to the owner the destination resolved to, on the check taken
+  when the route is accepted and on the one taken right before the last segment moves value, for an order a customer
+  requested (a filed or a linked order's owner is read from the log, and its checks carry none): the HMAC-SHA-256, under a
+  key kept for this alone, of the domain `rutent/destination-owner/v1`, the order and the owner, each length-prefixed (a
+  4-byte big-endian length, then the bytes), as 64 lowercase hexadecimal digits, so the log holds nothing of the owner and
+  no one without the key can recompute it or confirm a guess. The host reads the key from its store once, as it starts,
+  and holds only its current value: a Core that reopened recomputes the mac for the owner a fresh resolution names and
+  compares it with the acceptance's only where `key_id` and `version` are the ones the host holds (a mismatch waits, not
+  yet, as does a key the host does not hold: the order waits until the host restarts with the key). A different mac is
+  another owner. A rotation of the key in place, with the version unchanged, therefore reads as another owner for every
+  order accepted before it, and the customer is told its owner changed: a rotation raises the version in code together
+  with the new value, and is made with no customer order in flight. `segment` names the segment whose last-moment
+  confirmation the check is, which makes that check a record of its own, written every time. Both absent on any other check
+  and on every entry before them, so those stay valid. Rust: `What::DestinationCheck.accepted_owner` (`OwnerCommitment`) and `.segment`. Fixtures: 1 valid
+  added. Ignorable: yes, for a reader that doesn't verify them. (DEC-4, REQ-ORD-24, REQ-AUD-6)
+- Within the unreleased 4.0.0 (the engineer's ruling of 2026-12-15, `REQ-ORD-12`, `REQ-ORD-4`, `INV-4`): the reading
+  `refused_and_unmoved_past_its_wait(order, at, history)` and its constant `REFUSED_UNMOVED_WAIT_SECONDS` (900), a Rust
+  function beside `resting_node`, with no change to any entry, schema, fixture or relation. It says whether the log
+  holds the route guard's own refusal of the order (an `order_refusal` of the class `no_route_right_now`, no other)
+  whose first after the order's latest acceptance is older than the shown quote's validity (an `awaiting.valid_until`
+  less the time it was shown), else fifteen minutes: the wait counts from the first `no_route_right_now` refusal after
+  the order's latest `acceptance`, or `route_chosen` input, of it, and either one clears an earlier refusal (one at
+  intake, before the customer accepted, starts no wait). It also asks that the log hold no entry that places value with the order (`places_value`: a `move_value` effect, an arrival, a
+  reserve start, a holding withdrawal, a handing on, a settled segment and the rest, in one exhaustive list). Core asks
+  it before it asks policy to end such an order, and core-authz's answer to the end by Core's own actor, a component, is
+  the same reading.
+  Ignorable: yes. (DEC-4, REQ-ORD-12)
+- Within the unreleased 4.0.0 (`INV-7`, `REQ-AUZ-1`; the follow-up to the carry-out check): the `move_value` and `ask_reversal` actions gain `transaction` and `amount`, optional, naming the operation the permit is for: the transaction it goes under at the provider and the amount it moves, so carrying out another transaction or another amount to the same provider is refused (`NotPermitted`, module-interface 7.1.0). Core writes both. Optional because an action recorded before it named them still loads: it names no operation and permits none to be carried out. Two valid fixtures, `effect-moving-value-naming-its-operation` and `effect-asking-a-reversal-naming-its-operation`. What the permit pins is the provider, the kind, the transaction and the amount, and no more: not an operation's destination account, asset, node or session, and a read of a private node's record or a holding balance pins its provider, kind and transaction, not the `node`, `about` or `asset` it asks of. No relation changes. Ignorable: yes. (DEC-4, REQ-AUZ-1, INV-7)
+- Within the unreleased 4.0.0 (Shape A, lane A2: the reserve's own start of a route handed on, `REQ-ORD-40`,
+  `REQ-ORD-43`, `INV-5`): `What::ReserveStart` (`call: reserve_start`), the start proof of a linked order whose first
+  segment is the resting reserve's own tuple, with no withdrawal. It carries the linked `order`, `handed_on_from`, the
+  `part`, the `reserve`, the `node`, and three receipts: `into` (Core's log basis, the taken `segment_settled` input
+  that brought the value to the node), `effect` (the `resolve_stuck` hand-on, whose result is done) and `record` (the
+  reserve's own verified stated result), with the `publisher` whose word the record is and, at a public node whose
+  holding account is the reserve's own, the registered `account`. It is a core-written observed entry. Six new rows:
+  `reserve-start-rests-on-its-record`, `reserve-start-follows-its-done-hand-on`,
+  `reserve-start-rests-on-its-settled-into-segment`, `reserve-start-starts-a-handed-on-route`,
+  `one-reserve-start-per-record` and `one-start-per-resting-value`; three rows widened:
+  `one-start-per-linked-order` (a holding record and a reserve start of one order are two starts, in either order),
+  `handed-on-route-starts-on-its-holding-record` (a route handed on may start on a reserve start, and then its first
+  move is the reserve's own) and `hand-on-taken-back-rests-on-the-linked-orders-refusal` (a new field, `unstarted`).
+  `holder_of_the_order`, the reading of a handed-on order's parties and its reversal holder learn the kind. The
+  relation count is 132. Fixtures: valid `verified-entry-of-a-reserve-start` and `…-at-a-reserve-owned-public-node`;
+  invalid `…-without-its-into`, `…-part` and `…-publisher`; admission cases `world--reserve_start` and one refused
+  case per field of each row. Ignorable: no. (DEC-4, DEC-20, REQ-ORD-40)
+- Breaking, forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its schemas reference module-interface's URNs and its Rust module uses `crate::module_interface`, so its shapes changed with module-interface's major (the declaration's required
+  `response_cap_bytes`, `sensitive_response_headers` and `state`, the outbound call record's `response` and
+  `state_writes`, the refusal reason `response_too_large`). No shape, type or rule of its own changed. `VERSION` is
+  `4.0.0`. (DEC-4, DEC-20, T-031-11)
+- `T-030-17b` (the engineer's ruling of 2026-12-06, `REQ-CAT-22`, `DEC-28`): `Difference::ReaderStarted {network}`
+  (`reader_started`), the raise Core makes when a listed public network's reader passes its start-up check again after
+  it hadn't, so the network is on the catalogue's public list again. Core writes it, citing the listing its reader passed
+  against, **before** the network is served again; its time is the entry's, by Core's clock, and a regulator reads it
+  as it reads every raise. It moves nothing (ADR-0009). Its relation `raise-of-a-reader-started-cites-its-listing`
+  holds each receipt it cites to a decided `list_public_network` effect naming its own network, so the relation count is
+  one more. Added in `4.0.0`, still unreleased, beside the module-interface change. Fixtures: valid
+  `raise-of-a-network-whose-reader-started-again`; invalid `…-citing-nothing` (one schema rule more); admission cases
+  `--its-listing`, `--missing`, `--network`. (DEC-4, DEC-20, T-030-17b)
+- Within the unreleased 4.0.0 (F-020 Shape A, `REQ-CAT-23`, `REQ-ORD-33`): a public movement kept on `evidence`
+  gains `held`, optional and absent unless Core itself made the comparison, naming what the into-segment paid: `node`
+  (the inner node the segment went into: its plan's `to`), `address` (the registered holding account's address in
+  canonical form that Core compared the tied movement's own destination with) and `holder`, `{kind: operator,
+  reference}` or `{kind: reserve, owner, publisher}` (`HeldAt`, `Holder`). Core writes it only for a public record
+  whose reader tied a movement to the segment alone and whose destination equals the registered address; it never
+  compares the question's `to` or the answer's echo of it. A log that holds none still reads, and writes back
+  without it. One relation more, `held-at-names-the-segments-node`, holds `held.node` to the node a plan of the
+  order sends the segment into. Fixtures: valid `verified-entry-of-evidence-held-at-a-reserve-owned-node` and
+  `…-an-operator-held-node`; invalid `verified-entry-of-evidence-held-at-a-node-with-…` (no node, no address, no
+  holder, an empty address, a field of its own more, a reserve holder with no owner or publisher, an operator holder
+  with no reference, a holder of another kind); admission cases `held-at-names-the-segments-node--the-node`,
+  `--missing`, `--node`. Ignorable: yes. (DEC-4, DEC-20, REQ-CAT-23)
+- Within the unreleased 4.0.0 (F-020 Shape A, `REQ-AUD-15`): `Word::Reserve` (`reserve`), the word of a balance
+  read at the account a reserve owns at a public node. The reading carries the balance as the reserve's module
+  answered, and the check meets it where it covers what is held (the reserve's books hold others' value too) and
+  raises it short where it doesn't; a balance over what is held is still raised over under the other two words.
+  An older reader fails on a `word` it does not know, which is why this rides with the unreleased major. Fixture:
+  valid `holding-reading-at-a-reserve-owned-account`. `held.address` is at most 256 characters, as provider-role's
+  address is. (DEC-4, DEC-20, REQ-AUD-15)
+- Within the unreleased 4.0.0 (F-020 Shape A, `REQ-CAT-23`): `Difference::ReserveHolding {order, node, why}`
+  (`reserve_holding`), the raise Core makes at a public node whose holding account a reserve owns: `why` is
+  `held_not_kept` (the live entry is a reserve's and the segment that settled into it kept no holder),
+  `kept_not_live` (the kept holder and the live entry differ) or `out_by_another` (a segment out of the node by a
+  provider that isn't its owner). It cites the entry that shows it, moves nothing (ADR-0009), and needs no relation.
+  Fixtures: valid `raise-of-a-reserve-holding-…` (three), invalid `…-for-a-reason-it-has-no-name-for` and
+  `…-without-its-node`.
+  Ignorable: yes. (DEC-4, DEC-20, REQ-CAT-23)
+- Within 4.0.0, before it is released (`T-031-11` piece 3; the engineer's ruling of 2026-12-07): `Action::Takeover
+  {copy, old_term, new_term}` (`kind: takeover`), the manual operator action that takes the providers' state journal
+  over on a copy by raising its term. A decided action like `release_held`: only the deployment operator's login holding
+  the `takeover` permission is permitted, a permission of its own that no other grant implies, one login for each
+  takeover; its effect is recorded before the journal's term frame is appended, and a takeover the journal refuses ends
+  in a `failed` result. One valid fixture, `decision-request-to-take-over-the-state-journal`. A reader that doesn't know
+  the kind refuses it. Ignorable: no. (DEC-4, REQ-AUZ-1, T-031-11)
+
+- Within 4.0.0, before it is released (`T-032-05` (d); the review agent's M1 on #489): a `state_read` hand-over item gains
+  `refused`, why the provider's state store refused to answer the read: `not_a_name`, `symlink`, `not_a_regular_file`,
+  `past_size_cap`, `not_text` or `unreadable` (`StateReadRefusal`). Absent where the entry was simply missing, or found;
+  a refused read found nothing: the schema and `HandedOver::check` refuse `refused` beside `found: true`. So a planted
+  symlink, an oversize file or text that is not UTF-8 is evidence of its own in the log, never a plain missing entry.
+  One valid fixture (`handover-state-read-refused-by-the-store`), one invalid (`…-found-and-refused`). Ignorable: yes.
+  (DEC-4, REQ-MDL-8, T-032-05)
+
+- Within 4.0.0, before it is released (the engineer's ruling on the network asset spelling, `T-031-09`): a
+  `network_listing` gains `assets`, an object from each route asset id to the network's own spelling of it on chain,
+  which Core asks the network's reader about and holds the movement it answers to. A chain id's spelling is the token's
+  contract address, `0x` and 40 lower-case hexadecimal characters; a genesis hash's is the local asset's number in
+  decimal, as its reader takes it; and no two route assets share one spelling (`NetworkListing::check_spellings`, which
+  `Action::check` applies). Optional, with an
+  empty default, so a listing a log already holds still reads, and writes back without the field; a later
+  `list_public_network` of the network takes its place and sets them. A body naming one route asset twice is refused as
+  it is read (a schema can't say so; the Rust types do). Fixtures: valid
+  `decision-request-to-list-a-public-network-read-from-an-rpc-pool-spelling-its-assets` and
+  `…-read-by-a-light-client-spelling-its-assets`; invalid `…-spelling-an-asset-as-a-number`, `…-of-no-id`,
+  `…-of-a-chain-id-spelling-an-asset-in-upper-case`, `…-by-its-number` and
+  `…-of-a-genesis-hash-spelling-an-asset-by-a-token-address`. (DEC-4, DEC-28, REQ-CAT-22, T-031-09)
+
+- Within 4.0.0, before it is released (#634): `unknown-outcome-settles-on-its-confirmation` is narrowed. A provider's
+  answer to Core's own status question still moves nothing by itself. But a `move_value` whose result was `unanswered`
+  now also takes its final `done` without a confirmation where Core took that answer as the segment's settlement. The
+  log holds, in this order after the `unanswered` result: Core's `ask_status` of the segment, to the move's provider;
+  a verified result that provider made about the segment, and the question's `done` result; then a `segment_settled`
+  of the move's order and segment, of a part no `stuck_declared` input names, whose evidence rests on that result. Grading the answer at or above its tuple's evidence floor is
+  `CMP-EVIDENCE`'s, before the settlement; the log holds a commitment to the answer's bytes, not the bytes. A stuck
+  part's move, a `failed`, and an outcome that doesn't grade still settle only on a permitted `confirm_outcome` by
+  another actor. No shape changes. Fixtures: admitted
+  `--a-move-settled-on-its-providers-answer-to-cores-status-question`; refused (`missing`)
+  `--a-stuck-parts-move-settled-on-its-status-answer`, `--a-move-settled-on-a-status-question-left-unanswered` and
+  `--a-move-settled-before-cores-status-question-was-answered`.
+  (DEC-4, REQ-ORD-1, REQ-AUZ-4, AC-6)
+
+## 3.0.0
+- `T-030-16`, the engineer's ruling of 2026-12-04, item 12 (`DEC-4`, `DEC-20`; `REQ-QTE-1`, `REQ-ORD-32`, `REQ-AUD-2`):
+  `answer-follows-its-question` admits a provider's result about no order where its question, under the same
+  transaction, was an `operation` about that transaction alone, as the core host's price refresh asks a tuple's dry
+  run; an arrival question names its order, always (`--an-order-free-arrival-answer-to-an-order-free-arrival-question`,
+  refused, `order`). A question
+  about an order is held as before; an answer about an order to a question about none is refused (`order`), and an
+  answer about no order under another transaction finds no question (`missing`). Fixtures:
+  `answer-follows-its-question--an-order-free-answer-after-its-order-free-question` (admitted),
+  `--an-order-free-answer-under-another-transaction` and `--an-answer-about-an-order-to-an-order-free-question`.
+- A read check may read the advertised versions: `Reads::AdvertisedVersions {}` (`kind: advertised_versions`), the
+  protocol version each provider's accepted advertisement is at and when it was made, for the operator's cutover
+  runner (`T-030-08`, the milestone reviewer's Q2 ruling of 2026-12-04). An operator's permitted read without a
+  permission may be of it (`ReadCheck`'s rule), and policy allows it to a login the register lists for it. One valid
+  fixture, and one invalid one naming a field the read has none of. Folded into the unreleased 3.0.0: an older
+  reader refuses the new kind. (DEC-20, REQ-PRT-4, T-030-08)
+- Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (the contract guard's major rule; the milestone reviewer, 2026-12-03). This contract's schemas name
+  the reader's URNs and its Rust uses `crate::reader` and `crate::provider_role`, so its shapes change with their
+  majors. The unreleased 2.0.0 is not folded in, since the guard compares against `m4`, and a version number costs
+  nothing. (DEC-4, T-031-09)
+- A raise may name an `ambiguous_movement` difference: `Difference::AmbiguousMovement {order, segment, network,
+  candidates}`, whose candidates are the reader's `Ambiguous` (`T-031-09`).
+  - A segment's `movement_of` matched several of its network's movements equally, so none is tied to it. The segment
+    settles nothing on any of them and waits, and it moves nothing (ADR-0009).
+  - Core raises it once per segment, citing the segment's result.
+  - Its candidates follow the reader's rules: two or more, at most eight, each once (`Raise::check`).
+  - One valid fixture, and one invalid one with a single candidate.
+  (DEC-4, DEC-13, REQ-ORD-39, T-031-09)
+- `T-030-03` (#382), the milestone reviewer's ruling of 2026-12-03 on the core host's revocation list (`REQ-AUZ-1`,
+  `REQ-AUD-1`): two verified entries Core writes, observed. `revocations {digest, follows, added, removed}`, the list's digest,
+  the list it follows, and the logins it adds and removes against it, each once and none in both (a Rust rule, fixture
+  `verified-entry-of-revocations-adding-and-removing-one-login`); and `revoked_call {refusal, login, asked, revocations}`, a
+  call the transport refused for a revoked login, under a fresh id, citing the list in force. Neither is ever the same
+  entry as another, which the log would answer with the first one's receipt. A shape change inside this unreleased
+  major, no new version: #379 (`T-031-09`) landed first and took 3.0.0, and this change of #382 joins it, so the two
+  read as one milestone's change of the contract. The relation count is unmoved. (DEC-4, DEC-20, T-030-03)
+- `T-030-03`, the review agent's M1 on #382 (`agents/review-agent/reports/T-030-03.md`) and the engineer's ruling of
+  2026-12-03: `revoked_call` is a login's first refusal under each list in force, its later ones under the same list
+  counted by the core host and not recorded, so a revoked login whose certificate is still valid can't grow the log;
+  a list change records the next one again, and a restart doesn't. The shape is unchanged; the type's, schema's and
+  README's descriptions say so. (DEC-4, DEC-20, T-030-03)
+- `T-030-06`, the milestone reviewer's ruling of 2026-12-04 on the state machine's restore (`NFR-6`, `INV-8`,
+  `REQ-AUZ-1`): a verified entry Core writes, observed, `order_held {order, restore}`, for each order the log holds and
+  a state machine restored from a backup lacks, written before anything is fed; and a decided action,
+  `release_held {order, hold}`, citing the `order_held` entry's receipt, which policy permits the deployment
+  operator's login holding `release_held` alone, after whose `done` result the order is fed and carries on. Fixtures:
+  `verified-entry-of-an-order-held-since-a-restore`, `decision-request-to-release-a-held-order`, and the invalid
+  `verified-entry-of-an-order-held-naming-no-restore`. A shape change inside this unreleased major, no new version.
+  The relation count is unmoved. (DEC-4, DEC-20, DEC-26, T-030-06)
+- `T-030-15`, the milestone reviewer's ruling of 2026-12-03 on the row and on its contract (`REQ-ORD-19`, `NFR-6`): the
+  operator's statement of an order's inputs (`order-inputs`, `OrderInputs`) gains the order's `needs`, as
+  `filing-inputs` holds a filing's (`FilingNeed`). It is kept where the order carries an input or a need, never with
+  both empty: `inputs` and `needs` are each absent or non-empty, and at least one is present (the schema's `anyOf`, and
+  the Rust rule "an order's inputs name at least one input or need", which replaces "an order's inputs name at least
+  one input"). A Core that reopens reads the needs back, holds a repeated request to them, and quotes again with them.
+  A valid fixture with needs and no input, and an invalid one with neither. A shape change inside this unreleased
+  major, no new version. (DEC-4, DEC-20, T-030-15)
+- `T-030-16`, part 1 (the engineer's rulings of 2026-12-03, `agents/builder-b/RULING-T-030-16.md`; `REQ-MDL-4`,
+  `REQ-AUD-1`): a provider's release admitted on the core host is a decided change of its own,
+  `CatalogueChange::AdmitRelease` (`admit_release`), about one release, so it names its version. And a result may say
+  why it failed: `Outcome::FailedFor {why}`, `why` one of `digest_mismatch` (a binary not the one its signed assertion
+  states, the platform never called) and `refused_by_the_platform`, valid on a result alone (the Rust rule "an entry's
+  outcome is one its call can have"; fixture `verified-entry-of-an-effect-failed-for-a-digest-mismatch`), so a refused
+  admission reads apart from a crash between its effect and its result. A variant rather than a field: a field on
+  `What::Result` or `Outcome::Failed` would touch every one of the 52 and 65 files that build them. Fixtures: a decision
+  request to admit a release, a result failed for a digest mismatch. A shape change inside this unreleased major, no new
+  version. The relation count is unmoved. (DEC-4, DEC-20, T-030-16)
+- `T-030-16`, part 2 (the engineer's ruling of 2026-12-04, item 6; `NFR-6`): the operator's statement of a grant's terms,
+  `grant-terms` (`GrantTerms`, shape `GRANT_TERMS_SHAPE`): the provider, its party, the grant's expiry, the categories it
+  is granted in (provider-role's, at least one, each once) and the reversal capacity checked for it (`DEC-11`: its bond,
+  its ceiling never above the bond, who checked it and when), which `change_catalogue` doesn't carry, and the grant
+  they are the terms of (`effects`: the receipt of each of its grant effects, at least one, each once; the review of
+  part 2, M1). Kept in the evidence store and stated about nothing beside the grant's effects, so a Core that reopens
+  hands the terms back to its catalogue's rebuild, for those effects alone. The Rust rules "a grant's terms name at
+  least one category, each once", "a grant's reversal ceiling is never above its bond" and "a grant's terms name the
+  effects of the grant they are for, at least one, each once". Fixtures: a reserve's terms; terms with a ceiling above
+  the bond (a Rust rule), terms in no category, and terms for no effect. A shape change inside this unreleased major, no new version. (DEC-4, DEC-20,
+  T-030-16)
+- `T-030-09`, the milestone reviewer's ruling of 2026-12-04 (`REQ-PRT-1`): `failed_for`'s `why` gains
+  `of_another_deployment`, a typed reason recorded where the platform refused a release because its signed assertion
+  is a statement of another deployment, so the log tells it apart from any other refusal without a reason in free
+  text. Agreed with `T-030-16`'s builder in `agents/ALERTS.md`. Fixture
+  `verified-entry-of-a-result-failed-for-a-statement-of-another-deployment`. A shape change inside this unreleased
+  major, no new version. (DEC-4, DEC-20, T-030-09)
+
+## 2.0.0
+- `T-020-69`, what `M3`'s last checks routed to `M4` (`REQ-AUZ-1`, `REQ-OPS-1`, `THR-3`). Breaking: the log admits
+  fewer histories than 1.0.0 did, and `VerifiedCiting` gains a field.
+  - R-STALE-END (`T-025-05`'s third pass, #359's round-2 residual): `end-requested-rests-on-a-permitted-end` gains the
+    field `latest`. An end's permit is the latest decision, effect or input of its order in the log (`order_of`), so
+    the end is recorded in the same decided step as its permit, and a stale permit a deployment's own id source hands
+    back admits nothing. Admission cases: `--a-stale-permit` and `--a-decision-of-the-order-between` (refused on
+    `latest`), `--another-orders-decision-between` (admitted).
+  - The log's index (the milestone reviewer's check of `T-020-68`): `Index`, `HistoryIndex` and `order_of`, the record
+    ids the log's inputs name and each order's latest decision, effect or input. `admit_indexed` admits over the log's
+    own index, reading it once for the entry (`IndexRead`, `VerifiedCiting.index`), and refuses an index of another
+    history (`INDEX_OF_ANOTHER_HISTORY`). `admit_entry` builds the index from the history in one walk. The end and
+    dispute rows' `once` read the index, not the whole history, for each decision they weigh.
+  - `T-022-12`'s shape: the log records a stated entry's `received_at` from its own clock at the append, in place of
+    the writer's (`Log::append`, `StatedEntry.received_at`, the schema's description). No field is added or dropped.
+  The relation count is unmoved. (DEC-4, DEC-20, T-020-69)
+
 ## 1.0.0
 - `T-020-68`, the review of #359 (`REQ-AUZ-4`, `REQ-ORD-11`): `end-requested-rests-on-a-permitted-end` and
   `dispute-rests-on-a-permitted-dispute` bind each input to its own decision: the input's record id is the decision's

@@ -1,0 +1,30 @@
+{
+  "from": "ord-26",
+  "holder": "operator-wallet-polygon",
+  "session": "session-12",
+  "route": {
+    "from": {
+      "node": "polygon-hold",
+      "asset": {
+        "id": "USDC",
+        "decimals": 6
+      }
+    },
+    "to": {
+      "node": {
+        "network": "base"
+      },
+      "asset": {
+        "id": "USDC",
+        "decimals": 6
+      }
+    },
+    "objective": {
+      "kind": "lowest_total_cost"
+    }
+  },
+  "inputs": {
+    "beneficiary.address": "0x5e11a9d0c0ffee"
+  },
+  "floor": "0"
+}

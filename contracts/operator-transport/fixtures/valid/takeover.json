@@ -1,0 +1,7 @@
+{
+  "call": "takeover",
+  "body": {
+    "role": "operator",
+    "copy": "copy-east"
+  }
+}

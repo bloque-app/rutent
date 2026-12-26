@@ -1,6 +1,6 @@
 //! The shapes that cross between Core's parts, each mirroring its schema under `contracts/core-internal/schemas/`.
 
-use alloc::{borrow::ToOwned, string::String, vec::Vec};
+use alloc::{borrow::ToOwned, boxed::Box, collections::BTreeMap, string::String, vec::Vec};
 use core::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -88,6 +88,14 @@ checked_text!(
     StateKey,
     |t| !t.is_empty() && t.chars().count() <= 256,
     "a state key is 1 to 256 characters"
+);
+
+checked_text!(
+    /// A holding account's address, or its register entry's reference, as a movement's `held` keeps them: not empty.
+    /// Schema: `urn:rutent:core-internal:verified-entry#/$defs/held_at`.
+    RegisterText,
+    |t| !t.is_empty() && t.chars().count() <= 256,
+    "a held node's address and an operator holder's reference are 1 to 256 characters"
 );
 
 checked_text!(
@@ -370,6 +378,12 @@ pub enum CatalogueChange {
     /// listing). Its `provider` is the caller's own party, as a listing's is. Policy decides it under a permission of its
     /// own, held to the deployment operator's logins.
     DelistPublicNetwork,
+    /// Admitting a provider's release to the platform: its signed assertion and the binaries it states
+    /// (`Platform::admit`, `T-013-10`), a decided change of its own on the core host (`T-030-16`). It names the provider
+    /// and the release's version. Core carries it out only on a permitted effect, and records its result after: `done`
+    /// where the platform admitted it, `failed_for` where a binary's digest wasn't the assertion's or the platform
+    /// refused it. Policy decides it under a permission of its own (`change:admit_release`).
+    AdmitRelease,
 }
 
 /// The platform's lifecycle actions on a module release, each a [`CatalogueChange`] of its own, which Core carries
@@ -432,6 +446,7 @@ impl CatalogueChange {
         matches!(
             self,
             CatalogueChange::AcceptModule
+                | CatalogueChange::AdmitRelease
                 | CatalogueChange::RevokeRelease
                 | CatalogueChange::MarkStale
                 | CatalogueChange::DeclareExploited
@@ -495,6 +510,117 @@ pub struct NetworkListing {
     pub version: crate::router_api::Version,
     /// The reader's trust rule: a light client, or a pool of RPC endpoints with a quorum of at least two.
     pub trust: crate::reader::TrustRule,
+    /// How the network spells each route asset on chain, by the route's asset id: what Core asks the network's reader
+    /// about, and what it holds the movement the reader answers to. An EVM network's is the token's contract address,
+    /// `0x` and 40 lower-case hexadecimal characters; a Substrate network's, the local asset's number in decimal, as
+    /// its reader takes it ([`NetworkListing::check_spellings`]). A route asset with no spelling here is graded on no
+    /// movement of the network: Core asks its reader nothing and the segment waits. Optional, empty by default, so a
+    /// listing a log already holds still reads; a later listing of the network sets them. Each route asset once: a
+    /// listing that names one twice is refused as it is read, not collapsed to either.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "distinct_spellings"
+    )]
+    pub assets: BTreeMap<String, Id>,
+}
+
+/// The rule a listing's spellings are held to ([`NetworkListing::check_spellings`]).
+pub const SPELLING_RULE: &str = "a listed network spells each asset as its reader takes it: an EVM network's as a lower-case 0x token address of 40 hexadecimal characters, a Substrate network's as its asset number in decimal";
+
+/// The rule that no two route assets a listing spells share one spelling: a token on chain is one asset, so a movement
+/// of it is never read as another's (the clean review of #639, finding 3).
+pub const DISTINCT_SPELLING_RULE: &str = "a listed network spells no two assets alike";
+
+/// Whether `spelling` is an EVM token's contract address as Core asks an EVM reader about it: `0x` and 40 lower-case
+/// hexadecimal characters.
+pub fn is_evm_token_address(spelling: &str) -> bool {
+    spelling.strip_prefix("0x").is_some_and(|hex| {
+        hex.len() == 40 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
+/// Whether `spelling` is a Substrate network's local asset number as its reader takes it: an unsigned 128-bit number in
+/// decimal, with no sign and no leading zero.
+pub fn is_substrate_asset_number(spelling: &str) -> bool {
+    !spelling.is_empty()
+        && spelling.bytes().all(|b| b.is_ascii_digit())
+        && (spelling == "0" || !spelling.starts_with('0'))
+        && spelling.parse::<u128>().is_ok()
+}
+
+impl NetworkListing {
+    /// Holds each spelling the listing names to what the network's reader can take, by the network's kind as its
+    /// identity says it: a chain id's reader is an EVM reader, which takes a token's lower-case `0x` address; a genesis
+    /// hash's is a Substrate reader, which takes a local asset's number in decimal ([`SPELLING_RULE`]). No two route
+    /// assets share one spelling ([`DISTINCT_SPELLING_RULE`]).
+    pub fn check_spellings(&self) -> Result<(), Violation> {
+        let takes: fn(&str) -> bool = match self.identity {
+            crate::reader::NetworkIdentity::ChainId { .. } => is_evm_token_address,
+            crate::reader::NetworkIdentity::GenesisHash { .. } => is_substrate_asset_number,
+        };
+        if !self
+            .assets
+            .values()
+            .all(|spelling| takes(spelling.as_str()))
+        {
+            return Err(Violation(SPELLING_RULE));
+        }
+        let mut seen = alloc::collections::BTreeSet::new();
+        if self
+            .assets
+            .values()
+            .all(|spelling| seen.insert(spelling.as_str()))
+        {
+            Ok(())
+        } else {
+            Err(Violation(DISTINCT_SPELLING_RULE))
+        }
+    }
+
+    /// The network's spelling of the route asset `asset`, where the listing names one.
+    pub fn spelling_of(&self, asset: &str) -> Option<&Id> {
+        self.assets.get(asset)
+    }
+}
+
+/// Reads a listing's spellings, each route asset an identifier and named once: a JSON object that names one twice,
+/// which a map would silently collapse to its last, is refused.
+fn distinct_spellings<'de, D>(deserializer: D) -> Result<BTreeMap<String, Id>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct Spellings;
+
+    impl<'de> serde::de::Visitor<'de> for Spellings {
+        type Value = BTreeMap<String, Id>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a map of route asset ids to the network's spellings")
+        }
+
+        fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+        where
+            A: serde::de::MapAccess<'de>,
+        {
+            let mut assets = BTreeMap::new();
+            while let Some((asset, spelling)) = map.next_entry::<String, Id>()? {
+                if Id::new(asset.as_str()).is_none() {
+                    return Err(serde::de::Error::custom(
+                        "a route asset a listing spells is an identifier",
+                    ));
+                }
+                if assets.insert(asset, spelling).is_some() {
+                    return Err(serde::de::Error::custom(
+                        "a listing spells each route asset once",
+                    ));
+                }
+            }
+            Ok(assets)
+        }
+    }
+
+    deserializer.deserialize_map(Spellings)
 }
 
 /// How Core finds a reader (item `reader-registration-path`): the host setting that says where its reader host is, and
@@ -690,6 +816,23 @@ pub enum Action {
         authorisation: Id,
         /// What the route it belongs to ends at, as it stands now.
         route: RouteEnd,
+        /// The transaction the operation goes under at the provider: the operation the permit names, so carrying out
+        /// another transaction under it is refused. Absent in an action recorded before it was named, which
+        /// names no operation and permits none to be carried out.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        transaction: Option<Id>,
+        /// The amount the operation moves, in the origin unit: the other half of the operation the permit names.
+        /// Absent as `transaction` is.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        amount: Option<PositiveAmount>,
     },
     /// Posting a route, which only the operator may do (`REQ-AUZ-2`).
     PostRoute {
@@ -781,6 +924,21 @@ pub enum Action {
         segment: Id,
         /// The provider that failed it, asked to reverse.
         provider: Id,
+        /// The transaction the reversal goes under at the provider: the operation the permit names. Absent in an
+        /// action recorded before it was named, which names no operation and permits none to be carried out.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        transaction: Option<Id>,
+        /// The amount the reversal gives back, in the origin unit. Absent as `transaction` is.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        amount: Option<PositiveAmount>,
     },
     /// Filing an arrival anew against the order it differed from (`REQ-ORD-23`), a decided action like any other
     /// (`T-020-52`): the deployment's operator, or the reserve the arrival came to, files it, and policy decides that
@@ -916,6 +1074,30 @@ pub enum Action {
             skip_serializing_if = "Option::is_none"
         )]
         session: Option<Id>,
+    },
+    /// Releasing an order Core holds for the operator since the state machine was restored from a backup that lacks it
+    /// (`T-030-06`, the milestone reviewer's ruling of 2026-12-04): only the operator may, and once its effect is done
+    /// the order's inputs are fed to the restored state machine from the log and it carries on. Its `hold` is the
+    /// receipt of the `order_held` entry it releases.
+    ReleaseHeld {
+        /// The order.
+        order: Id,
+        /// The receipt of the `order_held` entry.
+        hold: Receipt,
+    },
+    /// Taking over the providers' state journal on this host's copy (`T-031-11`, the milestone reviewer's ruling of
+    /// 2026-12-07): a manual operator action that raises the journal's term from `old_term` to `new_term`, so the host
+    /// whose copy is taken over becomes the primary and the old one is fenced. Only the deployment operator's login
+    /// holding `takeover` is permitted, one login for each takeover, and no other grant implies it. The effect is
+    /// recorded before the journal's term frame is appended; a takeover the journal refuses (this copy lacks a frame a
+    /// replica holds) ends in a `failed` result.
+    Takeover {
+        /// The copy taken over: the name the deployment's settings give this host's copy of the journal.
+        copy: Id,
+        /// The term the journal held.
+        old_term: u64,
+        /// The term the takeover raises it to: `old_term` and one.
+        new_term: u64,
     },
     /// Erasing a kept statement's bytes from the evidence store, a decided action like any other (`REQ-AUD-13`): the
     /// operator asks it of policy, the log admits its effect on the permit, and the store erases only on the effect's
@@ -1377,6 +1559,9 @@ pub enum Reads {
         /// The party that filed the request: the order's requester.
         requester: Id,
     },
+    /// The protocol version each provider's accepted advertisement is at, and when it was made: the operator's, for its
+    /// cutover runner's report, through a login the register lists for it (`REQ-PRT-4`, `T-030-08`).
+    AdvertisedVersions {},
 }
 
 /// A read check: who reads and what. A customer reads only its own orders and a provider only its own segments; a
@@ -1737,6 +1922,9 @@ pub enum Word {
     Checked,
     /// The node's publisher's word, at a private node.
     Publisher,
+    /// The reserve's own word, at the account it owns at a public node: its books hold others' value too, so a balance
+    /// that covers what is held is met, however much more it is, and one short of it is raised short.
+    Reserve,
 }
 
 /// The value one order holds in a holding account. Schema: `urn:rutent:core-internal:holding-reading#/$defs/held`.
@@ -2007,6 +2195,14 @@ pub enum HandedOver {
         key: StateKey,
         /// Whether the read found a value.
         found: bool,
+        /// Why the store refused to answer the read, where it did: then nothing was found, and the read is not "the
+        /// entry was not there" (`T-032-05` (d); 4.0.0, unreleased). Absent where the entry was simply missing, or found.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        refused: Option<crate::module_interface::StateReadRefusal>,
     },
     /// A bound a module hit (`REQ-MDL-11`).
     Limit {
@@ -2270,6 +2466,68 @@ pub enum Difference {
         /// Why it didn't start.
         why: ReaderNotStarted,
     },
+    /// A segment's movement its network's reader couldn't single out (`T-031-09`, `DEC-13`): several of the network's
+    /// movements match its `movement_of` question equally, so none is tied to it. The segment settles nothing on any of
+    /// them and waits, and no other segment waits on it; it moves nothing (ADR-0009). Raised once per segment; it cites
+    /// the segment's result.
+    AmbiguousMovement {
+        /// The order.
+        order: Id,
+        /// The segment.
+        segment: Id,
+        /// The network, as its listing names it.
+        network: Id,
+        /// The candidates, as the reader named them: at most the reader contract's number, and whether there were more.
+        candidates: crate::reader::Ambiguous,
+    },
+    /// A segment whose evidence waits on a network no listing names (`REQ-CAT-22`, `DEC-4`): it was never listed, or a decided delisting took it off, so Core has no reader of
+    /// the network to ask and the segment settles nothing, on its provider's word or otherwise, and waits. It is advisory
+    /// and moves nothing (ADR-0009): no input, no state change, the segment keeps waiting and never fails. Raised once per
+    /// segment, including across a restart; it cites the segment's result. `network` is exactly the name grading read (a
+    /// public inner node's is the node's own id).
+    UnlistedNetwork {
+        /// The order.
+        order: Id,
+        /// The segment.
+        segment: Id,
+        /// The network grading read, as the segment's public end names it.
+        network: Id,
+    },
+    /// A segment a reopened Core holds unread (`REQ-ORD-29`, public issue #706): handed over, but its record, operation
+    /// or start effect's logged time couldn't be read back, so it is held as acted on, never handed over again, and
+    /// counted in the value in flight. Raised once (a later reopening that finds a delivered raise of it in the log raises nothing more; a raise recorded as not delivered is raised again), naming the order, the part, the segment
+    /// and why; it cites the segment's start effect. Advisory: it moves nothing and takes no input (ADR-0009). The stuck
+    /// watch times the segment on from there, which is what declares the part stuck.
+    SegmentNotRead {
+        /// The order.
+        order: Id,
+        /// The part the segment is in.
+        part: Id,
+        /// The segment.
+        segment: Id,
+        /// Why it couldn't be read back.
+        why: SegmentNotRead,
+    },
+    /// A public node whose holding account a reserve owns, where Core refused to let value move out of it or found its
+    /// records apart (`REQ-CAT-23`, F-020 Shape A): the kept holder is missing, or isn't the live entry, or a segment out
+    /// of the node is another provider's. It moves nothing (ADR-0009). It cites the entry that shows it.
+    ReserveHolding {
+        /// The order whose value rests at the node.
+        order: Id,
+        /// The public node.
+        node: Id,
+        /// What Core found.
+        why: ReserveHolding,
+    },
+    /// A listed public network whose reader passed Core's start-up check again after it hadn't (`T-030-17b`; `REQ-CAT-22`,
+    /// `DEC-28`): the network is on the catalogue's public list again and customers can reach it. Core writes it, citing
+    /// the listing its reader passed against, **before** the network is served again, so a network relisted is never
+    /// without a durable trace; its time is the entry's, by Core's clock. It moves nothing (ADR-0009)
+    /// (`raise-of-a-reader-started-cites-its-listing`).
+    ReaderStarted {
+        /// The network, as its listing names it.
+        network: Id,
+    },
     /// A material change in a provider's p99 settlement time (`REQ-ORD-6`).
     SettlementTime {
         /// The provider.
@@ -2279,6 +2537,40 @@ pub enum Difference {
         /// The p99 now, in seconds.
         now_seconds: SafeInteger,
     },
+}
+
+/// Why a reopened Core couldn't read a segment it handed over back. Schema:
+/// `urn:rutent:core-internal:raise#/$defs/segment_not_read`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SegmentNotRead {
+    /// Its start effect's logged time is none Core can read (before the epoch, or no Core-stamped entry): the segment
+    /// can't be timed from its start.
+    StartNotTimed,
+    /// The log holds no plan of the segment's route to read it by.
+    PlanNotRead,
+    /// The decision record its plan names isn't held.
+    RecordNotRead,
+    /// The record holds no operation for the segment.
+    OperationNotRead,
+    /// The operator's question about the segment isn't in the log.
+    QuestionNotRead,
+    /// The signed operation behind the question can't be read back, or isn't one.
+    StatementNotRead,
+    /// Another entry of the segment can't be read back as the log took it.
+    EntryNotRead,
+}
+
+/// What Core found at a reserve-owned public node. Schema: `urn:rutent:core-internal:raise#/$defs/difference_reserve_holding`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReserveHolding {
+    /// The node's live entry is a reserve's and the segment that settled into it kept no holder: nothing moves out.
+    HeldNotKept,
+    /// The kept holder isn't the live entry, or the live entry isn't the kept holder: nothing moves out.
+    KeptNotLive,
+    /// A segment out of the node by a provider that isn't its owner.
+    OutByAnother,
 }
 
 /// Why a segment's pair of reports was never built. Schema: `urn:rutent:core-internal:raise#/$defs/pair_not_built`.
@@ -2509,6 +2801,21 @@ pub struct PartYes {
     pub reserve_yes: Receipt,
 }
 
+/// A keyed commitment to an owner (`REQ-ORD-24`, `REQ-AUD-6`). Schema:
+/// `urn:rutent:core-internal:verified-entry#/$defs/owner_commitment`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerCommitment {
+    /// The key the mac was made under, by its name in the key store.
+    pub key_id: Id,
+    /// The key's version as the host holds it (the key store answers only a key's current value): a mac recorded under
+    /// another key or version can't be recomputed, and the order waits until the host restarts with that key.
+    pub version: Count,
+    /// The HMAC-SHA-256 of the domain `rutent/destination-owner/v1`, the order and the owner, each length-prefixed (a
+    /// 4-byte big-endian length, then the bytes), as 64 lowercase hexadecimal digits.
+    pub mac: String,
+}
+
 /// How a destination came out when it was resolved or confirmed (`REQ-ORD-24`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -2624,6 +2931,49 @@ pub struct PublicMovement {
     /// reader service, at which version, stood behind each public record. Required: a public movement that names no
     /// reader doesn't read as one.
     pub read_by: MovementReader,
+    /// Where the segment's value was held, written only where Core itself compared the tied movement's own
+    /// destination with the registered holding account of the inner node the segment went into (`REQ-CAT-23`,
+    /// `REQ-ORD-33`). Absent where it made no such comparison: no movement tied, one shared with another segment, a
+    /// statement-grade record, or a destination that was another address. Boxed, so the log's entry stays small.
+    #[serde(
+        default,
+        deserialize_with = "some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub held: Option<Box<HeldAt>>,
+}
+
+/// What an into-segment paid, as Core compared it: the node, the registered address and the holder then (`REQ-CAT-23`).
+/// Schema: `urn:rutent:core-internal:verified-entry#/$defs/held_at`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeldAt {
+    /// The inner node the segment went into: its plan's `to`.
+    pub node: Id,
+    /// The registered holding account's address, in canonical form, that Core compared the tied movement's
+    /// destination with. Never empty.
+    pub address: RegisterText,
+    /// Who held the account then.
+    pub holder: Holder,
+}
+
+/// Who held a public node's holding account when a segment settled into it (`REQ-CAT-23`). Schema:
+/// `urn:rutent:core-internal:verified-entry#/$defs/holder`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Holder {
+    /// The operator's own register entry, by its reference.
+    Operator {
+        /// The register entry's reference. Never empty.
+        reference: RegisterText,
+    },
+    /// A reserve provider that owns the account.
+    Reserve {
+        /// The reserve provider that owns it.
+        owner: Id,
+        /// The owner's publisher.
+        publisher: Id,
+    },
 }
 
 /// The reader service that read a public movement, as its network's listing names it: the reader, by its name on its
@@ -2920,6 +3270,27 @@ pub enum What {
         destination: Destination,
         /// How it came out.
         outcome: DestinationOutcome,
+        /// A keyed commitment to the owner the destination resolved to, on the check taken when the route is accepted
+        /// and on the one taken right before the last segment moves value: the HMAC-SHA-256, under a key kept for this
+        /// alone, of the order and the owner (`REQ-AUD-6`: nothing of the owner is in the log, and no one without the key
+        /// can recompute it or confirm a guess). A Core that reopened recomputes it for the owner a fresh resolution
+        /// names, where the host holds the recorded key and version, and compares it with the acceptance's, to catch an
+        /// owner that changed across the restart (`REQ-ORD-24`). Only for an order a customer requested: a filed or
+        /// linked order's owner is read from the log. Absent on any other check, and on an acceptance recorded before it.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        accepted_owner: Option<OwnerCommitment>,
+        /// The segment whose last-moment confirmation this is: the check taken right before a part's last segment moves
+        /// value names it, so it is a record of its own and written every time (`REQ-ORD-24`). Absent on any other check.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        segment: Option<Id>,
     },
     /// Value arriving at a reserve, against the orders open there, with the reserve's report (`REQ-ORD-14`,
     /// `REQ-ORD-23`).
@@ -3164,7 +3535,9 @@ pub enum What {
         basis: StuckBasis,
         /// The figure it ran on, in seconds: the p99, or the advertised time.
         figure_seconds: SafeInteger,
-        /// How long the funds had been held, in seconds.
+        /// How long the funds had been held, in seconds. Where the segment is held unread and its start can't be read,
+        /// the hold was never measured: this is the least value over the bound (twice the figure, plus one), not an
+        /// observed time.
         held_seconds: SafeInteger,
     },
     /// Something that came after the order ended, with the statement that reports it (`REQ-ORD-25`, `REQ-ORD-31`).
@@ -3276,6 +3649,42 @@ pub enum What {
             skip_serializing_if = "Option::is_none"
         )]
         publisher: Option<Id>,
+    },
+    /// The reserve's own record of the start of a route handed on, where the value rests in that reserve's books
+    /// (`REQ-ORD-40`, `REQ-ORD-43`, `INV-5`): the start proof of a linked order whose first segment is the reserve's
+    /// own tuple, with no withdrawal. Core writes it only when both halves hold: its own log places the value at the
+    /// node with that reserve (`into`), and the reserve's own signed record says it holds that value for the linked
+    /// order (`record`). The linked order's first move rests on it
+    /// (`handed-on-route-starts-on-its-holding-record`).
+    ReserveStart {
+        /// The linked order whose route it starts.
+        order: Id,
+        /// The stuck order whose value is handed on.
+        handed_on_from: Id,
+        /// The part of that order handed on.
+        part: Id,
+        /// The reserve holding the value: the effect's hand-on `by`, and the linked order's first segment's provider.
+        reserve: Id,
+        /// The inner node the value rests at, where the linked order's route starts.
+        node: Id,
+        /// Core's log basis: the taken `segment_settled` input of the stuck order's segment that brought the value to
+        /// the node.
+        into: Receipt,
+        /// The `resolve_stuck` effect (a hand-on by the reserve to the linked order) whose result is done.
+        effect: Receipt,
+        /// The reserve's own record: its verified stated result, the signed answer to the operator's question.
+        record: Receipt,
+        /// Whose word the record is, labelled as such (`REQ-ORD-40`): the node's publisher at a private node; at a
+        /// public node whose holding account is the reserve's own, the publisher of the reserve.
+        publisher: Id,
+        /// At a public node whose holding account is the reserve's own, that account's address. Absent at a private
+        /// node.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        account: Option<String>,
     },
     /// An input recorded, but not taken: the state machine or the host refused it, so it moves no order, and the
     /// log keeps its trace (`REQ-AUD-1`) beside the inputs it took, which `standing` reads alone.
@@ -3406,6 +3815,55 @@ pub enum What {
             skip_serializing_if = "Option::is_none"
         )]
         inputs: Option<Digest>,
+    },
+    /// The core host's revocation list as Core read it (`T-030-03`, the milestone reviewer's ruling of 2026-12-03): the
+    /// SHA-256 digest of the list's file, the list it follows, and the logins it adds and removes against that list,
+    /// each once and none in both, so an un-revoke reads from the log alone. Written when the host starts and whenever the digest
+    /// changes. The list changes only through the deployment's reviewed path, never by hand on a host; who revoked is
+    /// not attributed here (a decided `revoke_login` is a later row).
+    Revocations {
+        /// The digest of the list's file.
+        digest: crate::module_interface::Digest,
+        /// The receipt of the `revocations` entry of the list before it; absent for the first. Each change so names
+        /// the one it follows, and is never the same entry as an earlier one, which the log would answer with the
+        /// earlier receipt: a list put back as it once was is a change of its own.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        follows: Option<Receipt>,
+        /// The logins revoked since the list before it.
+        #[serde(default, skip_serializing_if = "alloc::vec::Vec::is_empty")]
+        added: alloc::vec::Vec<Id>,
+        /// The logins no longer revoked.
+        #[serde(default, skip_serializing_if = "alloc::vec::Vec::is_empty")]
+        removed: alloc::vec::Vec<Id>,
+    },
+    /// An order the log holds that the state machine's store lacks once it was restored from a backup (`T-030-06`, the
+    /// milestone reviewer's ruling of 2026-12-04): Core holds it for the operator, never feeding its inputs or running
+    /// it on a state it can't read, until a decided `release_held` releases it. Written when the core host first starts
+    /// on the restored store, before anything is fed; `restore` is fresh for each restore, so an order held again after
+    /// a later restore is a new entry.
+    OrderHeld {
+        /// The order.
+        order: Id,
+        /// The restore that found it missing, fresh from Core's source.
+        restore: Id,
+    },
+    /// A call the core host's transport refused before any entry point, because the login its caller's certificate
+    /// names is on the revocation list in force (`T-030-03`): the login's first refusal under that list. Its later
+    /// refusals under the same list are counted and not recorded, so a revoked login can't grow the log; a change of
+    /// the list records the next one again (M1 of the review agent's report on #382).
+    RevokedCall {
+        /// The refusal's id, fresh from Core's source: two refusals of the same call are two entries.
+        refusal: Id,
+        /// The login.
+        login: Id,
+        /// The call it asked for.
+        asked: Token,
+        /// The receipt of the `revocations` entry of the list in force.
+        revocations: Receipt,
     },
 }
 
@@ -3619,6 +4077,20 @@ pub enum MoveOutcome {
     Failed,
 }
 
+/// Why an effect's result failed, where the result names it ([`Outcome::FailedFor`], `T-030-16`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResultFailure {
+    /// A binary the admission carried isn't the one its release's signed assertion states, by digest: the platform
+    /// was never called.
+    DigestMismatch,
+    /// The platform refused the admission.
+    RefusedByThePlatform,
+    /// The platform refused the admission because its signed assertion is a statement of another deployment
+    /// (`REQ-PRT-1`, `T-030-09`): void here, whatever else it says.
+    OfAnotherDeployment,
+}
+
 /// How what a verified entry records came out. Schema: `urn:rutent:core-internal:verified-entry#/$defs/outcome`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
@@ -3641,6 +4113,12 @@ pub enum Outcome {
     Done {},
     /// It failed.
     Failed {},
+    /// It failed, for a reason the result names (`T-030-16`): a result's alone, never another entry's, so a refused
+    /// admission reads apart from a crash between its effect and its result.
+    FailedFor {
+        /// Why.
+        why: ResultFailure,
+    },
     /// The request went unanswered.
     Unanswered {},
     /// Something rutent saw or did on its own: an item handed over, a comparison, a measure, a raise, a record.
@@ -3800,7 +4278,9 @@ pub struct StatedEntry {
     pub what: StatedWhat,
     /// When the maker says it made it, its envelope's `made_at`.
     pub when: StatedWhen,
-    /// When Core received it, by Core's clock.
+    /// When Core received it: the log's own clock at the append, which the log records in place of the time the writer
+    /// hands in, as it records its own attribution in place of the writer's (`THR-3`, `T-022-12`, which builds it in
+    /// `core-audit`; until then the log records the writer's). A writer's is only its claim.
     pub received_at: Timestamp,
     /// Always `stated`.
     pub outcome: StatedOutcome,
@@ -3906,8 +4386,73 @@ pub const ORDER_INPUTS_SHAPE: &str = "urn:rutent:core-internal:order-inputs";
 pub struct OrderInputs {
     /// The order.
     pub order: Id,
-    /// Each input, by name: never empty, since an order with no input states none.
+    /// Each input, by name; absent where the order carries none, never present and empty.
+    #[serde(
+        default,
+        skip_serializing_if = "alloc::collections::BTreeMap::is_empty"
+    )]
     pub inputs: alloc::collections::BTreeMap<String, String>,
+    /// The judgements the route's tuples need of a person, as the order's request named them; absent where it names
+    /// none (`T-030-15`, the milestone reviewer's ruling of 2026-12-03). The kept statement fixes them with the inputs,
+    /// so a Core that reopens holds a repeated request to them and quotes the order again with them. An order with
+    /// neither an input nor a need states nothing.
+    #[serde(default, skip_serializing_if = "alloc::vec::Vec::is_empty")]
+    pub needs: alloc::vec::Vec<FilingNeed>,
+}
+
+/// The shape of the operator's statement of a grant's terms (`T-030-16`).
+pub const GRANT_TERMS_SHAPE: &str = "urn:rutent:core-internal:grant-terms";
+
+/// The deployment's terms of a grant to a provider, as the operator states them when it grants (`T-030-16`, the
+/// engineer's ruling of 2026-12-04, item 6): the party the provider is, until when the grant stands, the categories it
+/// is granted in, and the reversal capacity checked for it. The body of a statement of shape [`GRANT_TERMS_SHAPE`],
+/// kept in the evidence store and appended as a stated entry about nothing, beside the grant's effects, so a Core that
+/// reopens hands them back to its catalogue's rebuild: `core-internal`'s `change_catalogue` doesn't carry them. Core
+/// sets the grant's id, who granted it and when, and its tuples, from the log. Schema:
+/// `urn:rutent:core-internal:grant-terms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+pub struct GrantTerms {
+    /// The provider granted.
+    pub provider: Id,
+    /// The party it is, by reference.
+    pub party: Id,
+    /// Until when the grant stands.
+    pub expires_at: Timestamp,
+    /// The categories it is granted in, each once, at least one.
+    pub categories: alloc::vec::Vec<crate::provider_role::Category>,
+    /// The reversal capacity checked for it (`DEC-11`, ADR-0010).
+    pub reversal_capacity: ReversalCapacityTerms,
+    /// The grant they are the terms of: the receipt of each of its `change_catalogue` grant effects, at least one, each
+    /// once. A Core that reopens hands them to those effects alone, never to another grant of the provider.
+    pub effects: alloc::vec::Vec<Receipt>,
+}
+
+/// A grant's reversal capacity, as checked: the bond, the ceiling sized to it, and who checked it when (`DEC-11`).
+/// Schema: `urn:rutent:core-internal:grant-terms#/$defs/reversal_capacity`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReversalCapacityTerms {
+    /// The bond a third party holds.
+    pub bond: BondTerms,
+    /// The ceiling, in the bond's asset's smallest unit: never above the bond.
+    pub ceiling: SafeInteger,
+    /// Who checked it.
+    pub checked_by: Id,
+    /// When.
+    pub checked_at: Timestamp,
+}
+
+/// A bond held by a third party (ADR-0010). Schema: `urn:rutent:core-internal:grant-terms#/$defs/bond`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BondTerms {
+    /// The asset the bond and the ceiling are counted in.
+    pub asset: Id,
+    /// The bond's size, in the asset's smallest unit.
+    pub amount: SafeInteger,
+    /// The third party holding it.
+    pub held_by: Id,
 }
 
 /// The shape of the operator's statement of a filing's inputs and objective.

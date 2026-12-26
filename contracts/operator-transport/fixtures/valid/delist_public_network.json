@@ -1,0 +1,9 @@
+{
+  "call": "delist_public_network",
+  "body": {
+    "role": "operator",
+    "network": {
+      "network": "evm-test"
+    }
+  }
+}

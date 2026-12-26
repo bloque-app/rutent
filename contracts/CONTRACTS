@@ -6,3 +6,5 @@ state-machine      contracts/state-machine         contracts/src/state_machine
 host               contracts/state-machine/host    contracts/src/state_machine/host
 core-internal      contracts/core-internal         contracts/src/core_internal
 reader             contracts/reader                contracts/src/reader
+intake             contracts/intake                contracts/src/intake
+operator-transport contracts/operator-transport    contracts/src/operator_transport

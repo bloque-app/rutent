@@ -1,4 +1,4 @@
-//! Module admission, runtime and lifecycle (`F-013`), on Wasm components and Wasmtime 48.0.8 (`DEC-27`), from
+//! Module admission, runtime and lifecycle (`F-013`), on Wasm components and Wasmtime 48.0.9 (`DEC-27`), from
 //! `T-008-02`'s binding (`REQ-MDL-15`, `REQ-MDL-18`, `AC-20`, `REQ-MDL-13`).
 //!
 //! A module is two components, one per part, written against the WIT world in `wit/binding.wit`, outside the frozen
@@ -36,6 +36,7 @@
 //! This module admits modules, so a change to it is on a `DEC-20` path.
 
 pub mod admission;
+pub mod cgroup;
 pub mod children;
 pub mod engine;
 pub mod host;

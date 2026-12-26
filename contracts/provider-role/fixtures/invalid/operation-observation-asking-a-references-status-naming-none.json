@@ -1,0 +1,26 @@
+{
+  "deployment": {
+    "name": "rutent-test",
+    "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+  },
+  "protocol_version": "7.0.0",
+  "shape": "urn:rutent:provider-role:operation",
+  "maker": "rutent-operator",
+  "made_at": "2026-12-24T15:00:00Z",
+  "signature": {
+    "scheme": "ed25519",
+    "key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+  },
+  "statement": {
+    "kind": "observation",
+    "transaction": "tx-obs-2",
+    "provider": "reserve-bank-co",
+    "node": {
+      "network": "polygon"
+    },
+    "fields": [
+      "reference_status"
+    ]
+  }
+}

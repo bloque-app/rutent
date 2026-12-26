@@ -136,6 +136,7 @@ fn operator_published_holding_module_is_admitted_on_the_operators_own_release() 
             "polygon",
             POLYGON_WALLET,
             "USDC",
+            "polygon-holding",
         )
         .expect("the operator registers its wallet");
     let account = s.catalogue.nodes().holding("polygon").expect("registered");
@@ -276,7 +277,14 @@ fn provider_module_cannot_be_registered_as_a_holding_account() {
     let mut holdings = Holdings::default();
     for provider in [RESERVE, RAMP] {
         assert_eq!(
-            holdings.register(&mut s.catalogue, &s.platform, "polygon", provider, "USDC"),
+            holdings.register(
+                &mut s.catalogue,
+                &s.platform,
+                "polygon",
+                provider,
+                "USDC",
+                "polygon-holding"
+            ),
             Err(RegisterError::NotOperatorPublished(provider.to_owned())),
             "{provider}"
         );

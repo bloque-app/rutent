@@ -87,6 +87,7 @@ mod charges;
 mod drain;
 pub(crate) mod journal;
 mod judge;
+mod kept;
 mod landing;
 pub mod lifecycle;
 mod measured;
@@ -95,10 +96,12 @@ mod ports;
 mod records;
 mod reopen;
 mod repeats;
+mod reserve;
 #[cfg(test)]
 mod returned;
 pub mod roll_back;
 mod sign;
+mod unread;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -112,7 +115,7 @@ use rutent_contracts::core_internal::{
 };
 use rutent_contracts::module_interface::{Identifier, PlatformRefusal};
 use rutent_contracts::provider_role::{
-    Operation as ProviderOperation, Refusal, SafeInteger, Statement,
+    Operation as ProviderOperation, PayerInstruction, Refusal, ResultBody, SafeInteger, Statement,
 };
 use rutent_contracts::router_api::{Amount, DecisionRecord, Id, PositiveAmount, Timestamp};
 use rutent_contracts::state_machine::{
@@ -148,8 +151,9 @@ pub use judge::{Began, Counted, NotCounted, Quoted, Units, begun, judge};
 pub use landing::{Landed, Landings};
 pub use pairs::{Unbuilt, UnbuiltPair};
 pub use ports::{
-    Answered, Graded, Grading, Kept, Modules, NoProxy, ProvidersWord, RaiseDesk, RecordWanted,
-    Short, ToGrade, ToKeep, Uses,
+    Answered, Asks, Difference, Graded, Grading, Kept, Modules, NoProxy, NotTheOneItPermits,
+    ProvidersWord, RaiseDesk, RecordWanted, Short, ToGrade, ToKeep, Uses, not_permitted,
+    not_permitted_asking,
 };
 pub use records::{MAX_RECORD_TRIES, MAX_TICK_TRIES, Read, RecordRead};
 pub use reopen::Reopening;
@@ -333,6 +337,19 @@ pub enum Ran {
     Segments(Vec<Accounted>),
 }
 
+/// What confirming the destination again, right before the last segment moves value, found (`REQ-ORD-24`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirmation {
+    /// It resolves to the owner accepted: the segment goes on.
+    Same,
+    /// It resolves to another owner: nothing moves, and the order waits for the customer.
+    OwnerChanged,
+    /// It isn't resolved yet: nothing moves, and the order waits.
+    NotYet,
+    /// It doesn't resolve: nothing moves, and the value stays where it rests.
+    Refused,
+}
+
 /// A settled segment's actual settlement time, as its `settlement` entry recorded it (`REQ-QTE-3`, `T-020-11`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Settlement {
@@ -472,6 +489,170 @@ pub struct ConfirmedDone<'a> {
     pub evidence: &'a Receipt,
 }
 
+/// Why the grading of a done confirmed on its moving provider's own statement backs nothing
+/// ([`Segments::graded_into_its_registered_account`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotIntoTheRegisteredAccount {
+    /// The grading is below grade 1: no public record Core checked, or a movement another segment's evidence relies
+    /// on already (`REQ-ORD-38`). A later proof may still settle it.
+    Ungraded,
+    /// Core saw the movement and it went elsewhere than the address of the registered holding account in force of the
+    /// node the route pays into: the destination the reader reported, or the account the grading names, isn't it.
+    Elsewhere,
+    /// There is no registered account to hold the movement to: the node the route pays into is no inner node, or no
+    /// public end (off the operator's public list), or holds no account in force, or one with no address.
+    NoAccount,
+}
+
+/// Why a provider's answer to Core's status question settled nothing ([`Segments::answer_settles`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerUnsettled {
+    /// The segment's part stands stuck: its move settles only on a report and a confirmation by another actor
+    /// ([`crate::stuck::Stuck::confirm_segment_done`]).
+    Stuck,
+    /// Core took no such answer of the segment's own provider, or it doesn't say settled.
+    NotSettled,
+    /// `CMP-EVIDENCE` has it wait.
+    Waits(Short),
+    /// It grades below the evidence floor the operator set on the segment's tuple, or the tuple has none.
+    BelowFloor,
+    /// The grading or the settlement stopped before it was recorded, an append refused say.
+    Unrecorded(SegmentsError),
+}
+
+/// One segment's grading outcome as the operator greps it (the operator's ruling on #639): what it came to and why, in
+/// stable tokens, with the network and route asset where the reason names them. The core host writes it as
+/// `rutent-core-host: grading order=… segment=… network=… asset=… by=… outcome=… reason=…`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GradingOutcome {
+    /// `settled`, `waits`, `below_floor`, `not_settled` or `unrecorded`.
+    pub outcome: &'static str,
+    /// Why, as one token: `settled` for a settlement; for a wait, its [`Short`]'s ([`GradingOutcome::of_short`]);
+    /// `below_floor`; `stuck`, `not_settled` or `not_counted` for an answer that settled nothing; `unrecorded`; for a
+    /// reversal's confirmation, its own ([`GradingOutcome::of_not_counted`]).
+    pub reason: &'static str,
+    /// The network the reason names, where it names one (`no_spelling`).
+    pub network: Option<String>,
+    /// The route asset the reason names, where it names one (`no_spelling`).
+    pub asset: Option<String>,
+    /// Why a reader couldn't be read, as [`crate::closing::Unreadable::token`] names it, for `reader_unreadable` alone.
+    pub why: Option<&'static str>,
+}
+
+impl GradingOutcome {
+    fn plain(outcome: &'static str, reason: &'static str) -> Self {
+        GradingOutcome {
+            outcome,
+            reason,
+            network: None,
+            asset: None,
+            why: None,
+        }
+    }
+
+    /// A settlement.
+    pub fn settled() -> Self {
+        Self::plain("settled", "settled")
+    }
+
+    /// A status answer Core couldn't take as the segment's own provider's result ([`Segments::late_kept`]).
+    pub fn not_counted() -> Self {
+        Self::plain("not_settled", "not_counted")
+    }
+
+    /// A segment whose evidence doesn't settle it yet: it waits, for `short`'s reason.
+    pub fn of_short(short: &Short) -> Self {
+        let reason = match short {
+            Short::NoPublicRecord(_) => "no_public_record",
+            Short::MovementShared => "movement_shared",
+            Short::Unreadable => "result_unreadable",
+            Short::Refused(_) => "evidence_refused",
+            Short::ReaderUnreadable { network, why } => {
+                return GradingOutcome {
+                    outcome: "waits",
+                    reason: "reader_unreadable",
+                    network: Some(network.clone()),
+                    asset: None,
+                    why: Some(why.token()),
+                };
+            }
+            Short::NoSpelling { network, asset } => {
+                return GradingOutcome {
+                    outcome: "waits",
+                    reason: "no_spelling",
+                    network: Some(network.clone()),
+                    asset: Some(asset.clone()),
+                    why: None,
+                };
+            }
+        };
+        Self::plain("waits", reason)
+    }
+
+    /// A reversal's confirmation that completed nothing, for `why` ([`crate::reversal::Reversals::confirm_reversal`]):
+    /// `waits` where Core's own reading or question is still to come right (`no_spelling`, its network and asset filled
+    /// in; `reader_unreadable`, `not_returned`, `not_final`, `reading_not_kept`, `unanswered`, `unasked`), `not_settled`
+    /// where an answer came and doesn't count, with its reason in snake case (`not_confirmed`, `another_asset`,
+    /// `answer_unreadable`, …).
+    pub fn of_not_counted(why: &crate::reversal::NotCounted) -> Self {
+        use crate::reversal::NotCounted as N;
+        let (outcome, reason) = match why {
+            N::NoSpelling { network, asset } => {
+                return GradingOutcome {
+                    outcome: "waits",
+                    reason: "no_spelling",
+                    network: Some(network.clone()),
+                    asset: Some(asset.clone()),
+                    why: None,
+                };
+            }
+            N::ReaderUnreadable => ("waits", "reader_unreadable"),
+            N::NotReturned => ("waits", "not_returned"),
+            N::NotFinal => ("waits", "not_final"),
+            N::ReadingNotKept => ("waits", "reading_not_kept"),
+            N::Unanswered => ("waits", "unanswered"),
+            N::Unasked => ("waits", "unasked"),
+            N::Unattributable => ("not_settled", "unattributable"),
+            N::Unreadable => ("not_settled", "answer_unreadable"),
+            N::FailedProvidersOwn => ("not_settled", "failed_providers_own"),
+            N::NotTheOriginReserve => ("not_settled", "not_the_origin_reserve"),
+            N::SamePublisher => ("not_settled", "same_publisher"),
+            N::NoPublisher => ("not_settled", "no_publisher"),
+            N::AnotherQuestion => ("not_settled", "another_question"),
+            N::NotConfirmed => ("not_settled", "not_confirmed"),
+            N::Refused => ("not_settled", "refused"),
+            N::NotItsOwn => ("not_settled", "not_its_own"),
+            N::AnotherSegment => ("not_settled", "another_segment"),
+            N::AnotherAsset => ("not_settled", "another_asset"),
+            N::NotInFull { .. } => ("not_settled", "not_in_full"),
+            // Refused, under the existing reason: no new grading name (the part was closed by its resolution).
+            N::ClosedByResolution { .. } => ("not_settled", "refused"),
+        };
+        Self::plain(outcome, reason)
+    }
+
+    /// A status answer that settled nothing, for `why` ([`Segments::answer_settles`]).
+    pub fn of_answer(why: &AnswerUnsettled) -> Self {
+        match why {
+            AnswerUnsettled::Waits(short) => Self::of_short(short),
+            AnswerUnsettled::BelowFloor => Self::plain("below_floor", "below_floor"),
+            AnswerUnsettled::Stuck => Self::plain("not_settled", "stuck"),
+            AnswerUnsettled::NotSettled => Self::plain("not_settled", "not_settled"),
+            AnswerUnsettled::Unrecorded(_) => Self::plain("unrecorded", "unrecorded"),
+        }
+    }
+}
+
+/// Why a late result didn't grade ([`Segments::grade_late`]).
+enum Ungraded {
+    /// Core took no such result of the segment's own provider, or it doesn't say settled.
+    NotSettled,
+    /// `CMP-EVIDENCE` has it wait.
+    Waits(Short),
+    /// The grading stopped: an append refused, say.
+    Stopped(SegmentsError),
+}
+
 /// What a settled result says, as the segment's settlement needs it.
 struct Figures {
     amount_in: String,
@@ -516,6 +697,8 @@ pub struct Confirmed<'a> {
     pub log: &'a mut dyn Log,
     /// Core's clock.
     pub clock: &'a dyn Clock,
+    /// The module platform, which the failed segment ends on.
+    pub modules: &'a mut dyn Modules,
     /// Fresh identifiers: the input's record id.
     pub fresh: &'a mut dyn Fresh,
     /// Core, which writes the result and the input.
@@ -637,6 +820,9 @@ struct InFlight {
     evidence: Option<(Id, Timestamp)>,
     /// What the grading settled it on, built once: the evidence `segment_settled` cites, and its entries.
     graded: Option<(Id, Vec<Step>)>,
+    /// The statement that grading graded: another one (a later answer to Core's status question, or the late result
+    /// a confirmation names) is graded anew while nothing of the grading is appended (#634).
+    graded_on: Option<Receipt>,
     /// The statements its grading asked to have kept, each under its key, built once and appended before the grading
     /// (`T-020-32`).
     kept: Option<Vec<(String, Step)>>,
@@ -677,6 +863,13 @@ struct InFlight {
     answer_logged: bool,
     /// Carried on once by a Core that reopened (`T-020-61`, item 8): asked its status, or repeated, and not again.
     carried_on: bool,
+    /// Whether the withdrawal's own reserve said, in a word counted as its own, that this flight's transaction ended:
+    /// it succeeded, failed, or was refused, for good or until a known time, whatever that word's `made_at`, settled on
+    /// or not (a success below the evidence floor included). Its payer instruction is then retired for good: no later
+    /// word about the transaction, however it arrives, hands the payer one again (provider-role 5.0.0). It goes with
+    /// the flight, so a new transaction for the segment starts without it; a Core that reopens rebuilds it from the
+    /// same statements (`Segments::reopened`).
+    payer_instruction_ended: bool,
     /// The answers its operation was evaluated with: its provider's dry runs, a verifier's judgements.
     heard: Vec<measured::Heard>,
     /// The entry that carries those answers: the order's `decision_record` entry.
@@ -722,6 +915,35 @@ pub(crate) struct UnwrittenCarryOn {
 /// acted on are every effect the log holds, so no second `move_value` follows a restart.
 #[derive(Debug, Clone, Default)]
 pub struct Segments {
+    /// The transaction a move's refused or failed attempt claimed, by order and segment, with the provider it was claimed for,
+    /// until the move's effect is built: the next try of that segment goes under it, so a policy that keeps refusing claims
+    /// one transaction, not one a try. Never another segment's, never another provider's; in memory only, so a restart draws
+    /// a fresh one.
+    kept_moves: kept::KeptMoves,
+    /// Whether the last segment of a part is held to a confirmation of its destination before it is first handed over
+    /// ([`Segments::confirm_destinations`]); a deployment switches it on, and a run driven by hand without it goes on
+    /// as it always did.
+    confirming: bool,
+    /// The confirmation the caller gave for an order's next attempt at its last segment, by order: consumed by it, so
+    /// each attempt is confirmed afresh.
+    confirmed: BTreeMap<String, Confirmation>,
+    /// The orders whose part stopped before its last segment for want of a confirmation, and the ones whose confirmation
+    /// wasn't the owner accepted, with what it was: read once by the caller ([`Segments::asked_to_confirm`],
+    /// [`Segments::not_confirmed`]).
+    to_confirm: BTreeMap<String, Id>,
+    /// The segment of an order, and its provider, that its last run left unbegun because the provider's releases are held
+    /// until the operator confirms them: read once by the caller ([`Segments::waiting_on_release`]).
+    release_waits: BTreeMap<String, (Id, Id)>,
+    not_confirmed: BTreeMap<String, Confirmation>,
+    /// The payer instruction each part's withdrawal's signed result carries, by order and segment, as it arrived in the
+    /// reserve's statement, once that statement's signature verified and its instruction passed the contract's check
+    /// (provider-role 5.0.0): read by the caller for the order's caller ([`Segments::payer_instructions`]), never
+    /// rebuilt nor read here. Taken from every result of the withdrawal that counts as its reserve's own: its answer, a
+    /// carried-on answer, a later statement and an answer to Core's status question. One made later replaces it
+    /// ([`replaces`]); one that says the withdrawal ended drops it and marks the flight, so none is taken again for that
+    /// transaction. A Core that reopens takes it again from the statements the evidence store keeps, verified again
+    /// ([`Segments::reopened`]).
+    payer_instructions: BTreeMap<(String, String), HeldPayerInstruction>,
     /// A carry-on's result the log couldn't take now, by order and segment: its effect's receipt, its outcome, its time
     /// and the answer the segment takes of what came back, written before anything else is tried for the segment, so a
     /// carry-on effect is never followed by a second one without its result (`T-020-60` item (8), from the check of
@@ -769,7 +991,8 @@ pub struct Segments {
     /// Each part's waits at its floor, in order, by order and part (`T-020-10b`).
     floor_waits: BTreeMap<(String, String), Vec<FloorWait>>,
     /// The refusal each part's guard recorded before a segment's first hand-over, by order and part: recorded once,
-    /// and answered as recorded while the guard refuses for the same reason (`T-020-09`).
+    /// and answered as recorded while the guard refuses for the same reason (`T-020-09`). Cleared when the guard
+    /// passes at a hand-over: a later refusal is a new episode.
     refused: BTreeMap<(String, String), (RouteRefused, Receipt)>,
     /// The guard's refusals a Core that reopened found in the log, by order and the decision record of the route
     /// refused (`T-020-46`): the entry names no reason, so while the guard refuses that route the entry the log took
@@ -796,13 +1019,117 @@ pub struct Segments {
     returned: BTreeMap<(String, String), (String, String, Amount)>,
     /// The segments a reopened Core holds as handed over whose operation it couldn't read back, with their effects'
     /// receipts: never handed over again, and in motion (`T-020-46`, `INV-8`).
-    unread: BTreeMap<(String, String), Receipt>,
+    unread: BTreeMap<(String, String), unread::Unread>,
     /// The transactions of the reversals Core carried out for each order: what a private node's publisher's record may
     /// list besides the order's segments, and be read (`REQ-ORD-41`, `T-020-47`).
     reversal_txs: BTreeMap<String, Vec<Id>>,
     /// The routes each order ran: the record that chose its first route and each route recalculated since, in the order
     /// the log took them, rebuilt with the order's state by a Core that reopens (`T-020-47`).
     routes_ran: BTreeMap<String, (Id, Vec<Recalculated>)>,
+    /// What the log kept as the holder of a public node an order's value was paid into, by order, segment and node (F1, M1): rebuilt
+    /// from the log's evidence by a Core that reopens.
+    kept: BTreeMap<(String, String, String), reserve::KeptHolder>,
+    /// The receipt of each segment's first evidence entry, by order and segment: what a raise at the node it paid into
+    /// cites where nothing was kept.
+    evidence_of: BTreeMap<(String, String), Receipt>,
+    /// The reserve-owned node refusals already raised, by order, node and finding: once each.
+    reserve_raised: std::collections::HashSet<(
+        String,
+        String,
+        rutent_contracts::core_internal::ReserveHolding,
+    )>,
+}
+
+/// A payer instruction the segments hold for a part's withdrawal ([`Segments::payer_instructions`]): the part, by its
+/// place in the chosen route and its id, and the instruction as its reserve signed it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct HeldPayerInstruction {
+    pub(crate) part_at: usize,
+    pub(crate) part: Id,
+    pub(crate) instruction: PayerInstruction,
+    /// When the reserve says it made the statement carrying it ([`MadeAt`]).
+    pub(crate) made_at: MadeAt,
+}
+
+/// When a reserve says it made a statement carrying a payer instruction, as RFC 3339 UTC orders it: the whole seconds
+/// as written, and the fraction padded to nine digits. A time that isn't in that form reads as `None`, which is never
+/// later than another.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct MadeAt(Option<(String, String)>);
+
+impl MadeAt {
+    fn of(time: &str) -> Self {
+        let read = || {
+            let body = time.strip_suffix('Z')?;
+            let (seconds, fraction) = body.split_once('.').unwrap_or((body, ""));
+            let digits = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+            if seconds.len() != 19 || fraction.len() > 9 || !digits(fraction) {
+                return None;
+            }
+            if body.contains('.') && fraction.is_empty() {
+                return None;
+            }
+            Some((seconds.to_owned(), format!("{fraction:0<9}")))
+        };
+        Self(read())
+    }
+
+    /// Whether a statement made at `self` was made strictly later than one made at `held`. One whose time can't be read
+    /// is later than none.
+    fn later_than(&self, held: &Self) -> bool {
+        self.0.is_some() && self > held
+    }
+}
+
+/// Whether the instruction `taken`, carried by a statement made at the time it is paired with, replaces the one held
+/// (provider-role 5.0.0): one made strictly later does; of two made at the same time, the one valid strictly later
+/// does; one made earlier never does, whatever its validity. Where both times and both validities are the same, or one
+/// can't be read, the first held stays. No clock is read, so a live Core and a reopened one rule alike.
+pub(crate) fn replaces(
+    taken: &(PayerInstruction, MadeAt),
+    held: &(PayerInstruction, MadeAt),
+) -> bool {
+    taken.1.later_than(&held.1)
+        || (taken.1.0.is_some()
+            && taken.1 == held.1
+            && MadeAt::of(&taken.0.valid_until).later_than(&MadeAt::of(&held.0.valid_until)))
+}
+
+/// The payer instruction `bytes`, a withdrawal's result whose signature its caller verified, carries, where it passes
+/// the contract's check (provider-role 5.0.0): as it arrived, never rebuilt. `None` where it carries none, or one that
+/// fails the check.
+pub(crate) fn payer_instruction_in(bytes: &[u8]) -> Option<PayerInstruction> {
+    payer_instruction_made(bytes).map(|(instruction, _)| instruction)
+}
+
+/// [`payer_instruction_in`], with when the statement carrying it says it was made: for a status answer, the result it
+/// carries, which holds the instruction; for any other, the statement itself.
+pub(crate) fn payer_instruction_made(bytes: &[u8]) -> Option<(PayerInstruction, MadeAt)> {
+    use rutent_contracts::provider_role::{StatusOutcome, StatusQueryResult};
+    let result = serde_json::from_slice::<Statement<ResultBody>>(bytes).ok()?;
+    rutent_contracts::provider_role::check_payer_instruction(&result).ok()?;
+    let instruction = result.statement.payer_instruction().cloned()?;
+    let made_at = match &result.statement {
+        ResultBody::StatusQuery(StatusQueryResult {
+            outcome: StatusOutcome::Answered(answered),
+            ..
+        }) => &answered.result.made_at,
+        _ => &result.made_at,
+    };
+    Some((instruction, MadeAt::of(made_at)))
+}
+
+/// What a held instruction becomes given another the reserve signed, `taken` (provider-role 5.0.0): the one taken where
+/// none is held or it replaces the one held ([`replaces`]), else the one held.
+pub(crate) fn newer_of(
+    held: Option<(PayerInstruction, MadeAt)>,
+    taken: Option<(PayerInstruction, MadeAt)>,
+) -> Option<(PayerInstruction, MadeAt)> {
+    match (held, taken) {
+        (Some(held), Some(taken)) if !replaces(&taken, &held) => Some(held),
+        (held, None) => held,
+        (_, taken) => taken,
+    }
 }
 
 /// A route recalculated for a part of an order: the record that chose it, and how many of the part's segments had
@@ -858,6 +1185,138 @@ impl Segments {
     /// Nothing handed over yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Holds the last segment of every part to a confirmation of its destination before it is first handed over
+    /// (`REQ-ORD-24`): [`Segments::run_part`] stops before it, handing nothing over, and the order is
+    /// [`Segments::asked_to_confirm`] until the caller has given [`Segments::confirmed`] for it; where the confirmation
+    /// isn't the same owner it hands nothing over, and the order is [`Segments::not_confirmed`].
+    pub fn confirm_destinations(&mut self) {
+        self.confirming = true;
+    }
+
+    /// The caller's confirmation of `order`'s destination, for its next attempt at the last segment of a part: used by
+    /// that attempt once.
+    pub fn confirmed(&mut self, order: &Id, confirmation: Confirmation) {
+        self.confirmed
+            .insert(order.as_str().to_owned(), confirmation);
+    }
+
+    /// The last segment of `order`, where its last run stopped before it for want of a confirmation of its destination,
+    /// read once.
+    pub fn asked_to_confirm(&mut self, order: &Id) -> Option<Id> {
+        self.to_confirm.remove(order.as_str())
+    }
+
+    /// The segment of `order`, and its provider, that its last run left unbegun because the provider's releases are held
+    /// until the operator confirms them (`confirm_releases`, `T-013-11`), read once. Nothing of it was recorded: no
+    /// hold, no question, no effect, no transaction claimed; a later run begins it once the provider is confirmed.
+    pub fn waiting_on_release(&mut self, order: &Id) -> Option<(Id, Id)> {
+        self.release_waits.remove(order.as_str())
+    }
+
+    /// The payer instructions the signed results of `order`'s withdrawals carry, by part, as each reserve signed them
+    /// (provider-role 5.0.0): for the order's caller to hand the payer, unchanged, while the payer may still act on
+    /// them. One is retired, handed on no more, once its withdrawal's outcome is final (it succeeded: the payer paid; it
+    /// failed or was refused: the part is cancelled), once its part ended, was resolved or handed on, or was
+    /// recalculated, and once Core no longer follows the segment; what is retired is dropped here, every order's at
+    /// once, so an order that ended leaves nothing behind. The statement it came in stays in the log and the evidence
+    /// store, untouched. Its `valid_until` is held at Core's clock where it is told ([`crate::intake::Intake`]).
+    pub fn payer_instructions(&mut self, order: &Id) -> Vec<(usize, PayerInstruction)> {
+        let retired: Vec<(String, String)> = self
+            .payer_instructions
+            .iter()
+            .filter(|((o, segment), held)| self.payer_instruction_retired(o, segment, &held.part))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in retired {
+            self.payer_instructions.remove(&key);
+        }
+        self.payer_instructions
+            .iter()
+            .filter(|((o, _), _)| o == order.as_str())
+            .map(|(_, held)| (held.part_at, held.instruction.clone()))
+            .collect()
+    }
+
+    /// How many payer instructions the segments hold, every order's, retired ones not yet dropped included: what a
+    /// test reads to see an order that ended leaves none behind.
+    pub fn held_payer_instructions(&self) -> usize {
+        self.payer_instructions.len()
+    }
+
+    /// Whether the payer instruction held for `segment` of `order`, the withdrawal of `part`, is retired
+    /// ([`Segments::payer_instructions`]).
+    fn payer_instruction_retired(&self, order: &str, segment: &str, part: &Id) -> bool {
+        let Some(flight) = self.flights.get(&(order.to_owned(), segment.to_owned())) else {
+            return true;
+        };
+        let Some(order) = Id::new(order) else {
+            return true;
+        };
+        flight.ended
+            || flight.outcome.as_ref().is_some_and(is_final)
+            || self.ended(&order, part)
+            || self.ended_by_resolution(&order, part)
+            || self
+                .routes_ran(&order)
+                .is_some_and(|(_, later)| later.iter().any(|r| &r.part == part))
+    }
+
+    /// What a result of the withdrawal of `live`'s part at `at`, counted as its reserve's own (its signature verified),
+    /// does to the payer instruction held for it (provider-role 5.0.0): one that says the withdrawal ended (`ends`:
+    /// succeeded, failed, or refused, for good or until a known time, whatever its `made_at`, settled on or not)
+    /// retires it and marks the flight, and once the flight is marked none is taken again for its transaction, whatever
+    /// arrives after; any other takes the one it carries, where it passes the contract's check, as it arrived, unless
+    /// it doesn't replace the one held ([`replaces`]), and keeps the one held where it carries none. The mark is
+    /// checked before anything is inserted, on every path that comes here: the first result, a late answer the platform
+    /// hands over and a later statement.
+    fn take_payer_instruction(
+        &mut self,
+        live: &Live<'_>,
+        at: &(String, String),
+        bytes: &[u8],
+        ends: bool,
+    ) {
+        if ends {
+            self.payer_instructions.remove(at);
+            if let Some(flight) = self.flights.get_mut(at) {
+                flight.payer_instruction_ended = true;
+            }
+            return;
+        }
+        if self
+            .flights
+            .get(at)
+            .is_none_or(|flight| flight.payer_instruction_ended)
+        {
+            return;
+        }
+        let Some((instruction, made_at)) = payer_instruction_made(bytes) else {
+            return;
+        };
+        let taken = (instruction, made_at);
+        if self.payer_instructions.get(at).is_some_and(|held| {
+            !replaces(&taken, &(held.instruction.clone(), held.made_at.clone()))
+        }) {
+            return;
+        }
+        let (instruction, made_at) = taken;
+        self.payer_instructions.insert(
+            at.clone(),
+            HeldPayerInstruction {
+                part_at: live.at,
+                part: live.part.clone(),
+                instruction,
+                made_at,
+            },
+        );
+    }
+
+    /// What the destination was confirmed as, if the last run of `order` stopped before its last segment because it
+    /// wasn't the owner accepted, read once.
+    pub fn not_confirmed(&mut self, order: &Id) -> Option<Confirmation> {
+        self.not_confirmed.remove(order.as_str())
     }
 
     /// Declares that the order's input `input` rests on `judgement`, a reserve's or a verifier's, the stated entry of
@@ -1480,6 +1939,12 @@ impl Segments {
             .is_placed(&(order.as_str().to_owned(), segment.as_str().to_owned()))
     }
 
+    /// The `(order, segment)` of every segment whose landing is in any state at all: owed, placed, released,
+    /// unconfirmed or passed. The reserve arm of a hand-on takes none of these as the reserve's (`REQ-ORD-40`).
+    pub fn landings_known(&self) -> std::collections::BTreeSet<(String, String)> {
+        self.landing.known()
+    }
+
     /// How many landings the wallet didn't confirm, which are never asked again: the operator's reading of the
     /// account shows what the account holds.
     pub fn landings_unconfirmed(&self) -> usize {
@@ -1936,7 +2401,8 @@ impl Segments {
     }
 
     /// Records the outcome of the move of `segment` of `order`, unknown until now, as failed, once its report and a
-    /// confirmation of it by another actor were permitted (the stuck orders', `T-020-11`): the effect's final
+    /// confirmation of it by another actor were permitted (the stuck orders', `T-020-11`): the segment ends on the
+    /// platform, then the effect's final
     /// `result`, `failed`, after its `unanswered` one, then the segment's `segment_failed`, each the segment's own
     /// step, built once and appended until the log takes it. Its value stays held, for the reversal or the stuck
     /// part's resolution, and the segment's outcome is final: it is no longer in motion
@@ -1959,12 +2425,15 @@ impl Segments {
         let Confirmed {
             log,
             clock,
+            modules,
             fresh,
             core,
             order,
             part,
             segment,
         } = confirmed;
+        // A final outcome ends the segment before its result is appended (`REQ-MDL-20`).
+        self.end_by(modules, log, clock, fresh, core, &at)?;
         let result = self.result_by(log, clock, core, &at, Outcome::Failed {})?;
         self.input_by(
             log,
@@ -2376,6 +2845,14 @@ impl Segments {
                         return Err(SegmentsError::Ended(live.part.clone()));
                     }
                     let ending = part.operations.len() - 1;
+                    // A segment out of a node a reserve owns is held to rule 7 and rule 8 before the catalogue's own
+                    // admission: a reserve's entry whose declaration is gone is no account in force, which admission
+                    // would refuse on its own, and the operator is told why only by the gate's raise.
+                    let gated = if self.flights.contains_key(&key) {
+                        Ok(())
+                    } else {
+                        self.reserve_gate(parts, live, place, &part.operations[place])?
+                    };
                     let closable = || {
                         let deposit = &part.operations[ending];
                         if crate::closing::pays_in_batches(parts.catalogue, deposit) {
@@ -2392,13 +2869,15 @@ impl Segments {
                     let guarded = if self.flights.contains_key(&key) {
                         Ok(())
                     } else {
-                        crate::closing::admits(
-                            parts.catalogue,
-                            &part.operations[place],
-                            place == ending,
-                        )
-                        .map_err(|why| why.at(place))
-                        .and_then(|()| closable())
+                        gated.and_then(|()| {
+                            crate::closing::admits(
+                                parts.catalogue,
+                                &part.operations[place],
+                                place == ending,
+                            )
+                            .map_err(|why| why.at(place))
+                            .and_then(|()| closable())
+                        })
                     };
                     if let Err(reason) = guarded {
                         let held = (
@@ -2440,6 +2919,62 @@ impl Segments {
                         self.refused
                             .insert(held, (refused.clone(), receipt.clone()));
                         return Ok(Ran::Refused { refused, receipt });
+                    }
+                    // The guard passes: a refusal it gave this part before is history, in the log, and no longer
+                    // what the part is read as (`guard_refused`, so `failed`), nor what a later refusal is answered
+                    // with: one now is a new episode and is recorded.
+                    self.refused.remove(&(
+                        live.order.as_str().to_owned(),
+                        live.part.as_str().to_owned(),
+                    ));
+                    self.refused_in_log.remove(&(
+                        live.order.as_str().to_owned(),
+                        live.record.record_id().as_str().to_owned(),
+                    ));
+                    // A segment whose provider's releases are held waits: Core's own read of the platform's unconfirmed set,
+                    // before anything of the segment is built or begun. No hold, no entry, no transaction, no begin call and
+                    // no result; the part is run again on a later tick, once the operator has confirmed the releases. Only
+                    // a segment not yet handed over waits; one the platform refused already keeps that result.
+                    // A flight skips this check, and that is safe, for three reasons. A flight rebuilt from the log by
+                    // `reopen.rs` has `begun: true`, so `begin_segment` is never reached for it. A flight made by a running
+                    // Core cannot meet a held provider: the held set is fixed at `Platform::open` and only shrinks, and this
+                    // check runs before a flight is made. And a rebuilt flight can meet a held provider (a kill between
+                    // the effect entry and the begin, then an unclean platform restart), but it is never begun again.
+                    // This assumes that Core and the platform restart together: a platform that opened unclean under a
+                    // Core that kept running would hold a provider a live flight of Core's is about to begin.
+                    if !self.flights.contains_key(&key)
+                        && parts
+                            .modules
+                            .releases_held(&part.operations[place].provider)
+                    {
+                        self.release_waits.insert(
+                            live.order.as_str().to_owned(),
+                            (
+                                live.segments[place].clone(),
+                                part.operations[place].provider.clone(),
+                            ),
+                        );
+                        break;
+                    }
+                    // The last segment, before it is first handed over: the destination is confirmed again, by the
+                    // caller, right before value moves, and the segment is handed over only if it is the owner accepted
+                    // (`REQ-ORD-24`). A confirmation is used by one attempt.
+                    if self.confirming && place == ending && !self.flights.contains_key(&key) {
+                        match self.confirmed.remove(live.order.as_str()) {
+                            Some(Confirmation::Same) => {}
+                            Some(other) => {
+                                self.not_confirmed
+                                    .insert(live.order.as_str().to_owned(), other);
+                                return Ok(Ran::Segments(Vec::new()));
+                            }
+                            None => {
+                                self.to_confirm.insert(
+                                    live.order.as_str().to_owned(),
+                                    live.segments[place].clone(),
+                                );
+                                return Ok(Ran::Segments(Vec::new()));
+                            }
+                        }
                     }
                     self.hand_over(parts, live, place, &amount)?
                 }
@@ -2565,7 +3100,23 @@ impl Segments {
         let cited = sign::cited(live.record, operation).ok_or(SegmentsError::Plan(
             "the record's snapshot names no tuple for the operation",
         ))?;
-        let transaction = self.fresh_transaction(parts)?;
+        let transaction =
+            match self
+                .kept_moves
+                .of(live.order.as_str(), segment.as_str(), &operation.provider)
+            {
+                Some(kept) => kept,
+                None => {
+                    let drawn = self.fresh_transaction(parts)?;
+                    self.kept_moves.keep(
+                        live.order.as_str(),
+                        segment.as_str(),
+                        &operation.provider,
+                        &drawn,
+                    );
+                    drawn
+                }
+            };
         let inputs: BTreeMap<String, String> = cited
             .terms
             .required_inputs
@@ -2593,6 +3144,9 @@ impl Segments {
             origin_reserve: live.origin_reserve.clone(),
             authorisation: live.authorisation.clone(),
             route: live.route.clone(),
+            // The operation the permit names: the one built above, so nothing else is carried out under it.
+            transaction: Some(transaction.clone()),
+            amount: Some(amount.clone()),
         };
         let request = DecisionRequest {
             request: parts.fresh.id(),
@@ -2673,6 +3227,8 @@ impl Segments {
             }),
             started,
         );
+        // The effect is built: the transaction is the flight's now, and a try after this one finds it there.
+        self.kept_moves.built(live.order.as_str(), segment.as_str());
         self.flights.insert(
             at.clone(),
             InFlight {
@@ -2691,6 +3247,7 @@ impl Segments {
                 steps,
                 evidence: None,
                 graded: None,
+                graded_on: None,
                 kept: None,
                 fees: None,
                 ended: false,
@@ -2711,6 +3268,7 @@ impl Segments {
                 reopened: false,
                 answer_logged: false,
                 carried_on: false,
+                payer_instruction_ended: false,
             },
         );
         self.advance(parts, live, &at, operation, true)
@@ -3007,6 +3565,11 @@ impl Segments {
             Ok(counted) => counted,
             Err(why) => return Ok(SegmentOutcome::NoResult(why)),
         };
+        // A withdrawal's result, counted as its reserve's own, may carry what the payer is to do: held for the order's
+        // caller as the reserve signed it, until a result says the withdrawal ended (provider-role 5.0.0).
+        if first {
+            self.take_payer_instruction(live, at, &bytes, ends);
+        }
         match counted {
             Counted::Succeeded {
                 handed_on,
@@ -3107,7 +3670,8 @@ impl Segments {
 
     /// Grades a settled result's evidence and, unless only the grading is asked for, settles the segment on it: the
     /// entries graded, the segment's `segment_settled`, the effect's `done` result, its fee records, its charge held to
-    /// the formula that bound it. Graded once however often it is tried; one that waits is graded again next time. A
+    /// the formula that bound it. Graded once per statement however often it is tried; one that waits is graded again
+    /// next time, and another statement is graded anew until a grading is appended (#634). A
     /// settlement carried out late ([`Segments::confirmed_done`]) records no settlement time (a time the confirmation
     /// stretched says nothing of the provider's p99) and keeps the segment's hold, which the stuck part's own
     /// resolution releases (the hold over-reports rather than drop a live one).
@@ -3146,6 +3710,24 @@ impl Segments {
             .cloned()
             .unwrap_or_default();
         let flight = self.flight_mut(at)?;
+        // A grading is the statement's it graded. Another statement is graded anew, on its own evidence id and time,
+        // so an answer that grades below the floor now and one with its proof later are each judged on their own, and
+        // a settlement never takes one statement's figures with another's grading (#634). Once any of a grading's
+        // entries is appended, the settlement is that statement's alone.
+        if flight.graded.is_some() && flight.graded_on.as_ref() != Some(on.stated) {
+            let appended = flight
+                .graded
+                .as_ref()
+                .is_some_and(|(_, steps)| steps.iter().any(|s| s.receipt.is_some()));
+            if appended {
+                return Err(SegmentsError::Plan(
+                    "a segment settles on the statement whose grading was appended",
+                ));
+            }
+            flight.graded = None;
+            flight.graded_on = None;
+            flight.evidence = None;
+        }
         let (evidence, graded_at) = match &flight.evidence {
             Some(graded) => graded.clone(),
             None => {
@@ -3193,7 +3775,9 @@ impl Segments {
                         .into_iter()
                         .map(kept_step)
                         .collect::<Result<Vec<_>, _>>()?;
-                    self.flight_mut(at)?.graded = Some((cites, steps));
+                    let flight = self.flight_mut(at)?;
+                    flight.graded = Some((cites, steps));
+                    flight.graded_on = Some(on.stated.clone());
                 }
                 Graded::Waits(short) => return Ok(Settle::Waits(short)),
             }
@@ -3205,6 +3789,20 @@ impl Segments {
         // What the grading answered is in the log: its entries' receipts, for a grading that raises on one.
         let receipts = self.graded_receipts(at)?;
         parts.grading.recorded(&settled, &receipts);
+        // What the entries kept as the node's holder, kept in the record for the gate on what leaves it (F1).
+        let appended: Vec<(Entry, Receipt)> = self
+            .flight(at)?
+            .graded
+            .as_ref()
+            .map(|(_, steps)| {
+                steps
+                    .iter()
+                    .filter_map(|s| Some((s.entry.entry().clone(), s.receipt.clone()?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.note_kept(appended.iter().map(|(entry, receipt)| (entry, receipt)));
+        self.note_settled_into(parts, live, operation, &at.1, receipts.first())?;
         let state_evidence = stm::Id::new(evidence.as_str())
             .ok_or(SegmentsError::Plan("an evidence id is an id"))?;
         self.input(
@@ -3273,8 +3871,9 @@ impl Segments {
     /// key its maker published for statements), a result, and names the transaction the move ran under; the move's
     /// own provider's is judged as the segment's own result is, against the operation Core signed. It is kept once as
     /// its maker's stated entry about the order, the segment and the transaction, however often it is tried. It moves
-    /// nothing and settles nothing: a reporter names it ([`crate::stuck::Stuck::report_segment_outcome`]) and a
-    /// confirmer, with another maker's, confirms.
+    /// nothing and settles nothing by itself: a reporter names it ([`crate::stuck::Stuck::report_segment_outcome`]) and a
+    /// confirmer, with another maker's, confirms; or, where it is the provider's answer to Core's own status question
+    /// and its part isn't stuck, Core settles on it once it grades ([`Segments::answer_settles`], #634).
     pub fn late_statement(
         &mut self,
         parts: &mut Parts<'_>,
@@ -3303,14 +3902,36 @@ impl Segments {
         self.late_taken(parts, live, segment, bytes, Some(kept))
     }
 
-    fn late_taken(
+    /// Takes, from `bytes`, a later statement about the withdrawal `segment` of `live`'s part whose outcome is unknown,
+    /// handed over by the platform, what it does to the payer instruction held for the withdrawal (provider-role 5.0.0):
+    /// judged as [`Segments::late_statement`] judges it, its signature verified and its maker the withdrawal's own
+    /// reserve, and nothing else recorded or kept by it. Whether it counted as the reserve's word about the withdrawal.
+    pub fn late_payer_instruction(
         &mut self,
         parts: &mut Parts<'_>,
         live: &Live<'_>,
         segment: &Id,
         bytes: &[u8],
-        kept: Option<&Receipt>,
-    ) -> Result<Late, LateRefused> {
+    ) -> bool {
+        let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
+        match self.judged_late(parts, live, segment, bytes) {
+            Ok((says, _, true)) => {
+                self.take_payer_instruction(live, &at, bytes, says != Says::Unknown);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// A later statement about `segment` of `live`'s order, judged ([`Segments::late_statement`]): what it says, what it
+    /// counted for, and whether it is the reserve's own word about the part's withdrawal. Nothing is recorded.
+    fn judged_late(
+        &self,
+        parts: &Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        bytes: &[u8],
+    ) -> Result<(Says, Option<Counted>, bool), LateRefused> {
         if self.unknown_move(live.order, segment).is_none() {
             return Err(LateRefused::NotUnknown);
         }
@@ -3340,34 +3961,58 @@ impl Segments {
             Some(_) => return Err(LateRefused::OfAnotherTransaction),
             None => return Err(LateRefused::Unreadable),
         }
-        let (says, counted) = if body["maker"] == provider.as_str() {
-            let chosen = live.record.chosen().ok_or(LateRefused::NotCounted)?;
-            let operation = &chosen.parts[live.at].operations[place];
-            let cited = sign::cited(live.record, operation).ok_or(LateRefused::NotCounted)?;
-            match judge(
-                parts.catalogue,
-                (at_instant, &began),
-                &provider,
-                &statement,
-                cited.terms,
-                cited.quoted.as_ref(),
-                Units {
-                    origin_decimals: operation.from.asset.decimals,
-                    out_decimals: operation.to.asset.decimals,
-                },
-                bytes,
-            ) {
-                Ok(counted @ Counted::Succeeded { .. }) => (Says::Settled, Some(counted)),
-                Ok(Counted::Failed)
-                | Ok(Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_))) => {
-                    (Says::Failed, None)
-                }
-                Ok(_) => (Says::Unknown, None),
-                Err(_) => return Err(LateRefused::NotCounted),
+        if body["maker"] != provider.as_str() {
+            return Ok((Says::Nothing, None, false));
+        }
+        let chosen = live.record.chosen().ok_or(LateRefused::NotCounted)?;
+        let operation = &chosen.parts[live.at].operations[place];
+        let cited = sign::cited(live.record, operation).ok_or(LateRefused::NotCounted)?;
+        let withdrawal =
+            place == 0 && operation.kind == rutent_contracts::router_api::OperationKind::Withdrawal;
+        let (says, counted) = match judge(
+            parts.catalogue,
+            (at_instant, &began),
+            &provider,
+            &statement,
+            cited.terms,
+            cited.quoted.as_ref(),
+            Units {
+                origin_decimals: operation.from.asset.decimals,
+                out_decimals: operation.to.asset.decimals,
+            },
+            bytes,
+        ) {
+            Ok(counted @ Counted::Succeeded { .. }) => (Says::Settled, Some(counted)),
+            Ok(Counted::Failed)
+            | Ok(Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_))) => {
+                (Says::Failed, None)
             }
-        } else {
-            (Says::Nothing, None)
+            Ok(_) => (Says::Unknown, None),
+            Err(_) => return Err(LateRefused::NotCounted),
         };
+        Ok((says, counted, withdrawal))
+    }
+
+    fn late_taken(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        bytes: &[u8],
+        kept: Option<&Receipt>,
+    ) -> Result<Late, LateRefused> {
+        let (says, counted, withdrawal) = self.judged_late(parts, live, segment, bytes)?;
+        let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
+        let (provider, transaction) = {
+            let flight = self.flights.get(&at).ok_or(LateRefused::NotUnknown)?;
+            (flight.provider.clone(), flight.transaction.clone())
+        };
+        // The withdrawal's later word, or its answer to Core's status question, counted as its reserve's own (its
+        // signature verified): it hands the payer the instruction it carries, or says the withdrawal ended and retires
+        // the one held (provider-role 5.0.0).
+        if withdrawal {
+            self.take_payer_instruction(live, &at, bytes, says != Says::Unknown);
+        }
         let flight = self.flights.get_mut(&at).ok_or(LateRefused::NotUnknown)?;
         if !flight.late.contains_key(bytes)
             && let Some(kept) = kept
@@ -3432,7 +4077,8 @@ impl Segments {
 
     /// The late result the report named, as Core took it and judged it settled, and what grading it comes to
     /// (`T-020-09`): `Ok` where it grades, `Err(None)` where Core took no such result of the segment's own provider or
-    /// it doesn't say settled, `Err(Some(why))` where `CMP-EVIDENCE` has it wait. Records nothing.
+    /// it doesn't say settled, or the grading stopped, `Err(Some(why))` where `CMP-EVIDENCE` has it wait. Nothing of the
+    /// settlement is recorded; the statements the grading reads are kept in the log, as any grading keeps them.
     pub fn grade_late(
         &mut self,
         parts: &mut Parts<'_>,
@@ -3440,11 +4086,195 @@ impl Segments {
         segment: &Id,
         evidence: &Receipt,
     ) -> Result<(), Option<Short>> {
+        match self.grade_late_on(parts, live, segment, evidence) {
+            Ok(()) => Ok(()),
+            Err(Ungraded::Waits(short)) => Err(Some(short)),
+            Err(Ungraded::NotSettled | Ungraded::Stopped(_)) => Err(None),
+        }
+    }
+
+    /// [`Segments::grade_late`], holding the grade to the floor of the segment's tuple too, as an answer Core settles
+    /// on is held ([`Segments::answer_settles`]): a success is confirmed only at or above it (`REQ-AUZ-4`). Below it,
+    /// `Err(None)`.
+    pub(crate) fn grade_late_at_floor(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        evidence: &Receipt,
+    ) -> Result<(), Option<Short>> {
+        self.grade_late(parts, live, segment, evidence)?;
+        let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
+        match self.held_to_floor(parts, live, &at) {
+            Ok(true) => Ok(()),
+            Ok(false) | Err(_) => Err(None),
+        }
+    }
+
+    /// The inner node the route's own plan pays `segment` into, and the canonical address of its registered holding
+    /// account in force (`REQ-CAT-23`): `None` where the segment pays into no inner node (a final deposit, paid out to
+    /// the route's destination), or the node is no public end (taken off the operator's public list, its holding
+    /// account still on record for the value resting there: `Catalogue::is_public_end`), or the node holds no account
+    /// in force, or one with no address. Read from the catalogue, never from a reader; asked before grading and again
+    /// after it, so both refuse alike.
+    pub(crate) fn registered_address_it_pays_into(
+        &self,
+        parts: &Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+    ) -> Option<(String, String)> {
+        let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
+        let flight = self.flight(&at).ok()?;
+        let node = live
+            .record
+            .chosen()?
+            .parts
+            .get(live.at)?
+            .operations
+            .get(flight.place)
+            .map(|operation| &operation.to.node)?;
+        let rutent_contracts::provider_role::NodeRef::Inner(node) = node else {
+            return None;
+        };
+        if !parts
+            .catalogue
+            .is_public_end(&rutent_prov::catalogue::Endpoint::Inner(
+                node.as_str().to_owned(),
+            ))
+        {
+            return None;
+        }
+        let address = parts
+            .catalogue
+            .holding_in_force(node)?
+            .address
+            .as_deref()
+            .map(rutent_prov::catalogue::canonical_address)?;
+        Some((node.as_str().to_owned(), address))
+    }
+
+    /// Whether the grading held for `segment` (graded by [`Segments::grade_late_at_floor`]) backs a done confirmed on
+    /// its moving provider's own statement (`REQ-AUZ-4`): the strongest grade, a public record Core checked
+    /// (grade 1), whatever the tuple's floor, whose movement went to the address of the registered holding account in
+    /// force now (`REQ-CAT-23`) of the inner node the route's own plan names as the segment's `to`
+    /// ([`Segments::registered_address_it_pays_into`]), never an account registered before. The registered side of the
+    /// comparison never comes from the reader; the destination it is compared with is the movement's destination as the
+    /// reader reported it, so the trust in the reader to report the chain correctly remains, as before. The movement is
+    /// compared by its `held`, which closing writes only where it compared that destination with the registered address
+    /// and found them equal, and the address `held` names is compared again, here, with the account in force. Only the
+    /// address is compared: this does not detect a new holder registered at the same address, and the value being at
+    /// the registered address is what the rule protects. A movement `history` holds as another segment's evidence backs
+    /// nothing (`REQ-ORD-38`). Anything less drops the grading, none of whose entries is appended, so a later
+    /// confirmation is graded anew; the reads and questions the grading made may be on the log.
+    pub(crate) fn graded_into_its_registered_account(
+        &mut self,
+        parts: &Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        history: &[(Receipt, Entry)],
+    ) -> Result<(), NotIntoTheRegisteredAccount> {
+        let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
+        let checked = self.check_its_registered_account(parts, live, (&at, segment), history);
+        if checked.is_err() {
+            self.drop_unappended_grading(&at);
+        }
+        checked
+    }
+
+    fn check_its_registered_account(
+        &self,
+        parts: &Parts<'_>,
+        live: &Live<'_>,
+        (at, segment): (&(String, String), &Id),
+        history: &[(Receipt, Entry)],
+    ) -> Result<(), NotIntoTheRegisteredAccount> {
+        use NotIntoTheRegisteredAccount::{Elsewhere, Ungraded};
+        let flight = self.flight(at).map_err(|_| Ungraded)?;
+        let (cites, steps) = flight.graded.as_ref().ok_or(Ungraded)?;
+        let (grade, movement) = steps
+            .iter()
+            .find_map(|step| match step.entry.entry() {
+                Entry::Verified(v) => match &v.what {
+                    What::Evidence {
+                        evidence,
+                        grade,
+                        movement,
+                        ..
+                    } if evidence == cites => Some((*grade, movement.as_ref())),
+                    _ => None,
+                },
+                Entry::Stated(_) => None,
+            })
+            .ok_or(Ungraded)?;
+        let movement = match movement {
+            Some(movement)
+                if grade == rutent_contracts::provider_role::EvidenceGrade::PublicRecord =>
+            {
+                movement
+            }
+            _ => return Err(Ungraded),
+        };
+        // One movement, one segment: one the log holds as another segment's evidence backs nothing here.
+        let theirs = history.iter().any(|(_, entry)| match entry {
+            Entry::Verified(v) => matches!(&v.what, What::Evidence {
+                order,
+                segment,
+                movement: Some(other),
+                ..
+            } if other.network == movement.network
+                && other.id == movement.id
+                && (order.as_str(), segment.as_str()) != (at.0.as_str(), at.1.as_str())),
+            Entry::Stated(_) => false,
+        });
+        if theirs {
+            return Err(Ungraded);
+        }
+        let (node, registered) = self
+            .registered_address_it_pays_into(parts, live, segment)
+            .ok_or(NotIntoTheRegisteredAccount::NoAccount)?;
+        // Closing writes no `held` where the destination the reader reported isn't the registered address.
+        let held = movement.held.as_deref().ok_or(Elsewhere)?;
+        if held.node.as_str() != node
+            || rutent_prov::catalogue::canonical_address(held.address.as_str()) != registered
+        {
+            return Err(Elsewhere);
+        }
+        Ok(())
+    }
+
+    /// Drops the grading held for the segment at `at` where none of its entries is appended, as a grading below the
+    /// floor is dropped: the next confirmation, or this one once its proof is public, is graded anew.
+    fn drop_unappended_grading(&mut self, at: &(String, String)) {
+        let Ok(flight) = self.flight_mut(at) else {
+            return;
+        };
+        let appended = flight
+            .graded
+            .as_ref()
+            .is_some_and(|(_, steps)| steps.iter().any(|s| s.receipt.is_some()));
+        if !appended {
+            flight.graded = None;
+            flight.graded_on = None;
+            flight.evidence = None;
+        }
+    }
+
+    /// [`Segments::grade_late`], saying apart a grading that stopped, an append refused say, from an answer that
+    /// doesn't settle.
+    fn grade_late_on(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        evidence: &Receipt,
+    ) -> Result<(), Ungraded> {
         if self.unknown_move(live.order, segment).is_none() {
-            return Err(None);
+            return Err(Ungraded::NotSettled);
         }
         let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
-        let (stated, bytes, figures) = self.late_figures(&at, evidence).ok_or(None)?;
+        let (stated, bytes, figures) = self
+            .late_figures(&at, evidence)
+            .ok_or(Ungraded::NotSettled)?;
         let on = On {
             stated: &stated,
             bytes: &bytes,
@@ -3453,9 +4283,9 @@ impl Segments {
             grade_only: true,
         };
         match self.settle_on(parts, live, &at, on) {
-            Ok(Settle::Waits(short)) => Err(Some(short)),
+            Ok(Settle::Waits(short)) => Err(Ungraded::Waits(short)),
             Ok(_) => Ok(()),
-            Err(_) => Err(None),
+            Err(why) => Err(Ungraded::Stopped(why)),
         }
     }
 
@@ -3556,6 +4386,96 @@ impl Segments {
             .ok_or(SegmentsError::Plan(
                 "a settled segment's result is recorded",
             ))
+    }
+
+    /// Settles the move of `answered.segment`, unknown until now, on its own provider's answer to Core's status
+    /// question, `answered.evidence`, which the segments took and judged settled ([`Segments::late_kept`]), with no
+    /// second actor's confirmation (#634): only while its part isn't stuck, and only where the answer grades through
+    /// `CMP-EVIDENCE` ([`Segments::grade_late`]) at or above the evidence floor the operator set on the segment's
+    /// tuple. It then takes the path a confirmed done takes ([`Segments::confirmed_done`]): the entries it graded to,
+    /// `segment_settled`, the effect's final result, `done`, its fees and charge check (`REQ-ORD-1`, `REQ-ORD-33`,
+    /// `REQ-ORD-39`). An answer that doesn't grade, grades below the floor or says anything else settles nothing, and
+    /// a stuck part keeps its report and confirmation (`AC-6`).
+    ///
+    /// # Errors
+    ///
+    /// Why nothing settled. The grading keeps in the log the statements it reads, as any grading does, whatever it
+    /// comes to; nothing of the settlement is recorded but where [`AnswerUnsettled::Unrecorded`] says an append or the
+    /// grading stopped, which a later call takes on from where it stopped.
+    pub fn answer_settles(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        answered: ConfirmedDone<'_>,
+    ) -> Result<Receipt, AnswerUnsettled> {
+        if self.stuck(answered.order, answered.part) {
+            return Err(AnswerUnsettled::Stuck);
+        }
+        match self.grade_late_on(parts, live, answered.segment, answered.evidence) {
+            Ok(()) => {}
+            Err(Ungraded::Waits(short)) => return Err(AnswerUnsettled::Waits(short)),
+            Err(Ungraded::NotSettled) => return Err(AnswerUnsettled::NotSettled),
+            Err(Ungraded::Stopped(why)) => return Err(AnswerUnsettled::Unrecorded(why)),
+        }
+        let at = (
+            answered.order.as_str().to_owned(),
+            answered.segment.as_str().to_owned(),
+        );
+        if !self
+            .held_to_floor(parts, live, &at)
+            .map_err(AnswerUnsettled::Unrecorded)?
+        {
+            return Err(AnswerUnsettled::BelowFloor);
+        }
+        self.confirmed_done(parts, live, answered)
+            .map_err(AnswerUnsettled::Unrecorded)
+    }
+
+    /// Whether the grading held for the segment at `at` is at or above the evidence floor the operator set on its
+    /// tuple (`REQ-ORD-39`); a tuple with no floor is met by none. A grading below it, none of whose entries is
+    /// appended, is dropped.
+    fn held_to_floor(
+        &mut self,
+        parts: &Parts<'_>,
+        live: &Live<'_>,
+        at: &(String, String),
+    ) -> Result<bool, SegmentsError> {
+        let place = self.flight(at)?.place;
+        let graded = self.flight(at)?.graded.as_ref().and_then(|(cites, steps)| {
+            steps.iter().find_map(|step| match step.entry.entry() {
+                Entry::Verified(v) => match &v.what {
+                    What::Evidence {
+                        evidence, grade, ..
+                    } if evidence == cites => Some(*grade),
+                    _ => None,
+                },
+                Entry::Stated(_) => None,
+            })
+        });
+        let floor = live
+            .record
+            .chosen()
+            .and_then(|chosen| chosen.parts.get(live.at))
+            .and_then(|part| part.operations.get(place))
+            .and_then(|operation| {
+                parts
+                    .catalogue
+                    .evidence_floor(&crate::closing::tuple_of(operation))
+            });
+        match (graded, floor) {
+            (Some(graded), Some(floor))
+                if !rutent_evidence::GradeExt::is_stronger_than(floor, graded) =>
+            {
+                Ok(true)
+            }
+            _ => {
+                // A grading below the floor is kept for nothing: the next answer, or this one once its proof is
+                // public, is graded anew, so proof that firms up over time still settles (#634).
+                self.flight(at)?;
+                self.drop_unappended_grading(at);
+                Ok(false)
+            }
+        }
     }
 
     /// Puts `promotion.provider`'s staged release in force, as policy decides, by the decision's caller: only the
@@ -3939,7 +4859,8 @@ impl Segments {
     }
 
     /// A fresh transaction, claimed: never one the rounds asked under, nor one a segment or a stuck resolution ran
-    /// under, so a stuck resolution's is its own (`stuck-resolution-transaction-is-its-own`, `T-020-11`).
+    /// under, so a stuck resolution's is its own (`stuck-resolution-transaction-is-its-own`, `T-020-11`). One pool serves
+    /// a move, a reversal and every other question: a transaction claimed for one is never drawn for another.
     pub(crate) fn claim_transaction(
         &mut self,
         fresh: &mut dyn Fresh,
@@ -3957,6 +4878,26 @@ impl Segments {
         Err(SegmentsError::NoFreshTransaction)
     }
 
+    /// How many segments hold a transaction kept for their move's next try: what a test reads to show the keeping ends
+    /// with the effect. Never part of a build of the assembly.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn kept_move_transactions(&self) -> usize {
+        self.kept_moves.len()
+    }
+
+    /// [`Segments::claim_transaction`], for the tests of this crate that draw one by hand to show one pool serves a move and
+    /// a reversal. Never part of a build of the assembly (`test-support` is enabled by tests alone).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn claim_transaction_for_test(
+        &mut self,
+        fresh: &mut dyn Fresh,
+        issued: &Issued,
+    ) -> Result<Id, SegmentsError> {
+        self.claim_transaction(fresh, issued)
+    }
+
     /// Keeps one drain whole, to append; an empty one is nothing to keep.
     fn keep_drain(
         &mut self,
@@ -3965,14 +4906,25 @@ impl Segments {
         at: &Timestamp,
         raw: drain::Raw,
     ) -> Option<Id> {
+        self.keep_drain_by(parts.fresh, live.core, at, raw)
+    }
+
+    /// [`Segments::keep_drain`], by `core` with an id of `fresh`.
+    fn keep_drain_by(
+        &mut self,
+        fresh: &mut dyn Fresh,
+        core: &Actor,
+        at: &Timestamp,
+        raw: drain::Raw,
+    ) -> Option<Id> {
         if raw.is_empty() {
             return None;
         }
-        let id = parts.fresh.id();
+        let id = fresh.id();
         self.undelivered.push(Drain {
             id: id.clone(),
             at: at.clone(),
-            who: live.core.clone(),
+            who: core.clone(),
             raw,
             appended: 0,
             unanswered: Vec::new(),
@@ -4001,22 +4953,42 @@ impl Segments {
         live: &Live<'_>,
         at: &(String, String),
     ) -> Result<(), SegmentsError> {
+        self.end_by(
+            parts.modules,
+            parts.log,
+            parts.clock,
+            parts.fresh,
+            live.core,
+            at,
+        )
+    }
+
+    /// [`Segments::end`] by what ending needs alone, `core` handing the record over.
+    fn end_by(
+        &mut self,
+        modules: &mut dyn Modules,
+        log: &mut dyn Log,
+        clock: &dyn Clock,
+        fresh: &mut dyn Fresh,
+        core: &Actor,
+        at: &(String, String),
+    ) -> Result<(), SegmentsError> {
         let flight = self.flight(at)?;
         if !flight.ended {
             let transaction = Identifier::new(flight.transaction.as_str())
                 .ok_or(SegmentsError::Plan("a transaction is an identifier"))?;
-            let record = parts.modules.end_segment(&transaction);
-            parts.modules.end_calls(&transaction);
+            let record = modules.end_segment(&transaction);
+            modules.end_calls(&transaction);
             self.flight_mut(at)?.ended = true;
             if let Some(record) = record {
-                let drained_at = now(parts.clock)?;
-                let kept = self.keep_drain(parts, live, &drained_at, drain::Raw::Record(record));
+                let drained_at = now(clock)?;
+                let kept = self.keep_drain_by(fresh, core, &drained_at, drain::Raw::Record(record));
                 self.flight_mut(at)?.record = kept;
             }
         }
         // Its record reaches the log before its result: the result waits for it, and for nothing else.
         let record = self.flight(at)?.record.clone();
-        let failed = self.flush_all(parts.log);
+        let failed = self.flush_all(log);
         match failed
             .into_iter()
             .find(|(id, _)| Some(id) == record.as_ref())

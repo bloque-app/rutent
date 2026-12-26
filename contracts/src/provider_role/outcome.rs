@@ -10,11 +10,17 @@ use super::envelope::{
     ContextMismatch, Deployment, JUDGEMENT_SHAPE, ProtocolVersions, RESULT_SHAPE,
     REVERSAL_CONFIRMATION_SHAPE, ShapeMismatch, Statement, StatementShape,
 };
+use super::information::InformationAnswerResult;
 use super::inner::InnerSegments;
+use super::observation::ObservationResult;
 use super::operation::Operation;
-use super::stated::{Hold, TupleTerms};
+use super::pay_in::{
+    PayInConfirmationOutcome, PayInConfirmationResult, PayInInstructionsOutcome,
+    PayInInstructionsResult,
+};
+use super::stated::{Hold, RESERVE_RECORD_SHAPE, ReserveRecord, TupleTerms};
 use super::types::{EvidenceGrade, SafeInteger};
-use super::validate::made_after;
+use super::validate::{made_after, not_before, well_formed_time};
 
 /// A provider's result for one operation, by the operation's kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,6 +50,16 @@ pub enum ResultBody {
     Hold(HoldResult),
     /// A provider's answer to the question of a private node's record (4.0.0).
     InnerSegmentsQuery(InnerSegmentsQueryResult),
+    /// A reserve's answer to a hand-on start question (5.0.0).
+    HandOnStart(HandOnStartResult),
+    /// A reserve's answer to a pay-in instructions request (7.0.0).
+    PayInInstructions(PayInInstructionsResult),
+    /// A reserve's answer to a pay-in confirmation question (7.0.0).
+    PayInConfirmation(PayInConfirmationResult),
+    /// A provider's answer to an observation of an outer node (7.0.0).
+    Observation(ObservationResult),
+    /// A provider's result for an information answer (7.0.0).
+    InformationAnswer(InformationAnswerResult),
 }
 
 impl ResultBody {
@@ -61,6 +77,33 @@ impl ResultBody {
             Self::StatusQuery(r) => Some(&r.transaction),
             Self::Hold(r) => Some(&r.transaction),
             Self::InnerSegmentsQuery(r) => Some(&r.transaction),
+            Self::HandOnStart(r) => Some(&r.transaction),
+            Self::PayInInstructions(r) => Some(&r.transaction),
+            Self::PayInConfirmation(r) => Some(&r.transaction),
+            Self::Observation(r) => Some(&r.transaction),
+            Self::InformationAnswer(r) => Some(&r.transaction),
+        }
+    }
+
+    /// The payer instruction a withdrawal's result carries, if any (5.0.0): its dry run's answer's, or the live
+    /// result's own; and, for a status answer, the one the withdrawal's result it carries whole holds. A deposit's is
+    /// never taken, though its type could carry one ([`check_payer_instruction`]).
+    ///
+    /// This reads the statement as parsed and checks no signature. A status answer's carried result is a statement of
+    /// its own, with its own signature: a caller must verify that signature, with its maker and transaction held to the
+    /// withdrawal's, before using the instruction it names. Core rests the instruction on that signature alone; it does
+    /// not verify the outer answer's signature on this path.
+    pub fn payer_instruction(&self) -> Option<&PayerInstruction> {
+        match self {
+            Self::Withdrawal(r) => match &r.outcome {
+                ReserveMovementOutcome::DryRunAccepted(a) => a.payer_instruction.as_ref(),
+                _ => r.payer_instruction.as_ref(),
+            },
+            Self::StatusQuery(StatusQueryResult {
+                outcome: StatusOutcome::Answered(answered),
+                ..
+            }) => answered.result.statement.payer_instruction(),
+            _ => None,
         }
     }
 
@@ -113,6 +156,18 @@ impl StatementShape for ResultBody {
                 outcome: InnerSegmentsOutcome::Answered(answered),
                 ..
             }) => answered.record.check_shape(),
+            Self::HandOnStart(HandOnStartResult {
+                outcome: HandOnStartOutcome::Started(started),
+                ..
+            }) => started.record.check_shape(),
+            Self::PayInInstructions(PayInInstructionsResult {
+                outcome: PayInInstructionsOutcome::Issued(issued),
+                ..
+            }) => issued.instructions.check_shape(),
+            Self::PayInConfirmation(PayInConfirmationResult {
+                outcome: PayInConfirmationOutcome::Confirmed(confirmed),
+                ..
+            }) => confirmed.confirmation.check_shape(),
             _ => self.terms().map_or(Ok(()), Statement::check_shape),
         }
     }
@@ -152,6 +207,24 @@ impl StatementShape for ResultBody {
             }) => answered
                 .record
                 .check_as_nested(maker, deployment, versions, at),
+            Self::HandOnStart(HandOnStartResult {
+                outcome: HandOnStartOutcome::Started(started),
+                ..
+            }) => started
+                .record
+                .check_as_nested(maker, deployment, versions, at),
+            Self::PayInInstructions(PayInInstructionsResult {
+                outcome: PayInInstructionsOutcome::Issued(issued),
+                ..
+            }) => issued
+                .instructions
+                .check_as_nested(maker, deployment, versions, at),
+            Self::PayInConfirmation(PayInConfirmationResult {
+                outcome: PayInConfirmationOutcome::Confirmed(confirmed),
+                ..
+            }) => confirmed
+                .confirmation
+                .check_as_nested(maker, deployment, versions, at),
             _ => self.terms().map_or(Ok(()), |terms| {
                 terms.check_as_nested(maker, deployment, versions, at)
             }),
@@ -167,6 +240,18 @@ pub struct ReserveMovementResult {
     pub transaction: String,
     /// The outcome.
     pub outcome: ReserveMovementOutcome,
+    /// What the payer is to do for this order, where the withdrawal's payment method has the payer act (5.0.0): the
+    /// per-order instruction the module created for it, signed with the rest of the result, so it can't be swapped in
+    /// transit. It never carries the payer's or the payee's own key, name or account. A withdrawal's alone: a deposit's
+    /// result never carries one, nor does a refusal, and a dry run's answer carries its own
+    /// ([`ReserveDryRunAnswer::payer_instruction`]); [`check_payer_instruction`] holds it to that. Absent where the
+    /// payer has nothing to do.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub payer_instruction: Option<PayerInstruction>,
 }
 
 /// The result of a transfer.
@@ -363,6 +448,15 @@ pub struct ReversalSettlement {
     pub amount: String,
     /// The evidence for the outcome: at least one piece.
     pub evidence: Vec<EvidencePiece>,
+    /// The on-chain transaction that brought the value back, where the segment's origin is a public node (5.0.0,
+    /// `T-031-09`): the value reaches the node's holding account, so a reversal back at a node its advertisement
+    /// doesn't declare private names it, or its provider fails certification.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub public_transaction: Option<PublicTransaction>,
 }
 
 /// A confirmed credit, carried whole.
@@ -402,6 +496,16 @@ pub struct MovementSettlement {
     pub fee: Fee,
     /// The evidence for the outcome: at least one piece.
     pub evidence: Vec<EvidencePiece>,
+    /// The on-chain transaction at the segment's public end, where it moved value on a public network (`DEC-13`;
+    /// 5.0.0, `T-031-09`): what Core asks the network's reader to verify. A segment that reaches the route's
+    /// destination or a holding account on a public network names it, or its provider fails certification. Absent
+    /// where the segment moved nothing on a public network.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub public_transaction: Option<PublicTransaction>,
 }
 
 /// A succeeded conversion.
@@ -418,6 +522,16 @@ pub struct ConversionSettlement {
     pub fee: Fee,
     /// The evidence for the outcome: at least one piece.
     pub evidence: Vec<EvidencePiece>,
+    /// The on-chain transaction at the segment's public end, where it moved value on a public network (`DEC-13`;
+    /// 5.0.0, `T-031-09`): what Core asks the network's reader to verify. A segment that reaches the route's
+    /// destination or a holding account on a public network names it, or its provider fails certification. Absent
+    /// where the segment moved nothing on a public network.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub public_transaction: Option<PublicTransaction>,
 }
 
 /// A failed segment, on stated evidence.
@@ -528,6 +642,148 @@ pub struct ReserveDryRunAnswer {
         skip_serializing_if = "Option::is_none"
     )]
     pub terms: Option<Box<Statement<TupleTerms>>>,
+    /// What the payer would be asked to do for this order, where the withdrawal's payment method has the payer act
+    /// (5.0.0): the per-order instruction the module created for it, signed with the rest of the answer. It never
+    /// carries the payer's or the payee's own key, name or account. A withdrawal's alone: a deposit's dry run never
+    /// carries one ([`check_payer_instruction`]). Absent where the payer has nothing to do.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub payer_instruction: Option<PayerInstruction>,
+}
+
+/// The most characters a payer instruction's `value` holds (5.0.0): room for a QR payload, and no more. The schema's
+/// `maxLength` says the same, counted the same way, in Unicode code points.
+pub const PAYER_INSTRUCTION_VALUE_MAX: usize = 1024;
+
+/// What the payer is to do for one order, where a withdrawal's payment method has the payer act (5.0.0): pay to a
+/// per-order key, scan a QR payload, or quote a reference, as the module created it for that order and until when it
+/// holds. It travels inside its provider's signed statement, so it can't be swapped in transit; Core hands it to the
+/// caller as signed, never rebuilds it, and never reads `value`.
+///
+/// It carries only the per-order instruction the module created. It never carries the payer's or the payee's own key,
+/// name or account (`REQ-CPL-11`): a payer's details stay with the provider that received them. The object is closed,
+/// so a field beyond its three is refused. Schema: `urn:rutent:provider-role:common#/$defs/payer_instruction`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PayerInstruction {
+    /// What `value` is.
+    pub kind: PayerInstructionKind,
+    /// The instruction itself, opaque to Core: at least one character, and at most [`PAYER_INSTRUCTION_VALUE_MAX`].
+    pub value: String,
+    /// Until when it holds, as an RFC 3339 UTC time; never before the statement carrying it was made.
+    pub valid_until: String,
+}
+
+impl PayerInstruction {
+    /// Whether it still holds at `now`, an RFC 3339 UTC time read from the platform's own clock (Core's), never one the
+    /// module states: `valid_until` is at or after `now`. A `now` or a `valid_until` that isn't such a time holds
+    /// nothing, failing closed.
+    pub fn holds_at(&self, now: &str) -> bool {
+        well_formed_time(now)
+            && well_formed_time(&self.valid_until)
+            && not_before(&self.valid_until, now)
+    }
+}
+
+/// What a payer instruction's `value` is (5.0.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PayerInstructionKind {
+    /// A per-order key the payer pays to.
+    Key,
+    /// A QR payload the payer scans.
+    Qr,
+    /// A per-order reference the payer quotes with the payment.
+    Reference,
+}
+
+/// How a result's payer instruction breaks the rules the schema leaves to Rust, or states with it (5.0.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayerInstructionMismatch {
+    /// It is on a result other than a withdrawal's: a deposit's, which shares the withdrawal's types. Every other
+    /// result's object is closed and has no such field.
+    NotAWithdrawal,
+    /// It is beside a refusal: a refused withdrawal created nothing for the payer.
+    BesideARefusal,
+    /// It is beside a dry run's answer, at the result's top: the answer carries its own.
+    BesideADryRunAnswer,
+    /// Its `value` is empty.
+    EmptyValue,
+    /// Its `value` is longer than [`PAYER_INSTRUCTION_VALUE_MAX`] characters.
+    ValueTooLong,
+    /// Its `valid_until` is no RFC 3339 UTC time in the schema's form.
+    MalformedValidUntil,
+    /// Its `valid_until` is before the statement carrying it was made.
+    ValidUntilBeforeMadeAt,
+}
+
+/// Holds a result's payer instructions to their rules (5.0.0): a withdrawal's alone, never beside a refusal, a dry
+/// run's in its answer, a `value` of 1 to [`PAYER_INSTRUCTION_VALUE_MAX`] characters, and a `valid_until` well formed and
+/// not before the statement's `made_at`. A status answer's carried result is held the same way, against its own
+/// `made_at`. A result with none passes. The kind is held by its type, and its signature outside this pure check.
+pub fn check_payer_instruction(
+    result: &Statement<ResultBody>,
+) -> Result<(), Vec<PayerInstructionMismatch>> {
+    let mut out = Vec::new();
+    payer_instruction_findings(result, &mut out);
+    if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+fn payer_instruction_findings(
+    result: &Statement<ResultBody>,
+    out: &mut Vec<PayerInstructionMismatch>,
+) {
+    let held = |instruction: &PayerInstruction, out: &mut Vec<PayerInstructionMismatch>| {
+        let length = instruction.value.chars().count();
+        if length == 0 {
+            out.push(PayerInstructionMismatch::EmptyValue);
+        }
+        if length > PAYER_INSTRUCTION_VALUE_MAX {
+            out.push(PayerInstructionMismatch::ValueTooLong);
+        }
+        if !well_formed_time(&instruction.valid_until) {
+            out.push(PayerInstructionMismatch::MalformedValidUntil);
+        } else if !not_before(&instruction.valid_until, &result.made_at) {
+            out.push(PayerInstructionMismatch::ValidUntilBeforeMadeAt);
+        }
+    };
+    match &result.statement {
+        ResultBody::Withdrawal(r) | ResultBody::Deposit(r) => {
+            let deposit = matches!(result.statement, ResultBody::Deposit(_));
+            let answered = match &r.outcome {
+                ReserveMovementOutcome::DryRunAccepted(a) => a.payer_instruction.as_ref(),
+                _ => None,
+            };
+            if let Some(instruction) = &r.payer_instruction {
+                held(instruction, out);
+                match &r.outcome {
+                    ReserveMovementOutcome::Refused(_) => {
+                        out.push(PayerInstructionMismatch::BesideARefusal);
+                    }
+                    ReserveMovementOutcome::DryRunAccepted(_) => {
+                        out.push(PayerInstructionMismatch::BesideADryRunAnswer);
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(instruction) = answered {
+                held(instruction, out);
+            }
+            if deposit && (r.payer_instruction.is_some() || answered.is_some()) {
+                out.push(PayerInstructionMismatch::NotAWithdrawal);
+            }
+        }
+        // A status answer carries a whole result, held against its own `made_at`.
+        ResultBody::StatusQuery(StatusQueryResult {
+            outcome: StatusOutcome::Answered(answered),
+            ..
+        }) => payer_instruction_findings(&answered.result, out),
+        // Every other result's object is closed, with no payer instruction to hold.
+        _ => {}
+    }
 }
 
 /// Which amount a quote or operation fixes (`REQ-QTE-1`).
@@ -739,6 +995,37 @@ pub struct Fee {
     pub billed_separately: Option<bool>,
 }
 
+/// The on-chain transaction at a segment's public end, as its provider reports it (`DEC-13`; 5.0.0, `T-031-09`): the
+/// transaction's hash on its network and, where it holds more than one transfer, the transfer's position among the
+/// transaction's own logs. The reader verifies the transaction itself; a provider's word on it proves nothing.
+/// Schema: `urn:rutent:provider-role:common#/$defs/public_transaction`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PublicTransaction {
+    /// The transaction's hash, in its network's own spelling.
+    pub hash: String,
+    /// The transfer's position among the transaction's own logs, counted from zero; absent where the provider
+    /// doesn't say, and the reader takes the one transfer in it that matches, or answers it ambiguous.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub log_position: Option<u32>,
+}
+
+impl PublicTransaction {
+    /// Whether its hash is in its one canonical spelling, as the schema's pattern states it: `0x` and 64 lower-case
+    /// hexadecimal characters. Another spelling of one transaction would be two to whatever keys by it (the review
+    /// agent's review of `T-031-03`, M1).
+    pub fn is_canonical(&self) -> bool {
+        let Some(hex) = self.hash.strip_prefix("0x") else {
+            return false;
+        };
+        hex.len() == 64 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    }
+}
+
 /// One piece of evidence for an outcome, graded, naming whose it is (`REQ-ORD-33`, `REQ-ORD-39`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -860,7 +1147,12 @@ pub fn check_status_answer(
         let result = &carried.result.statement;
         if matches!(
             result,
-            ResultBody::StatusQuery(_) | ResultBody::Hold(_) | ResultBody::InnerSegmentsQuery(_)
+            ResultBody::StatusQuery(_)
+                | ResultBody::Hold(_)
+                | ResultBody::InnerSegmentsQuery(_)
+                | ResultBody::HandOnStart(_)
+                | ResultBody::Observation(_)
+                | ResultBody::InformationAnswer(_)
         ) {
             out.push(StatusMismatch::CarriesNoOperationsResult);
         } else if result.transaction() != Some(asked.about.as_str()) {
@@ -1027,6 +1319,137 @@ pub fn check_inner_segments_answer(
             .any(|s| !asked.about.contains(&s.transaction))
     }) {
         out.push(InnerSegmentsMismatch::SegmentNotAsked);
+    }
+    if out.is_empty() { Ok(()) } else { Err(out) }
+}
+
+/// A reserve's answer to a hand-on start question (`REQ-ORD-16`; 5.0.0): the question's transaction, and the reserve's
+/// own signed record of the start, or a refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandOnStartResult {
+    /// The transaction this answers: the question's own.
+    pub transaction: String,
+    /// The record, or a refusal.
+    pub outcome: HandOnStartOutcome,
+}
+
+/// A hand-on start question's outcome, by `status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum HandOnStartOutcome {
+    /// The reserve's own signed record of the start, whole.
+    Started(HandOnStarted),
+    /// The reserve refused, with its class: nothing started.
+    Refused(HandOnStartRefused),
+}
+
+/// A start, carried whole.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandOnStarted {
+    /// The reserve's own enveloped record, made by the answer's maker.
+    pub record: Box<Statement<ReserveRecord>>,
+}
+
+/// A refused hand-on start.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandOnStartRefused {
+    /// Why, by class.
+    pub refusal: StartRefusal,
+}
+
+/// Why a reserve refused a hand-on start: the classes every refusal has (`REQ-CAT-18`) and the four of this question.
+/// Each is a failure of the question and never of a start: the question moves no value, so no start rests on a refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "class", rename_all = "snake_case")]
+pub enum StartRefusal {
+    /// It lifts at a known time.
+    LiftsAtKnownTime(LiftsAt),
+    /// It waits on the person.
+    WaitsOnPerson(NoDetail),
+    /// It is final.
+    Final(NoDetail),
+    /// The reserve holds no value of `from_order`, brought by `into`, at the node.
+    NotHeld(NoDetail),
+    /// The reserve holds another amount of it.
+    AnotherAmount(NoDetail),
+    /// That value already stands for another order.
+    AlreadyStarted(NoDetail),
+    /// Not now: asked again only through a new decision.
+    NotNow(NoDetail),
+}
+
+/// How a hand-on start answer differs from the question it answers (section 8.4.1 of the design note).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandOnStartMismatch {
+    /// The question isn't a hand-on start question, or the answer isn't an answer to one.
+    NotAHandOnStart,
+    /// The answer was made by another reserve than the one asked.
+    OfAnotherReserve,
+    /// The record it carries was made by another provider than the one asked: not the answering reserve's own word.
+    RecordOfAnotherProvider,
+    /// The record it carries is of another deployment, protocol version or shape than the answer's.
+    RecordOutOfContext,
+    /// It, or the record it carries, names another question's transaction.
+    AnswersAnotherQuestion,
+    /// A field of the record is not the question's.
+    RecordsAnotherStart,
+    /// The record carries no reference of the reserve's own.
+    NoReference,
+}
+
+/// Holds a reserve's answer to the hand-on start question it answers: both signed statements, so the answer is the
+/// reserve asked's own, and, where it started, its record is too. This is the pure check. That the record's signature
+/// verifies under the reserve's statements key in force at the question's time is outside it, which the caller does.
+pub fn check_hand_on_start_answer(
+    question: &Statement<Operation>,
+    answer: &Statement<ResultBody>,
+) -> Result<(), Vec<HandOnStartMismatch>> {
+    let (Operation::HandOnStart(asked), ResultBody::HandOnStart(answered)) =
+        (&question.statement, &answer.statement)
+    else {
+        return Err(alloc::vec![HandOnStartMismatch::NotAHandOnStart]);
+    };
+    let mut out = Vec::new();
+    if answer.maker != asked.provider {
+        out.push(HandOnStartMismatch::OfAnotherReserve);
+    }
+    let carried = match &answered.outcome {
+        HandOnStartOutcome::Started(started) => Some(&started.record),
+        HandOnStartOutcome::Refused(_) => None,
+    };
+    if answered.transaction != asked.transaction
+        || carried.is_some_and(|r| r.statement.transaction != asked.transaction)
+    {
+        out.push(HandOnStartMismatch::AnswersAnotherQuestion);
+    }
+    if let Some(record) = carried {
+        if record.maker != asked.provider {
+            out.push(HandOnStartMismatch::RecordOfAnotherProvider);
+        }
+        if record.deployment != answer.deployment
+            || record.protocol_version != answer.protocol_version
+            || record.shape != RESERVE_RECORD_SHAPE
+        {
+            out.push(HandOnStartMismatch::RecordOutOfContext);
+        }
+        let held = &record.statement;
+        if held.provider != asked.provider
+            || held.node != asked.node
+            || held.asset != asked.asset
+            || held.amount != asked.amount
+            || held.from_order != asked.from_order
+            || held.into != asked.into
+            || held.to_order != asked.to_order
+            || held.account != asked.account
+        {
+            out.push(HandOnStartMismatch::RecordsAnotherStart);
+        }
+        if held.reference.is_empty() {
+            out.push(HandOnStartMismatch::NoReference);
+        }
     }
     if out.is_empty() { Ok(()) } else { Err(out) }
 }

@@ -29,8 +29,9 @@ use rutent_contracts::core_internal::{
     VERSION, VerifiedEntry,
 };
 use rutent_contracts::core_internal::{
-    Checkpoint, CheckpointOpening, DeploymentOperator, IN_A_ROLE_ITS_MAKER_DOES_NOT_HOLD,
-    MeasuredRole, Quantifier, ReportedAs, STATED_RELATIONS, Through,
+    Checkpoint, CheckpointOpening, DeploymentOperator, HistoryIndex,
+    IN_A_ROLE_ITS_MAKER_DOES_NOT_HOLD, INDEX_OF_ANOTHER_HISTORY, Index, MeasuredRole, Permit,
+    Places, Quantifier, ReportedAs, STATED_RELATIONS, Through, admit_indexed,
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::Deployment;
@@ -41,7 +42,7 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 /// The contract's shapes; each has `schemas/<shape>.schema.json` and the `$id` `urn:rutent:core-internal:<shape>`.
-const SHAPES: [&str; 30] = [
+const SHAPES: [&str; 31] = [
     "common",
     "receipt",
     "decision-request",
@@ -72,6 +73,7 @@ const SHAPES: [&str; 30] = [
     "checkpoint-opening",
     "order-inputs",
     "filing-inputs",
+    "grant-terms",
 ];
 
 /// The other contracts whose shapes these schemas refer to by `$id`, directly or through another's.
@@ -85,7 +87,19 @@ const REFERRED: [&str; 5] = [
 
 /// Invalid fixtures the schemas accept and the Rust types refuse, each with the refusal it must give. Every other
 /// invalid fixture is listed in `SCHEMA_RULES`.
-const RUST_RULES: [(&str, &str); 69] = [
+const RUST_RULES: [(&str, &str); 72] = [
+    (
+        "grant-terms-with-a-ceiling-above-its-bond",
+        "a grant's reversal ceiling is never above its bond",
+    ),
+    (
+        "verified-entry-of-an-effect-failed-for-a-digest-mismatch",
+        "an entry's outcome is one its call can have",
+    ),
+    (
+        "verified-entry-of-revocations-adding-and-removing-one-login",
+        "a revocation list's change names each login once, added or removed",
+    ),
     (
         "decision-request-to-list-a-public-network-from-an-rpc-pool-naming-one-host-twice",
         "an rpc pool names each host once",
@@ -260,7 +274,7 @@ const RUST_RULES: [(&str, &str); 69] = [
     ),
     (
         "verified-entry-of-the-operators-permitted-read-of-an-order-without-a-permission",
-        "an operator's permitted read without a permission is of an order's state, a filed order's or its own evidence",
+        "an operator's permitted read without a permission is of an order's state, a filed order's, its own evidence or the advertised versions",
     ),
     (
         "verified-entry-of-a-regulators-read-without-its-permission",
@@ -373,16 +387,114 @@ type SchemaRule = (
     &'static str,
 );
 
-const SCHEMA_RULES: [SchemaRule; 162] = [
+/// The rule a listing's spellings are held to (`SPELLING_RULE`).
+const RULE_SPELLING: &str = "a listed network spells each asset as its reader takes it: an EVM network's as a lower-case 0x token address of 40 hexadecimal characters, a Substrate network's as its asset number in decimal";
+
+const SCHEMA_RULES: [SchemaRule; 193] = [
+    (
+        "grant-terms-for-no-effect",
+        &[("/effects", "minItems")],
+        "a grant's terms name the effects of the grant they are for, at least one, each once",
+    ),
+    (
+        "grant-terms-in-no-category",
+        &[("/categories", "minItems")],
+        "a grant's terms name at least one category, each once",
+    ),
+    (
+        "verified-entry-of-an-order-held-naming-no-restore",
+        &[("/what", "required")],
+        "missing field `restore`",
+    ),
+    (
+        "verified-entry-of-a-revoked-call-naming-no-list",
+        &[("/what", "required")],
+        "missing field `revocations`",
+    ),
     (
         "verified-entry-of-graded-evidence-whose-movement-names-no-reader",
         &[("/what/movement", "required")],
         "missing field `read_by`",
     ),
     (
+        "verified-entry-of-evidence-held-at-a-node-with-no-node",
+        &[("/what/movement/held", "required")],
+        "missing field `node`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-no-address",
+        &[("/what/movement/held", "required")],
+        "missing field `address`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-no-holder",
+        &[("/what/movement/held", "required")],
+        "missing field `holder`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-an-empty-address",
+        &[("/what/movement/held/address", "minLength")],
+        "a held node's address and an operator holder's reference are 1 to 256 characters",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-an-address-past-the-cap",
+        &[("/what/movement/held/address", "maxLength")],
+        "a held node's address and an operator holder's reference are 1 to 256 characters",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-a-field-of-its-own-more",
+        &[("/what/movement/held", "additionalProperties")],
+        "unknown field `extra`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-a-reserve-holder-of-no-owner",
+        &[("/what/movement/held/holder", "oneOf")],
+        "missing field `owner`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-a-reserve-holder-of-no-publisher",
+        &[("/what/movement/held/holder", "oneOf")],
+        "missing field `publisher`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-an-operator-holder-of-no-reference",
+        &[("/what/movement/held/holder", "oneOf")],
+        "missing field `reference`",
+    ),
+    (
+        "verified-entry-of-evidence-held-at-a-node-with-a-holder-of-another-kind",
+        &[("/what/movement/held/holder", "oneOf")],
+        "unknown variant `wallet`",
+    ),
+    (
         "decision-request-to-list-a-public-network-under-a-hexadecimal-ip-subject-name",
         &[("/action/public_network/listing/reader/subject_name", "not")],
         "a subject name is a lower-case DNS host name of at least two labels, with no wildcard and no IP literal",
+    ),
+    (
+        "decision-request-to-list-a-public-network-spelling-an-asset-as-a-number",
+        &[("/action/public_network/listing/assets/usdc", "type")],
+        "invalid type: integer `1337`, expected a string",
+    ),
+    (
+        "decision-request-to-list-a-public-network-spelling-an-asset-of-no-id",
+        &[("/action/public_network/listing/assets", "propertyNames")],
+        "a route asset a listing spells is an identifier",
+    ),
+    (
+        "decision-request-to-list-a-public-network-of-a-chain-id-spelling-an-asset-in-upper-case",
+        &[("/action/public_network/listing/assets/usdc", "pattern")],
+        RULE_SPELLING,
+    ),
+    (
+        "decision-request-to-list-a-public-network-of-a-chain-id-spelling-an-asset-by-its-number",
+        &[("/action/public_network/listing/assets/usdc", "pattern")],
+        RULE_SPELLING,
+    ),
+    (
+        "decision-request-to-list-a-public-network-of-a-genesis-hash-spelling-an-asset-by-a-token-address",
+        &[("/action/public_network/listing/assets/usdc", "pattern")],
+        RULE_SPELLING,
     ),
     (
         "decision-request-to-list-a-public-network-of-a-chain-id-read-by-a-light-client",
@@ -474,7 +586,12 @@ const SCHEMA_RULES: [SchemaRule; 162] = [
     (
         "order-inputs-naming-no-input",
         &[("/inputs", "minProperties")],
-        "an order's inputs name at least one input",
+        "an order's inputs name at least one input or need",
+    ),
+    (
+        "order-inputs-naming-neither-an-input-nor-a-need",
+        &[("", "anyOf")],
+        "an order's inputs name at least one input or need",
     ),
     (
         "order-inputs-without-its-order",
@@ -675,6 +792,21 @@ const SCHEMA_RULES: [SchemaRule; 162] = [
         "verified-entry-of-a-holding-withdrawal-without-its-node",
         &[("/what", "required")],
         "missing field `node`",
+    ),
+    (
+        "verified-entry-of-a-reserve-start-without-its-into",
+        &[("/what", "required")],
+        "missing field `into`",
+    ),
+    (
+        "verified-entry-of-a-reserve-start-without-its-part",
+        &[("/what", "required")],
+        "missing field `part`",
+    ),
+    (
+        "verified-entry-of-a-reserve-start-without-its-publisher",
+        &[("/what", "required")],
+        "missing field `publisher`",
     ),
     (
         "decision-request-to-ask-a-late-status-without-its-segment",
@@ -887,6 +1019,11 @@ const SCHEMA_RULES: [SchemaRule; 162] = [
         "unknown field `value`",
     ),
     (
+        "handover-state-read-found-and-refused",
+        &[("", "not")],
+        "a state read the store refused found nothing",
+    ),
+    (
         "handover-secret-use-without-its-transaction",
         &[("", "required")],
         "missing field `transaction`",
@@ -987,6 +1124,31 @@ const SCHEMA_RULES: [SchemaRule; 162] = [
         "missing field `segment`",
     ),
     (
+        "raise-of-an-unlisted-network-without-its-network",
+        &[("/difference", "required")],
+        "missing field `network`",
+    ),
+    (
+        "raise-of-an-unread-segment-without-its-part",
+        &[("/difference", "required")],
+        "missing field `part`",
+    ),
+    (
+        "raise-of-an-ambiguous-movement-with-one-candidate",
+        &[("/difference/candidates/candidates", "minItems")],
+        "an ambiguous movement names its candidates as a reader's ambiguous answer does",
+    ),
+    (
+        "raise-of-a-reserve-holding-for-a-reason-it-has-no-name-for",
+        &[("/difference/why", "enum")],
+        "unknown variant `sideways`",
+    ),
+    (
+        "raise-of-a-reserve-holding-without-its-node",
+        &[("/difference", "required")],
+        "missing field `node`",
+    ),
+    (
         "raise-of-a-pair-not-built-citing-one-receipt-twice",
         &[("/cites", "uniqueItems")],
         "a raise cites the entries it rests on, each once",
@@ -1022,6 +1184,11 @@ const SCHEMA_RULES: [SchemaRule; 162] = [
         "a raise cites the entries it rests on, at least one, each once",
     ),
     (
+        "raise-of-a-network-whose-reader-started-again-citing-nothing",
+        &[("/cites", "minItems")],
+        "a raise cites the entries it rests on, at least one, each once",
+    ),
+    (
         "raise-citing-nothing",
         &[("/cites", "minItems")],
         "a raise cites the entries it rests on, at least one, each once",
@@ -1035,6 +1202,11 @@ const SCHEMA_RULES: [SchemaRule; 162] = [
         "read-check-of-a-segment-without-its-provider",
         &[("/reads", "required")],
         "missing field `provider`",
+    ),
+    (
+        "read-check-of-the-advertised-versions-naming-a-provider",
+        &[("/reads", "additionalProperties")],
+        "unknown field `provider`, there are no fields",
     ),
     (
         "read-check-of-nothing",
@@ -1334,6 +1506,7 @@ fn through_rust(shape: &str, value: &Value) -> Result<Value, String> {
         "checkpoint" => round_trip::<Checkpoint>(value),
         "checkpoint-opening" => round_trip::<CheckpointOpening>(value),
         "order-inputs" => round_trip::<rutent_contracts::core_internal::OrderInputs>(value),
+        "grant-terms" => round_trip::<rutent_contracts::core_internal::GrantTerms>(value),
         "filing-inputs" => round_trip::<rutent_contracts::core_internal::FilingInputs>(value),
         other => Err(format!("no Rust type for {other}")),
     }
@@ -3356,6 +3529,425 @@ fn end_or_dispute_without_a_permitted_decision_is_refused_by_the_log() {
     );
 }
 
+// --- T-020-69: core-internal's next round, for what M3's last checks routed to M4 ------------------------------
+
+/// An admission case's history and entry, read as the log holds them.
+fn history_and_entry(name: &str) -> (Vec<(Receipt, Entry)>, Entry) {
+    let case = read_json(
+        &contract_dir()
+            .join("fixtures/admission")
+            .join(format!("{name}.json")),
+    );
+    let history = case["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                serde_json::from_value(item["receipt"].clone()).unwrap(),
+                serde_json::from_value(item["entry"].clone()).unwrap(),
+            )
+        })
+        .collect();
+    let entry = serde_json::from_value(case["entry"].clone()).unwrap();
+    (history, entry)
+}
+
+/// R-STALE-END (`T-025-05`'s third pass, #359's round-2 residual): an end is tied to its own decision by position. Its
+/// permit must be the latest decision, effect or input of its order in the log, so the end is recorded in the same
+/// decided step as its permit. A permit that an end which didn't go ahead left behind, and that a deployment's own id
+/// source hands back, admits nothing once the order has moved on (`--a-stale-permit`: p1-s7 bound and failed after
+/// it), or once another decision of the order stands between (`--a-decision-of-the-order-between`). Another order's
+/// entries between change nothing (`--another-orders-decision-between`).
+// verifies: REQ-AUZ-1
+#[test]
+fn end_admitted_on_a_stale_permit_is_refused_by_the_log() {
+    let row = "end-requested-rests-on-a-permitted-end";
+    let (history, entry) = history_and_entry(&format!("{row}--a-stale-permit"));
+    assert!(
+        admit_entry(&history, &entry, Through::General, &deployment_operator()).is_err(),
+        "an end on a stale permit is refused"
+    );
+    // The same permit, the order's latest again: the end is admitted on it.
+    let mut fresh = history.clone();
+    let at = fresh
+        .iter()
+        .position(|(_, e)| {
+            matches!(e, Entry::Verified(v) if matches!(&v.what, What::Decide { request, .. }
+                if matches!(request.action, Action::EndOrder { .. })))
+        })
+        .expect("the permit");
+    let permit = fresh.remove(at);
+    fresh.push(permit);
+    assert_eq!(
+        admit_entry(&fresh, &entry, Through::General, &deployment_operator()),
+        Ok(()),
+        "the permit as the order's latest"
+    );
+    for case in ["a-stale-permit", "a-decision-of-the-order-between"] {
+        assert_case_refused(&format!("{row}--{case}"));
+    }
+    for case in ["another-orders-decision-between", "the-customers-end"] {
+        assert_case(&format!("{row}--{case}"));
+    }
+}
+
+/// A digest of its own for the `n`th entry a test adds.
+fn digest_of(n: usize) -> Digest {
+    serde_json::from_value(serde_json::json!({
+        "algorithm": "sha-256",
+        "value": format!("{:064x}", 0xabc0_0000 + n),
+    }))
+    .unwrap()
+}
+
+/// What a test index answers, as the log's own would, with each read counted.
+struct Counted<'a> {
+    index: &'a HistoryIndex,
+    reads: std::cell::Cell<usize>,
+}
+
+impl Index for Counted<'_> {
+    fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    fn input_named(&self, record: &str) -> bool {
+        self.reads.set(self.reads.get() + 1);
+        self.index.input_named(record)
+    }
+
+    fn latest_of_order(&self, order: &str) -> Option<usize> {
+        self.reads.set(self.reads.get() + 1);
+        self.index.latest_of_order(order)
+    }
+}
+
+/// An index that answers `named` for every record id, and otherwise as the history's.
+struct Naming<'a>(&'a HistoryIndex, bool);
+
+impl Index for Naming<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn input_named(&self, _: &str) -> bool {
+        self.1
+    }
+
+    fn latest_of_order(&self, order: &str) -> Option<usize> {
+        self.0.latest_of_order(order)
+    }
+}
+
+/// The milestone reviewer's check of `T-020-68`: the end and dispute rows' `once` check walked the whole history for
+/// each decision it weighed. It reads the index the log keeps of the record ids its inputs name instead: one read for
+/// the entry, however long the history, and the history isn't walked for it, so the index's answer is the check's.
+/// The history grows by other orders' ends, each a decision and its input, which the old check walked for every
+/// decision of `end_order`.
+// verifies: REQ-OPS-1
+#[test]
+fn once_check_reads_no_more_than_its_index_as_the_history_grows() {
+    let (base, entry) =
+        history_and_entry("end-requested-rests-on-a-permitted-end--the-customers-end");
+    let (permit, before) = base.split_last().expect("the permit is the history's last");
+    let Entry::Verified(end) = &entry else {
+        panic!("a verified entry")
+    };
+    let once = "an end_order decision is the request of one end, and no other input names it";
+    let mut reads = Vec::new();
+    for others in [0usize, 10, 100, 1000] {
+        let mut history: Vec<(Receipt, Entry)> = before.to_vec();
+        for k in 0..others {
+            let order = format!("ord-other-{k}");
+            let request = format!("req-other-{k}");
+            let mut decided = permit.clone();
+            let Entry::Verified(v) = &mut decided.1 else {
+                unreachable!()
+            };
+            let What::Decide { request: r, .. } = &mut v.what else {
+                unreachable!()
+            };
+            r.request = Id::new(&request).unwrap();
+            r.action = Action::EndOrder {
+                order: Id::new(&order).unwrap(),
+            };
+            decided.0.index = (10_000 + 2 * k as u64).try_into().unwrap();
+            decided.0.entry = digest_of(2 * k);
+            let mut ended = end.clone();
+            let What::Input { input } = &mut ended.what else {
+                unreachable!()
+            };
+            input.record_id = rutent_contracts::state_machine::RecordId::new(&request).unwrap();
+            input.subject.order = rutent_contracts::state_machine::Id::new(&order).unwrap();
+            let mut ended_receipt = decided.0.clone();
+            ended_receipt.index = (10_001 + 2 * k as u64).try_into().unwrap();
+            ended_receipt.entry = digest_of(2 * k + 1);
+            history.push(decided);
+            history.push((ended_receipt, Entry::Verified(ended)));
+        }
+        history.push(permit.clone());
+        let built = HistoryIndex::of(&history);
+        let counted = Counted {
+            index: &built,
+            reads: std::cell::Cell::new(0),
+        };
+        assert_eq!(
+            admit_indexed(
+                &history,
+                &counted,
+                &entry,
+                Through::General,
+                &deployment_operator()
+            ),
+            Ok(()),
+            "{others} other ends"
+        );
+        assert_eq!(
+            admit_entry(&history, &entry, Through::General, &deployment_operator()),
+            Ok(())
+        );
+        reads.push(counted.reads.get());
+        // The check is the index's: told the record id is named, the entry is refused on `once`; told it isn't, the
+        // history isn't walked to find otherwise.
+        assert_eq!(
+            admit_indexed(
+                &history,
+                &Naming(&built, true),
+                &entry,
+                Through::General,
+                &deployment_operator()
+            ),
+            Err(Violation(once))
+        );
+    }
+    assert!(reads.iter().all(|r| *r == reads[0] && *r <= 2), "{reads:?}");
+    // An earlier input naming the record id, which the index is made not to hold: the end row passes it, since the
+    // history isn't walked for `once`. The state machine's row still refuses a second content under one record id.
+    let (history, entry) =
+        history_and_entry("end-requested-rests-on-a-permitted-end--a-decision-used-twice");
+    let built = HistoryIndex::of(&history);
+    assert_eq!(
+        admit_entry(&history, &entry, Through::General, &deployment_operator()),
+        Err(Violation(once))
+    );
+    let got = admit_indexed(
+        &history,
+        &Naming(&built, false),
+        &entry,
+        Through::General,
+        &deployment_operator(),
+    );
+    assert!(got.is_err() && got != Err(Violation(once)), "{got:?}");
+    // An index of another history is no index of this one: the log refuses to admit over it.
+    let (history, entry) =
+        history_and_entry("end-requested-rests-on-a-permitted-end--the-customers-end");
+    let shorter = &history[..history.len() - 1];
+    assert_eq!(
+        admit_indexed(
+            &history,
+            &HistoryIndex::of(shorter),
+            &entry,
+            Through::General,
+            &deployment_operator()
+        ),
+        Err(Violation(INDEX_OF_ANOTHER_HISTORY))
+    );
+}
+
+/// The index as an `Index` that says nothing of the four rows that read it by their fields: the walk answers them, as it
+/// did before the posting lists. The first two methods are the history's own.
+struct Walking<'a>(&'a HistoryIndex);
+
+impl Index for Walking<'_> {
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    fn input_named(&self, record: &str) -> bool {
+        self.0.input_named(record)
+    }
+
+    fn latest_of_order(&self, order: &str) -> Option<usize> {
+        self.0.latest_of_order(order)
+    }
+}
+
+/// The kept index, as the rows read it, with each of the four posting lists counted when it names at least one entry:
+/// `permit-backs-one-effect`, `effect-has-one-result`, `status-is-asked-under-a-fresh-transaction` and
+/// `nothing-cites-an-erased-statement`, in that order.
+struct Posted<'a> {
+    index: &'a HistoryIndex,
+    non_empty: std::cell::Cell<[usize; 4]>,
+}
+
+impl Posted<'_> {
+    fn note(&self, row: usize, places: Option<Places>) -> Option<Places> {
+        if places.as_ref().is_some_and(|p| !p.is_empty()) {
+            let mut seen = self.non_empty.get();
+            seen[row] += 1;
+            self.non_empty.set(seen);
+        }
+        places
+    }
+}
+
+impl Index for Posted<'_> {
+    fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    fn input_named(&self, record: &str) -> bool {
+        self.index.input_named(record)
+    }
+
+    fn latest_of_order(&self, order: &str) -> Option<usize> {
+        self.index.latest_of_order(order)
+    }
+
+    fn effects_on_permit(&self, permit: &Permit) -> Option<Places> {
+        self.note(0, self.index.effects_on_permit(permit))
+    }
+
+    fn results_of(&self, effect: &Receipt) -> Option<Places> {
+        self.note(1, self.index.results_of(effect))
+    }
+
+    fn naming_transaction(&self, transaction: &str) -> Option<Places> {
+        self.note(2, self.index.naming_transaction(transaction))
+    }
+
+    fn erasing(&self) -> Option<Places> {
+        self.note(3, self.index.erasing())
+    }
+}
+
+/// The index the log keeps answers as the walk does (`REQ-OPS-1`): for every admission case in the fixtures, a log is
+/// replayed over the entries its history and its entry hold, each offered at every point, so the same entry is
+/// admitted, and refused with the same text, under the index the log keeps and under one that answers `None` for
+/// `permit-backs-one-effect`, `effect-has-one-result`, `status-is-asked-under-a-fresh-transaction` and
+/// `nothing-cites-an-erased-statement`, which then walk. Each offer that is admitted is appended (the kept index
+/// takes it), and each that is refused leaves both as they were; the log is then reopened, its index built from the
+/// history again, and it must be the one kept and answer the same.
+// verifies: REQ-OPS-1, INV-7
+#[test]
+fn indexed_admission_gives_the_walks_verdict_on_every_fixture_history() {
+    let operator = deployment_operator();
+    let mut dir: Vec<_> = std::fs::read_dir(contract_dir().join("fixtures/admission"))
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .collect();
+    dir.sort();
+    let (mut offers, mut refused) = (0usize, 0usize);
+    let mut posted = [0usize; 4];
+    for path in dir {
+        let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let (history, entry) = history_and_entry(&name);
+        let mut pool: Vec<(Receipt, Entry)> = history.clone();
+        if let Some((receipt, _)) = history.last() {
+            pool.push((receipt.clone(), entry.clone()));
+        }
+        // The log grows from empty over the pool, in its order, then once more with the case's own entry first.
+        for order in [false, true] {
+            let mut log: Vec<(Receipt, Entry)> = Vec::new();
+            let mut kept = HistoryIndex::default();
+            let queue: Vec<(Receipt, Entry)> = if order {
+                pool.iter().rev().cloned().collect()
+            } else {
+                pool.clone()
+            };
+            // Every entry is offered at every point of the log's growth, so a refusal and an admission of the same
+            // entry both occur.
+            for step in 0..queue.len() * 2 {
+                let (receipt, offer) = &queue[step % queue.len()];
+                let walking = Walking(&kept);
+                // A decision goes through the policy's handle and a record through the general one.
+                let mut admitted = false;
+                for through in [Through::General, Through::Policy] {
+                    let reading = Posted {
+                        index: &kept,
+                        non_empty: Default::default(),
+                    };
+                    let indexed = admit_indexed(&log, &reading, offer, through, &operator);
+                    for (total, seen) in posted.iter_mut().zip(reading.non_empty.get()) {
+                        *total += seen;
+                    }
+                    let walk = admit_indexed(&log, &walking, offer, through, &operator);
+                    assert_eq!(
+                        indexed, walk,
+                        "{name}: the index and the walk differ at step {step}"
+                    );
+                    admitted |= indexed.is_ok();
+                }
+                offers += 1;
+                match admitted {
+                    true => {
+                        let mut at = receipt.clone();
+                        at.index = (log.len() as u64).try_into().unwrap();
+                        log.push((at, offer.clone()));
+                        kept.take(offer);
+                    }
+                    false => refused += 1,
+                }
+                assert_eq!(
+                    kept,
+                    HistoryIndex::of(&log),
+                    "{name}: the kept index drifted"
+                );
+            }
+            // Reopened: the index built again from the history is the one kept, and answers the same.
+            let reopened = HistoryIndex::of(&log);
+            for (_, offer) in &queue {
+                for through in [Through::General, Through::Policy] {
+                    assert_eq!(
+                        admit_indexed(&log, &reopened, offer, through, &operator),
+                        admit_indexed(&log, &Walking(&reopened), offer, through, &operator),
+                        "{name}: after a reopen"
+                    );
+                }
+            }
+        }
+        // And the case itself, over its own history, as the fixture says it is admitted or refused.
+        // Here the receipts are the fixture's own, so a row that cites by a permit or an effect finds the entries the
+        // fixture put in its history: this is where the index names entries for those rows.
+        let built = HistoryIndex::of(&history);
+        for through in [Through::General, Through::Policy] {
+            let reading = Posted {
+                index: &built,
+                non_empty: Default::default(),
+            };
+            assert_eq!(
+                admit_indexed(&history, &reading, &entry, through, &operator),
+                admit_indexed(&history, &Walking(&built), &entry, through, &operator),
+                "{name}"
+            );
+            for (total, seen) in posted.iter_mut().zip(reading.non_empty.get()) {
+                *total += seen;
+            }
+        }
+    }
+    assert!(
+        offers > 1000 && refused > 100,
+        "{offers} offers, {refused} refused"
+    );
+    // Each of the four indexed rows reached a posting list that named entries, so none was compared with the walk only
+    // over empty lists.
+    for (row, seen) in [
+        "permit-backs-one-effect",
+        "effect-has-one-result",
+        "status-is-asked-under-a-fresh-transaction",
+        "nothing-cites-an-erased-statement",
+    ]
+    .iter()
+    .zip(posted)
+    {
+        assert!(
+            seen > 0,
+            "{row}: the index never named an entry for it ({posted:?})"
+        );
+    }
+}
+
 // --- T-020-21: core-internal's next round ---------------------------------------------------------------------
 
 /// Runs one admission case through [`admit_entry`] and holds it to what the case expects.
@@ -3472,6 +4064,68 @@ fn decline_of_a_report_naming_no_report_is_invalid() {
     assert_case("one-report-per-effect--a-new-report-after-a-decline");
 }
 
+/// A stuck segment's `done` rests on its moving provider's own statement, the report's own evidence, confirmed by
+/// another party and login (`REQ-AUZ-4`): the log admits it for a `move_value` whose provider made that verified result
+/// about the segment, and for `done` alone. A `failed` on its own statement, another maker's statement cited as the
+/// report's own, the reporter's party or login, and a stuck resolution confirmed on its own report stay refused; and
+/// every case the row had keeps its verdict.
+// verifies: REQ-AUZ-4, ADR-0011
+#[test]
+fn done_on_the_moving_providers_own_statement_is_the_one_confirmation_on_its_report() {
+    let row = "outcome-confirmation-rests-on-its-report";
+    let admitted = format!("{row}--a-done-on-the-moving-providers-own-statement");
+    assert!(read_admission(&admitted)["breaks"].is_null(), "{admitted}");
+    assert_case(&admitted);
+    assert_eq!(
+        expected(&admitted, &read_admission(&admitted)),
+        Ok(()),
+        "{admitted} is admitted"
+    );
+    // A person of the deployment operator's party confirms on the statement of a provider another party publishes:
+    // Core admits it, and so does the row.
+    let another_party = format!(
+        "{row}--a-done-on-its-own-statement-by-the-operators-party-for-a-provider-another-party-publishes"
+    );
+    assert!(
+        read_admission(&another_party)["breaks"].is_null(),
+        "{another_party}"
+    );
+    assert_case(&another_party);
+    for name in [
+        "a-failed-on-the-moving-providers-own-statement",
+        "a-done-on-another-makers-statement-cited-as-its-own",
+        "a-done-on-its-own-statement-by-the-reporters-party",
+        "a-done-on-its-own-statement-by-the-reporters-login",
+        "a-stuck-resolutions-done-on-its-own-report",
+        // A provider doesn't confirm its own word: not the segment's provider, nor its statement's maker's party.
+        "a-done-on-its-own-statement-by-the-segments-provider",
+        "a-done-on-its-own-statement-by-the-providers-party",
+        // Nor of the deployment operator's party, where the operator publishes the provider: the log labels that
+        // maker `operator`, and the operator's party may be another.
+        "a-done-on-its-own-statement-by-the-operators-party-for-a-provider-it-publishes",
+        // The row's earlier cases, each as it was.
+        "missing",
+        "another-outcome",
+        "party",
+        "login",
+        "on-one-actors-word",
+        "evidence",
+        "evidence-by-the-same-maker",
+        "declined",
+    ] {
+        assert_case_refused(&format!("{row}--{name}"));
+    }
+    // A log made before the row widened opens as it did: every complete log's entry is admitted on what came before.
+    for name in [
+        "world--report_es",
+        "world--settled_es",
+        "world--decline",
+        "part-waits-for-value-in-motion--a-silent-move-settled-on-two-actors",
+    ] {
+        assert_case(name);
+    }
+}
+
 // verifies: REQ-ORD-23
 #[test]
 fn arrival_naming_an_earlier_arrival_of_another_reserve_is_invalid() {
@@ -3510,6 +4164,122 @@ fn holding_account_withdrawal_record_without_its_node_is_invalid() {
     assert_case_refused("holding-withdrawal-starts-a-handed-on-route--node");
     assert_case("holding-withdrawal-rests-on-its-record--labelled-its-publishers-word");
     assert_case_refused("holding-withdrawal-rests-on-its-record--publisher");
+}
+
+// verifies: REQ-ORD-40, REQ-ORD-43, INV-5
+#[test]
+fn reserve_start_without_the_log_basis_or_the_reserves_label_is_invalid() {
+    assert_accepted_by_both("verified-entry-of-a-reserve-start");
+    assert_accepted_by_both("verified-entry-of-a-reserve-start-at-a-reserve-owned-public-node");
+    assert_rejected("verified-entry-of-a-reserve-start-without-its-into");
+    assert_rejected("verified-entry-of-a-reserve-start-without-its-part");
+    assert_rejected("verified-entry-of-a-reserve-start-without-its-publisher");
+}
+
+// verifies: REQ-ORD-40, REQ-ORD-43, INV-5
+#[test]
+fn a_reserve_start_is_written_once_its_record_its_done_hand_on_and_its_settled_into_segment_are_in_the_log()
+ {
+    assert_case("world--reserve_start");
+    assert_case("reserve-start-rests-on-its-record--at-a-reserve-owned-public-node");
+}
+
+// verifies: REQ-ORD-40, REQ-AUD-2, INV-5
+#[test]
+fn reserve_start_whose_record_is_not_the_reserves_own_answer_to_the_operators_question_is_refused()
+{
+    // The record is another provider's, about another order, bound to no question, labelled for another publisher.
+    for case in [
+        "reserve-start-rests-on-its-record--missing",
+        "reserve-start-rests-on-its-record--verified",
+        "reserve-start-rests-on-its-record--result",
+        "reserve-start-rests-on-its-record--maker",
+        "reserve-start-rests-on-its-record--order",
+        "reserve-start-rests-on-its-record--transaction",
+        "reserve-start-rests-on-its-record--publisher",
+    ] {
+        assert_case_refused(case);
+    }
+}
+
+// verifies: REQ-ORD-43, REQ-ORD-40, REQ-AUZ-4
+#[test]
+fn reserve_start_that_follows_no_done_hand_on_by_its_reserve_to_its_order_is_refused() {
+    // The effect failed or its outcome is unknown, is by another provider, or links another order.
+    for case in [
+        "reserve-start-follows-its-done-hand-on--missing",
+        "reserve-start-follows-its-done-hand-on--order",
+        "reserve-start-follows-its-done-hand-on--by",
+        "reserve-start-follows-its-done-hand-on--linked_order",
+        "reserve-start-follows-its-done-hand-on--done",
+    ] {
+        assert_case_refused(case);
+    }
+}
+
+// verifies: REQ-ORD-40, INV-5
+#[test]
+fn reserve_start_not_resting_on_the_stuck_parts_settled_into_segment_is_refused() {
+    // `into` is not the part's, does not go into the node, or a later input moved the value.
+    for case in [
+        "reserve-start-rests-on-its-settled-into-segment--missing",
+        "reserve-start-rests-on-its-settled-into-segment--order",
+        "reserve-start-rests-on-its-settled-into-segment--node",
+        "reserve-start-rests-on-its-settled-into-segment--later",
+    ] {
+        assert_case_refused(case);
+    }
+}
+
+// verifies: REQ-ORD-40, REQ-ORD-43
+#[test]
+fn reserve_start_without_a_route_handed_on_that_starts_with_the_reserves_own_segment_is_refused() {
+    for case in [
+        "reserve-start-starts-a-handed-on-route--missing",
+        "reserve-start-starts-a-handed-on-route--node",
+        "reserve-start-starts-a-handed-on-route--provider",
+    ] {
+        assert_case_refused(case);
+    }
+}
+
+// verifies: REQ-ORD-40, INV-5, INV-4
+#[test]
+fn a_reserves_record_or_a_settlement_into_a_node_starts_one_linked_route_only() {
+    assert_case_refused("one-reserve-start-per-record--conflict");
+    assert_case("one-reserve-start-per-record--the-same-start-again");
+    assert_case_refused("one-start-per-resting-value--conflict");
+    assert_case("one-start-per-resting-value--the-same-start-again");
+    // A holding record and a reserve start of one linked order are two starts, in either order.
+    assert_case_refused("one-start-per-linked-order--a-reserve-start-after-a-holding-record");
+    assert_case_refused("one-start-per-linked-order--a-holding-record-after-a-reserve-start");
+}
+
+// verifies: REQ-ORD-40, REQ-ORD-43, INV-5
+#[test]
+fn route_handed_on_starts_on_a_reserve_start_only_with_the_reserves_own_first_move() {
+    assert_case(
+        "handed-on-route-starts-on-its-holding-record--a-reserve-start-and-the-reserves-own-first-move",
+    );
+    // The first move is run by another provider, the start's reserve is not the hand-on's, or the node differs.
+    assert_case_refused(
+        "handed-on-route-starts-on-its-holding-record--a-reserve-start-and-a-first-move-by-another-provider",
+    );
+    assert_case_refused(
+        "handed-on-route-starts-on-its-holding-record--a-reserve-start-for-a-reserve-the-hand-on-did-not-name",
+    );
+    assert_case_refused(
+        "handed-on-route-starts-on-its-holding-record--a-reserve-start-at-another-node",
+    );
+}
+
+// verifies: REQ-ORD-43, REQ-ORD-40
+#[test]
+fn hand_on_is_not_taken_back_once_the_reserve_has_stated_its_start() {
+    assert_case(
+        "hand-on-taken-back-rests-on-the-linked-orders-refusal--on-the-linked-orders-refusal",
+    );
+    assert_case_refused("hand-on-taken-back-rests-on-the-linked-orders-refusal--unstarted");
 }
 
 // verifies: REQ-ORD-40, INV-5, INV-4
@@ -3856,6 +4626,21 @@ fn raise_of_a_network_whose_reader_did_not_start_cites_its_listing() {
     for broken in ["missing", "network"] {
         assert_case_refused(&format!(
             "raise-of-a-reader-not-started-cites-its-listing--{broken}"
+        ));
+    }
+}
+
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn raise_of_a_network_whose_reader_started_again_cites_its_listing() {
+    assert_accepted_by_both("raise-of-a-network-whose-reader-started-again");
+    // It cites at least one entry, as every raise but two kinds does.
+    assert_rejected("raise-of-a-network-whose-reader-started-again-citing-nothing");
+    // What it cites is a listing of its own network: never another network's, nor an entry that lists nothing.
+    assert_case("raise-of-a-reader-started-cites-its-listing--its-listing");
+    for broken in ["missing", "network"] {
+        assert_case_refused(&format!(
+            "raise-of-a-reader-started-cites-its-listing--{broken}"
         ));
     }
 }
@@ -5778,10 +6563,15 @@ fn listing_a_public_network_names_its_identity_and_its_readers_endpoint_identity
         reader,
         version,
         trust,
+        assets,
     }) = light.listing
     else {
         panic!("a listing names what lists it");
     };
+    assert!(
+        assets.is_empty(),
+        "a listing that spells no asset reads, its spellings empty"
+    );
     assert!(
         matches!(&identity, NetworkIdentity::GenesisHash { hash } if hash.as_str().starts_with("0xc710a5f1"))
     );
@@ -5886,6 +6676,133 @@ fn listing_a_public_network_names_its_identity_and_its_readers_endpoint_identity
     );
 }
 
+/// Each listed network spells each route asset as its reader takes it, in the listing (the engineer's ruling on the
+/// network asset spelling): optional, so a listing without spellings still reads and writes back as it was; an EVM
+/// network's spelling is its token's lower-case `0x` address, a Substrate network's the asset's number in decimal, and
+/// a listing is refused, by the schema and the Rust types, where a spelling is no string, names no route asset, or isn't
+/// one the network's reader takes. A body that names one route asset twice is refused as it is read, never collapsed
+/// to either spelling.
+// verifies: REQ-CAT-22, DEC-28
+#[test]
+fn a_listing_spells_each_route_asset_as_its_networks_reader_takes_it() {
+    use rutent_contracts::core_internal::{
+        DISTINCT_SPELLING_RULE, NetworkListing, PublicNetwork, SPELLING_RULE, is_evm_token_address,
+        is_substrate_asset_number,
+    };
+    let listing_in = |name: &str| -> NetworkListing {
+        assert_accepted_by_both(name);
+        let request: DecisionRequest = serde_json::from_value(fixture("valid", name)).unwrap();
+        let Action::ChangeCatalogue {
+            public_network: Some(network),
+            ..
+        } = request.action
+        else {
+            panic!("{name} lists a public network");
+        };
+        network.listing.expect("a listing")
+    };
+    let evm = listing_in(
+        "decision-request-to-list-a-public-network-read-from-an-rpc-pool-spelling-its-assets",
+    );
+    assert_eq!(
+        evm.spelling_of("usdc").map(|s| s.as_str()),
+        Some("0x833589fcd6edb6e08f4c7c32d4f71b54bda02913")
+    );
+    assert_eq!(
+        evm.spelling_of("cop"),
+        None,
+        "no spelling for an asset it doesn't name"
+    );
+    let substrate = listing_in(
+        "decision-request-to-list-a-public-network-read-by-a-light-client-spelling-its-assets",
+    );
+    assert_eq!(
+        substrate.spelling_of("usdc").map(|s| s.as_str()),
+        Some("1337")
+    );
+    assert_eq!(substrate.check_spellings(), Ok(()));
+    // Without spellings, a listing reads with none and writes back without the field: a listing already in a log reads
+    // as it was written.
+    let without = fixture(
+        "valid",
+        "decision-request-to-list-a-public-network-read-from-an-rpc-pool",
+    );
+    let plain = listing_in("decision-request-to-list-a-public-network-read-from-an-rpc-pool");
+    assert!(plain.assets.is_empty());
+    assert_eq!(through_rust("decision-request", &without).unwrap(), without);
+    for name in [
+        "decision-request-to-list-a-public-network-spelling-an-asset-as-a-number",
+        "decision-request-to-list-a-public-network-spelling-an-asset-of-no-id",
+        "decision-request-to-list-a-public-network-of-a-chain-id-spelling-an-asset-in-upper-case",
+        "decision-request-to-list-a-public-network-of-a-chain-id-spelling-an-asset-by-its-number",
+        "decision-request-to-list-a-public-network-of-a-genesis-hash-spelling-an-asset-by-a-token-address",
+    ] {
+        assert_rejected(name);
+    }
+    // One route asset named twice in a body is refused as the body is read, whatever the two spellings.
+    let twice = r#"{"network":"base","listing":{"identity":{"kind":"chain_id","id":"8453"},
+        "endpoint":{"host_setting":"reader-host-a","reader":"base-reader"},
+        "reader":{"ca":{"algorithm":"sha-256","value":"3b5d3c7d207e37dceeedd301e35e2e58c3a4d2b5e1a0f2c4b6d8e0f1a2b3c4d5"},
+          "subject_name":"readers.rutent.internal","statement_key":"oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8"},
+        "version":"0.1.0",
+        "trust":{"rule":"rpc_pool","quorum":2,"endpoints":["https://rpc-a.base.example","https://rpc-b.base.example"]},
+        "assets":{"usdc":"0x833589fcd6edb6e08f4c7c32d4f71b54bda02913","usdc":"0x1111111111111111111111111111111111111111"}}}"#;
+    let refused = serde_json::from_str::<PublicNetwork>(twice).unwrap_err();
+    assert!(
+        refused
+            .to_string()
+            .contains("a listing spells each route asset once"),
+        "{refused}"
+    );
+    let once = twice.replace(
+        r#""usdc":"0x1111111111111111111111111111111111111111""#,
+        r#""cop":"0x1111111111111111111111111111111111111111""#,
+    );
+    let read: PublicNetwork = serde_json::from_str(&once).unwrap();
+    assert_eq!(read.listing.expect("a listing").assets.len(), 2);
+    // In memory, the same rule: a spelling the network's kind of reader can't take is refused by `check_spellings`.
+    let mut wrong = evm.clone();
+    wrong.assets.insert(
+        "cop".to_owned(),
+        Id::new("0x833589FCD6EDB6E08F4C7C32D4F71B54BDA02913").unwrap(),
+    );
+    assert_eq!(wrong.check_spellings(), Err(Violation(SPELLING_RULE)));
+    // Two route assets spelled alike are refused: one token on chain is one asset (the clean review of #639).
+    let mut alike = evm.clone();
+    let spelled = alike.assets.values().next().expect("a spelling").clone();
+    alike.assets.insert("usdt".to_owned(), spelled);
+    assert_eq!(
+        alike.check_spellings(),
+        Err(Violation(DISTINCT_SPELLING_RULE))
+    );
+    // The spellings each reader takes, and no other.
+    assert!(is_evm_token_address(
+        "0x833589fcd6edb6e08f4c7c32d4f71b54bda02913"
+    ));
+    for not in [
+        "833589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "0x833589fcd6",
+        "0xZZ3589fcd6edb6e08f4c7c32d4f71b54bda02913",
+        "usdc",
+    ] {
+        assert!(!is_evm_token_address(not), "{not}");
+    }
+    assert!(
+        is_substrate_asset_number("0")
+            && is_substrate_asset_number("340282366920938463463374607431768211455")
+    );
+    for not in [
+        "",
+        "06",
+        "-6",
+        "6.0",
+        "340282366920938463463374607431768211456",
+        "usdc",
+    ] {
+        assert!(!is_substrate_asset_number(not), "{not}");
+    }
+}
+
 /// The listing pins the reader's identity as the operator's CA, the host's subject name and the reader's statement key,
 /// never the host's leaf certificate, so rotating the leaf under the same CA and name needs no listing change
 /// (`DEC-28`): a listing that pins a leaf, beside the CA or in its place, is refused, and so is one whose subject name is
@@ -5939,4 +6856,81 @@ fn listing_that_pins_a_hosts_leaf_certificate_is_refused() {
         assert_eq!(SubjectName::new(name), None, "{name}");
     }
     assert!(SubjectName::new("readers.rutent.internal").is_some());
+}
+
+// --- F-020 Shape A: what the into-segment paid (`held`) ---------------------------------------------------------
+
+/// A public movement's `held` is optional: a movement without it reads and writes back without the field, and one with
+/// it keeps its node, its canonical address and its holder, an operator's reference or a reserve's owner and publisher.
+// verifies: REQ-CAT-23, REQ-ORD-33
+#[test]
+fn a_public_movement_keeps_what_the_into_segment_paid_only_where_core_compared_it() {
+    use rutent_contracts::core_internal::{HeldAt, Holder, PublicMovement};
+    use rutent_contracts::router_api::Id;
+    let movement = |name: &str| -> PublicMovement {
+        let entry = fixture("valid", name);
+        serde_json::from_value(entry["what"]["movement"].clone()).unwrap()
+    };
+    let none = movement("verified-entry-of-graded-evidence-naming-its-public-movement");
+    assert_eq!(none.held, None);
+    assert!(
+        serde_json::to_value(&none).unwrap().get("held").is_none(),
+        "absent stays absent when written back"
+    );
+
+    let reserve = movement("verified-entry-of-evidence-held-at-a-reserve-owned-node");
+    let HeldAt {
+        node,
+        address,
+        holder,
+    } = *reserve.held.expect("a reserve-owned node's held");
+    assert_eq!(node.as_str(), "ledger-in");
+    assert_eq!(
+        address.as_str(),
+        "0x00000000000000000000000000000000000a11ce"
+    );
+    assert_eq!(
+        holder,
+        Holder::Reserve {
+            owner: Id::new("reserve-q").unwrap(),
+            publisher: Id::new("publisher-q").unwrap(),
+        }
+    );
+
+    let operator = movement("verified-entry-of-evidence-held-at-an-operator-held-node");
+    assert!(matches!(
+        operator.held.map(|h| h.holder),
+        Some(Holder::Operator { reference }) if reference.as_str() == "holding-ledger-in"
+    ));
+}
+
+/// A move's and a reversal's action may name the operation it permits, by its transaction and amount, so carrying out
+/// another is refused; one recorded without them still loads and names none (`INV-7`, `REQ-AUZ-1`).
+// verifies: REQ-AUZ-1, INV-7
+#[test]
+fn a_moving_action_names_its_operations_transaction_and_amount_and_older_ones_still_load() {
+    for (name, kind) in [
+        ("effect-moving-value-naming-its-operation", "move_value"),
+        (
+            "effect-asking-a-reversal-naming-its-operation",
+            "ask_reversal",
+        ),
+    ] {
+        assert_accepted_by_both(name);
+        let value = fixture("valid", name);
+        assert_eq!(value["action"]["kind"], kind, "{name}");
+        assert_eq!(value["action"]["transaction"], "tx-003", "{name}");
+        assert_eq!(value["action"]["amount"], "1000000", "{name}");
+        let effect: Effect = serde_json::from_value(fixture("valid", name)).unwrap();
+        assert_eq!(
+            serde_json::to_value(&effect).unwrap(),
+            value,
+            "{name} serialises as it was read"
+        );
+    }
+    // Recorded before the bump: no transaction or amount, still valid, and serialised without them.
+    let older = fixture("valid", "effect-moving-value-on-a-permit");
+    assert!(older["action"].get("transaction").is_none());
+    let effect: Effect = serde_json::from_value(older.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&effect).unwrap(), older);
 }

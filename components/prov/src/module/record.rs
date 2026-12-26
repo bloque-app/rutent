@@ -16,7 +16,6 @@
 //!
 //! This is the platform's admission lifecycle's state, a `DEC-20` path.
 
-use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -394,6 +393,9 @@ pub(crate) enum Entry {
         /// The providers still held, in name order.
         held: Vec<String>,
     },
+    /// The providers' state is acknowledged by a set of one (`profile`, standalone or test), written when the platform
+    /// opens: a production deployment's set holds three, and has no such entry (`T-031-11`). Read back as nothing.
+    StateSet { profile: String, set: u64 },
     /// The transaction ended: its segment ended, or its record was freed after its provider's evidence window. It
     /// never begins or carries out anything again.
     Ended { transaction: String },
@@ -526,11 +528,13 @@ impl ReleasesEntry {
                 })
                 .transpose()?;
         Ok(ReleaseState {
-            accepted: self
-                .accepted
-                .iter()
-                .map(|a| a.version.clone())
-                .collect::<BTreeSet<_>>(),
+            // In the order accepted, each version once: the order the releases were first placed (`in_force_after`).
+            accepted: self.accepted.iter().fold(Vec::new(), |mut accepted, a| {
+                if !accepted.contains(&a.version) {
+                    accepted.push(a.version.clone());
+                }
+                accepted
+            }),
             in_force: self.in_force.clone(),
             history: self.history.clone(),
             staged,

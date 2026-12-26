@@ -1,0 +1,29 @@
+{
+  "call": "decide_stuck",
+  "body": {
+    "role": "operator",
+    "order": "ord-1",
+    "resolution": {
+      "kind": "deliver",
+      "by": "sim-reserve-a",
+      "to": {
+        "reserve": "sim-reserve-a",
+        "node": {
+          "network": "sim-reserve-a-bank"
+        },
+        "account": "acct-2"
+      },
+      "asset": {
+        "id": "COP",
+        "decimals": 2
+      },
+      "amount": "995000"
+    },
+    "evidence": [
+      {
+        "algorithm": "sha-256",
+        "value": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"
+      }
+    ]
+  }
+}

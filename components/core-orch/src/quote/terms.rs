@@ -60,8 +60,10 @@ pub trait Recorded {
     fn entry(&self, receipt: &Receipt) -> Option<Entry>;
 
     /// The log's entries, each with its receipt, as the log holds them now: what intake reads an order's start from
-    /// once it is accepted (`T-020-61`).
-    fn history(&self) -> Vec<(Receipt, Entry)>;
+    /// once it is accepted (`T-020-61`). A frozen view that shares them with the log
+    /// (bloque-app/rutent#699): taking it copies nothing; a push while it is held can clone the run once when the store
+    /// fills.
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)>;
 }
 
 /// What taking a provider's signed terms reaches.

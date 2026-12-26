@@ -1,0 +1,9 @@
+{
+  "kind": "state_read",
+  "provider": "bridge-pay",
+  "part": "outside",
+  "transaction": "tx-003",
+  "key": "script/next/withdrawal",
+  "found": false,
+  "refused": "symlink"
+}

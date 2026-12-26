@@ -46,14 +46,19 @@
       }
     },
     "call_kind": {
-      "description": "The kind of a cross-module call: a provider-role operation kind, as urn:rutent:provider-role:operation names it and as the module interface's declaration and call records use it (REQ-MDL-21), but never one of the operator's own questions, which no module may call for: holding_balance, a holding's balance; status_query, a status question; hold, a hold request; and inner_segments_query, the question of a private node's record (provider-role 4.0.0). Not the typed operation's kind: a call asks a module for one provider-role operation.",
+      "description": "The kind of a cross-module call: a provider-role operation kind, as urn:rutent:provider-role:operation names it and as the module interface's declaration and call records use it (REQ-MDL-21), but never one of the operator's own questions, which no module may call for: holding_balance, a holding's balance; status_query, a status question; hold, a hold request; inner_segments_query, the question of a private node's record (provider-role 4.0.0); hand_on_start, the request that a reserve start a linked order's route from value it holds (provider-role 5.0.0); and pay_in_instructions, pay_in_confirmation, observation and information_answer (provider-role 7.0.0). Not the typed operation's kind: a call asks a module for one provider-role operation.",
       "$ref": "urn:rutent:provider-role:operation#/$defs/operation/properties/kind",
       "not": {
         "enum": [
           "holding_balance",
           "status_query",
           "hold",
-          "inner_segments_query"
+          "inner_segments_query",
+          "hand_on_start",
+          "pay_in_instructions",
+          "pay_in_confirmation",
+          "observation",
+          "information_answer"
         ]
       }
     },

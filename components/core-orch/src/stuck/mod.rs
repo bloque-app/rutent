@@ -64,8 +64,42 @@
 //! the segment's input ([`Segments::confirmed_failed`]), the one writer of a segment's results, and the part can be
 //! decided. A move confirmed done is taken only through [`Stuck::confirm_segment_done`]: the provider's late result,
 //! which the segments took ([`Segments::late_statement`]), is graded through `CMP-EVIDENCE` as any settlement is
-//! before anything is asked of policy, and only then do the segments record the final result and the segment's
-//! input ([`Segments::confirmed_done`]); a done that grades to nothing waits, held, and nothing is recorded.
+//! and held to its tuple's floor before anything is asked of policy, and only then do the segments record the final
+//! result and the segment's input ([`Segments::confirmed_done`]); a done that grades to nothing yet, or below the
+//! floor, waits, held, and nothing is recorded. A done is confirmed on the moving provider's own statement too, the very
+//! one its report rests on, by another actor of another party and login (`REQ-AUZ-4`), but only narrowly: the statement
+//! is a verified one by the segment's provider about the move's own transaction, saying it settled
+//! ([`ResolveError::NotTheProvidersOwn`] otherwise). Before anything is graded, and so before any reader is asked, the
+//! node the route's own plan pays the segment into must be an inner node on the operator's public list with a
+//! registered holding account in force that has an address ([`ResolveError::NoRegisteredAccountToHoldItTo`] otherwise:
+//! a final deposit, a node taken off the list, a node with no account in force, an account with no address), since a
+//! question naming no address would let a reader tie a transfer to any. It then grades late at grade 1, a public record
+//! Core checked whatever the tuple's floor, whose movement went to that account's address as it stands now
+//! (`Segments::graded_into_its_registered_account`). The registered side of that comparison never comes from the
+//! reader; the destination it is compared with is the movement's as the reader reported it, so the trust in the reader
+//! to report the chain correctly remains, as for any public record. Core asks the reader for the transfer into the
+//! account in force, so an honest reader ties nothing to another address, nor to an account replaced since: below grade
+//! 1, or on a movement another segment's evidence relies on, the done waits (`Ungraded`). A movement a reader tied
+//! anyway, to another address than it was asked about, is refused ([`ResolveError::NotToTheRegisteredAccount`]). Either
+//! way no evidence entry, no confirmation, no permit and no result is recorded, though the reads and questions asked
+//! may be on the log, policy is asked nothing, and the report stands. On the provider's own statement, then, `Ungraded`
+//! can also mean the value went to another address, or that the account was registered anew since it moved: before any
+//! retry the operator compares the transaction's destination on the network with the registered account, the whole
+//! address (all 40 hex digits on an EVM network), and where they differ stops and escalates, neither retrying nor
+//! registering an account to make it pass. Where the account was registered anew after the value reached the old one,
+//! the one recovery is to confirm on another maker's statement, where one exists; otherwise stop and escalate: nobody
+//! registers the old address again. Core has no node-level control that stops new orders into a node while it stays
+//! listed: taking the node off the operator's public list, or its network off the list of networks, blocks the
+//! confirmation itself ([`ResolveError::NoRegisteredAccountToHoldItTo`], or grading stopping short), and an order
+//! already accepted can still be handed into the node. Taking the providers that pay into the node out of the catalogue
+//! is a coarser lever, which would likely also block the confirmation where one of them is the moving provider. A
+//! node-level pause of intake is a possible future change. Before another holding account is registered for a node, the
+//! operator checks that no movement into it is unsettled (no segment handed in and not settled, no confirmation
+//! pending) and waits if one is: Core doesn't check this.
+//! A failed is never confirmed on its own report's evidence, nor a stuck resolution's move. Before
+//! the part is declared stuck, the move's own provider's answer to Core's status question that says it settled, and
+//! grades at or above its tuple's floor, settles it by Core alone, on the same path
+//! ([`Segments::answer_settles`], #634); once stuck, only the report and the confirmation do.
 //!
 //! **A report that is wrong** (`T-020-20`). A move's outcome is reported once and its report stands until another
 //! actor of another party and login confirms it ([`Stuck::confirm_outcome`]) or declines it
@@ -76,12 +110,15 @@
 //! login than its reporter's), and a declined report is never confirmed. The evidence a report or a confirmation
 //! names is held to the outcome claimed ([`Stated::outcome`]): a report rests on a statement stating the outcome it
 //! reports, a confirmation on one stating the outcome of the report it confirms or, where it is another maker's and
-//! so states none of the move's, on any, for the outcome the report named.
+//! so states none of the move's, on any, for the outcome the report named; a segment's done may rest on the report's
+//! own evidence, held as the silent move's paragraph says.
 //! The order Core follows takes each part's `stuck_resolved` ([`Segments::observe`]), and a part its resolution
 //! ended is never handed over or timed again.
 //!
-//! **A dispute** (`T-020-12`'s seam): [`Stuck::dispute`] records a part declared stuck in a dispute over who carries
-//! a reversal (`REQ-ORD-11`), as [`Stuck::no_route`] records a part left no route, so it is resolved as any stuck part.
+//! **A dispute** (`T-020-12`'s seam): `Stuck::declare_dispute` records a part declared stuck in a dispute over who
+//! carries a reversal (`REQ-ORD-11`), as [`Stuck::no_route`] records a part left no route, so it is resolved as any
+//! stuck part. It is visible in this crate alone, reached only through [`crate::reversal::Reversals::dispute`], which
+//! asks policy and takes the permit first (`T-020-69`).
 //!
 //! **The production mover** (`T-020-16`): [`Mover`] carries a decided `deliver` out on the platform, in place of
 //! [`Unbuilt`], which fails every resolution. It runs only on an effect the log admitted on a stuck move's permit; see
@@ -128,19 +165,26 @@ use rutent_stm::Stm;
 use crate::recalc::Recalculation;
 use crate::rounds::{Fresh, Issued, OperatorKey};
 use crate::segments::{
-    Confirmed, ConfirmedDone, Grading, Live, Modules, Segments, SegmentsError, Short, StatusError,
-    Uses,
+    Confirmed, ConfirmedDone, Grading, Live, Modules, NotIntoTheRegisteredAccount, Segments,
+    SegmentsError, Short, StatusError, Uses,
 };
 use crate::snapshot::{Clock, Exposures, HoldError, OrchestrationLog, Reading};
 
-pub use command::{decide_stuck, move_stuck};
+pub use command::{
+    ConfirmedReport, confirm_stuck_outcome, decide_stuck, decline_stuck_outcome, move_stuck,
+    report_stuck_outcome,
+};
 pub use handing::{
     AcceptedRoute, HandingOn, Linked, LinkedRoutes, LogRead, OperatorSigns, Show, Wallets,
-    Withdrawals,
+    Withdrawals, ask_the_reserve, refusal_class,
 };
 pub use journal::{APPEND_TRIES, is_receipt_of};
 use journal::{NO_TIME, Step};
-pub use mover::{Delivering, Mover, NotTaken, Ports, Stated, Withdrawn};
+pub use mover::{
+    Delivering, Facts, Guard, HandOnRefusal, HandOnStartAsk, Held, Holder, Kind, LiveEntry, Mover,
+    NotTaken, Ports, RefusalClass, ReserveHanding, ReserveReads, ReserveStartError, ReserveStarted,
+    ReserveStarts, Reserved, ShowStart, Stated, Withdrawn, owns_private, private_to,
+};
 pub use party::Recorded;
 pub use timing::{
     Change, FLOOR_SECONDS, HISTORY, History, MATERIAL_BPS, WINDOW, material, over_time, p99,
@@ -213,7 +257,8 @@ pub struct StuckCalled {
     pub basis: StuckBasis,
     /// The figure it ran on, in seconds: the p99, or the advertised time.
     pub figure_seconds: u64,
-    /// How long the funds had been held, in seconds.
+    /// How long the funds had been held, in seconds. For a segment held unread whose start can't be read it was never
+    /// measured: it is the least value over the bound (twice the figure, plus one), not an observed hold.
     pub held_seconds: u64,
     /// The receipt of the `stuck_call` entry.
     pub call: Receipt,
@@ -414,6 +459,13 @@ pub struct Settling<'a> {
     pub live: &'a Live<'a>,
 }
 
+/// What a segment's confirmation reaches beyond the stuck orders' own [`Parts`]: the platform the segment ends on, and,
+/// for a done, what its settlement uses.
+enum Reaching<'r, 'a> {
+    Modules(&'r mut dyn Modules),
+    Settling(&'r mut Settling<'a>),
+}
+
 /// A segment's move of unknown outcome to report, the silent `move_value` of `AC-6` (`REQ-AUZ-4`).
 #[derive(Debug, Clone, Copy)]
 pub struct Reporting<'a> {
@@ -445,7 +497,8 @@ pub struct ConfirmingSegment<'a> {
     pub report: u64,
     /// The evidence the report named.
     pub reported_with: &'a Receipt,
-    /// The evidence the confirmation relies on: another statement than the report's, by another maker.
+    /// The evidence the confirmation relies on: another statement than the report's, by another maker; or, for a done
+    /// ([`Stuck::confirm_segment_done`]), the report's own, the moving provider's own settled answer.
     pub evidence: &'a Stated,
     /// Core, which writes the result and the input.
     pub core: &'a Actor,
@@ -522,9 +575,37 @@ pub enum ResolveError {
     /// The report was declined, so it is confirmed or declined no more, and a new report is not the declined one made
     /// again: its confirmer's decline stands (`REQ-AUZ-4`).
     ReportDeclined,
-    /// A segment's move confirmed done whose provider's late result grades to nothing yet, or which Core took no late
-    /// result of: it settles nothing, and the part stays held, the report standing (`REQ-ORD-1`, `REQ-ORD-33`).
+    /// A segment's move confirmed done whose provider's late result grades to nothing yet or below its tuple's floor,
+    /// or which Core took no late result of: it settles nothing, and the part stays held, the report standing (`REQ-ORD-1`, `REQ-ORD-33`).
+    /// On the moving provider's own statement, below grade 1 too, or on a movement another segment's evidence relies on;
+    /// and since Core asks the reader for the transfer into the registered account in force, it can also mean the value
+    /// went to another address, or that the account was registered anew since it moved. The operator compares the
+    /// transaction's destination on the network with the registered account, the whole address (all 40 hex digits on an
+    /// EVM network), before any retry; where they differ, stops and escalates, neither retrying nor registering an
+    /// account to make it pass. No evidence entry, no confirmation, no permit and no result is recorded; the reads and
+    /// questions asked may be on the log.
     Ungraded(Option<Short>),
+    /// A done confirmed on the report's own evidence, a statement that isn't the moving provider's own: not a verified
+    /// statement made by the segment's provider about the move's own transaction. Nothing is recorded and policy is
+    /// asked nothing (`REQ-AUZ-4`).
+    NotTheProvidersOwn,
+    /// A done confirmed on the moving provider's own statement whose movement Core saw, graded at grade 1, and which
+    /// went elsewhere than the address of the registered holding account in force of the node the route pays into: the
+    /// destination the reader reported isn't that address, as when a reader ties a transfer to another address than the
+    /// one it was asked about, or the grading names an account registered before the one in force. No older account
+    /// stands in for it. No evidence entry, no confirmation, no permit and no result is recorded, though the reads and
+    /// questions asked may be on the log; policy is asked nothing, and the report stands (`REQ-AUZ-4`, `REQ-CAT-23`). As
+    /// for `Ungraded`, the operator compares the destination on the network with the registered account, all of it,
+    /// and escalates where they differ.
+    NotToTheRegisteredAccount,
+    /// A done confirmed on the moving provider's own statement where there is no registered account to hold its movement
+    /// to: the node the route's own plan pays the segment into is no inner node (a final deposit, paid out to the route's
+    /// destination), or is no public end (taken off the operator's public list, even after the value moved into its
+    /// account, which stays on record), or holds no account in force, or one with no address. Refused before it is
+    /// graded, so before any reader is asked: nothing is recorded, policy is asked nothing, and the report stands
+    /// (`REQ-AUZ-4`, `REQ-CAT-23`). Listing the node again also opens it to new orders: a decided change, never a quick
+    /// fix.
+    NoRegisteredAccountToHoldItTo,
     /// The effect was acted on already (`INV-8`).
     AlreadyActed(Receipt),
     /// The source of fresh identifiers repeats ones Core used: no transaction of its own is drawn for the
@@ -538,6 +619,9 @@ pub enum ResolveError {
     /// A confirmation's or decline's evidence is by the party that made the report's own: the reporter's party can't
     /// bear out, or bear down, its own word (`REQ-AUZ-4`, `confirmer-evidence-party`).
     ReportersOwnParty,
+    /// The statement named as evidence wasn't taken (`T-030-18`): not attributable, not a result, of another
+    /// transaction, or one that doesn't count. Nothing is recorded and policy is asked nothing.
+    StatementNotTaken(NotTaken),
     /// The log or policy refused or failed an append. Nothing moved; where an effect was built, it is kept, and the
     /// next call goes on from it.
     Append(AppendFailure),
@@ -930,8 +1014,11 @@ impl Stuck {
     /// so the part is declared here and resolved in the two steps as any stuck part. Nothing is rolled back.
     ///
     /// `decided` is the request id of policy's permitted `dispute_fault`, which the declaration carries as its record id
-    /// so the log binds it to that decision alone (`dispute-rests-on-a-permitted-dispute`, `T-020-68`).
-    pub fn dispute(
+    /// so the log binds it to that decision alone (`dispute-rests-on-a-permitted-dispute`, `T-020-68`). Visible in this
+    /// crate alone, and reached only through Core's decided path, [`crate::reversal::Reversals::dispute`], which asks
+    /// policy and takes the permit first; the source scan's rule 4 holds that no function visible outside the crate
+    /// reaches it otherwise (`T-020-69`, the milestone reviewer's check of `T-020-68`).
+    pub(crate) fn declare_dispute(
         &mut self,
         parts: &mut Parts<'_>,
         order: &Id,
@@ -1024,8 +1111,15 @@ impl Stuck {
         let advertised = declared_times(watching.record, chosen);
         let now = parts.clock.now();
         for (place, segment) in watching.segments.iter().enumerate() {
-            let Some(since) = parts.segments.carried_since(watching.order, segment) else {
-                continue;
+            // A flight is timed from its start. A segment a reopening holds unread has no flight: it is timed from its start
+            // effect's logged time where that reads, and where even that time can't be read there is nothing to time it
+            // from (the reopening's own clock is never taken for one), so it is over its time at once (#706).
+            let since = match parts.segments.carried_since(watching.order, segment) {
+                Some(since) => Some(since),
+                None => match parts.segments.unread_since(watching.order, segment) {
+                    Some(since) => since,
+                    None => continue,
+                },
             };
             let operation = route
                 .operations
@@ -1039,7 +1133,13 @@ impl Stuck {
             // A tuple that never settles, with no history, is held to a floor window and not left untimed: an owed
             // reversal at it would never make its order stuck (`INV-3`).
             let (basis, figure) = timing::stuck_clock(self.timings.tuples.get(&tuple), declared);
-            let held = now.floor().0.saturating_sub(since.floor().0);
+            // Where there is no start to time from (an unread segment whose start can't be read), the hold was never
+            // measured: the call records the least value over the bound (twice the figure, plus one), which is all that
+            // is known of it, and is not an observed hold.
+            let held = match since {
+                Some(since) => now.floor().0.saturating_sub(since.floor().0),
+                None => figure.saturating_mul(2).saturating_add(1),
+            };
             if !over_time(figure, held) {
                 continue;
             }
@@ -1245,14 +1345,14 @@ impl Stuck {
     ///
     /// `recorded` is taken as the log's: this holds only where the assembly passes the log's own entries, never a
     /// caller's, until Core reads authorisations from policy's register (`T-021-04`).
-    pub fn follow(
+    pub fn follow<'a>(
         &mut self,
         segments: &Segments,
-        recorded: &[Entry],
+        recorded: impl IntoIterator<Item = &'a Entry> + Clone,
         order: &Id,
     ) -> Result<(), StuckError> {
         let followed = segments.order(order).ok_or(StuckError::Unknown)?;
-        let requester = recorded.iter().find_map(|entry| match entry {
+        let requester = recorded.clone().into_iter().find_map(|entry| match entry {
             Entry::Verified(v) => match &v.what {
                 What::Acceptance {
                     order: o, parties, ..
@@ -1266,7 +1366,7 @@ impl Stuck {
             let mut current: Option<&rutent_contracts::core_internal::Authorisation> = None;
             // Whether a later authorisation of the customer's replaced the first in force for the part.
             let mut replaced = false;
-            for entry in recorded {
+            for entry in recorded.clone() {
                 let Entry::Verified(v) = entry else { continue };
                 if !matches!(v.outcome, Outcome::Permitted {}) {
                     continue;
@@ -1537,6 +1637,15 @@ impl Stuck {
             },
         );
         self.advance(parts, resolutions, moving.core, &at)
+    }
+
+    /// The receipt of the `resolve_stuck` effect of the move `carries_out` decided, where one was recorded and its
+    /// outcome is unknown: what the statements that report or settle it must follow (`T-030-18`).
+    pub fn unknown_move_effect(&self, carries_out: &Decided) -> Option<Receipt> {
+        self.moving
+            .get(carries_out.request.as_str())
+            .filter(|m| m.resolved == Some(Resolved::Unknown))
+            .and_then(|m| m.effect.receipt.clone())
     }
 
     /// Reports the outcome, now known, of a move whose outcome was unknown, done or failed, as its own mover for its
@@ -1897,9 +2006,11 @@ impl Stuck {
 
     /// Confirms a segment's reported outcome ([`Stuck::report_segment_outcome`]), naming the report's outcome, version
     /// and evidence and its own, another statement by another maker, that follows the move's effect and bears the
-    /// outcome out: only by an actor of another party and login than the reporter. Policy decides it
+    /// outcome out: only by an actor of another party and login than the reporter. A failed is never confirmed on the
+    /// report's own evidence. Policy decides it
     /// (`StuckOrders::confirm_outcome`), citing the report's receipt; once permitted, the segments record the move's
-    /// final result, `failed`, and the segment's `segment_failed` ([`Segments::confirmed_failed`]): the segment is no
+    /// final result, `failed`, and the segment's `segment_failed`, the segment ending on the platform, `modules`
+    /// ([`Segments::confirmed_failed`]): the segment is no
     /// longer in motion, its value still held, and the part can be decided (`AC-6`). Only failed is taken here: done
     /// settles the segment, which takes graded evidence ([`Stuck::confirm_segment_done`]).
     ///
@@ -1911,19 +2022,40 @@ impl Stuck {
         &mut self,
         parts: &mut Parts<'_>,
         policy: &mut dyn StuckOrders,
+        modules: &mut dyn Modules,
         confirming: ConfirmingSegment<'_>,
         history: &Recorded,
     ) -> Result<Moved, ResolveError> {
-        self.confirm_segment(parts, policy, confirming, None, history)
+        self.confirm_segment(
+            parts,
+            policy,
+            confirming,
+            Reaching::Modules(modules),
+            history,
+        )
     }
 
     /// Confirms a segment's reported outcome as [`Stuck::confirm_segment_outcome`] does, and takes it done too
     /// (`REQ-ORD-1`, `REQ-ORD-33`, `T-020-09`): the provider's late result the report named, which the segments took
     /// ([`Segments::late_statement`]) and judged settled, is graded through `CMP-EVIDENCE` as any settlement is, and
-    /// only when it grades is policy asked and the confirmation decided; then the segments record the effect's final
+    /// only when it grades, at or above the evidence floor on the segment's tuple (`REQ-AUZ-4`), is policy asked and the
+    /// confirmation decided; then the segments record the effect's final
     /// result, `done`, and the segment's `segment_settled` on the evidence graded ([`Segments::confirmed_done`]). A
-    /// done that grades to nothing yet, or that rests on no late result Core took, settles nothing
+    /// done that grades to nothing yet or below the floor, or that rests on no late result Core took, settles nothing
     /// ([`ResolveError::Ungraded`]): nothing is recorded, the report stands and the part stays held.
+    ///
+    /// The confirmer's evidence may be the report's own, the moving provider's own settled answer (`REQ-AUZ-4`): then
+    /// the statement is held to the segment's provider, verified and about the move's own transaction
+    /// ([`ResolveError::NotTheProvidersOwn`]); the node the route pays into to an inner node whose registered holding
+    /// account in force has an address, before anything is graded or any reader asked
+    /// ([`ResolveError::NoRegisteredAccountToHoldItTo`]); and the grading to grade 1, whatever the floor, with the
+    /// movement into that address as it stands now. Below that it waits ([`ResolveError::Ungraded`]), which on the
+    /// provider's own statement can also mean the value went to another address or the account was registered anew
+    /// since (the operator compares the destination on the network with the registered account, all 40 hex digits on an
+    /// EVM network, before any retry, and escalates where they differ, registering nothing to make it pass); a
+    /// movement a reader tied elsewhere is refused ([`ResolveError::NotToTheRegisteredAccount`]); each before policy is
+    /// asked and again on a retry after policy permitted, with no evidence entry, no confirmation, no permit and no
+    /// result recorded. Two actors' word holds as on another maker's statement.
     ///
     /// `history` is taken as the log's own entries, never a caller's, as [`Stuck::follow`]'s `recorded` is: this holds
     /// only where the assembly passes the log's entries. It holds the evidence to a party the order involves
@@ -1937,7 +2069,13 @@ impl Stuck {
         settling: &mut Settling<'_>,
         history: &Recorded,
     ) -> Result<Moved, ResolveError> {
-        self.confirm_segment(parts, policy, confirming, Some(settling), history)
+        self.confirm_segment(
+            parts,
+            policy,
+            confirming,
+            Reaching::Settling(settling),
+            history,
+        )
     }
 
     fn confirm_segment(
@@ -1945,7 +2083,7 @@ impl Stuck {
         parts: &mut Parts<'_>,
         policy: &mut dyn StuckOrders,
         confirming: ConfirmingSegment<'_>,
-        mut settling: Option<&mut Settling<'_>>,
+        mut reaching: Reaching<'_, '_>,
         history: &Recorded,
     ) -> Result<Moved, ResolveError> {
         self.unresolved(parts.segments, confirming.order, confirming.part)?;
@@ -1976,34 +2114,77 @@ impl Stuck {
             return Err(ResolveError::NotTheReport);
         }
         bears_out(confirming.evidence, report.outcome)?;
-        on_its_own_statement(
-            confirming.evidence.receipt(),
-            &report.evidence,
-            &unknown.effect,
-        )?;
-        from_a_party(
-            confirming.evidence.receipt(),
-            confirming.order,
-            Some(&report.evidence),
-            history,
-        )?;
+        // The report's own evidence backs only a done, and only where it is the moving provider's own settled answer;
+        // anything else is confirmed on another maker's statement, as before.
+        let own = confirming.evidence.receipt() == &report.evidence;
+        if own {
+            on_the_providers_own_statement(
+                confirming.evidence,
+                report.outcome,
+                &unknown,
+                confirming.order,
+                history,
+            )?;
+        } else {
+            on_its_own_statement(
+                confirming.evidence.receipt(),
+                &report.evidence,
+                &unknown.effect,
+            )?;
+            from_a_party(
+                confirming.evidence.receipt(),
+                confirming.order,
+                Some(&report.evidence),
+                history,
+            )?;
+        }
         let outcome = report.outcome;
-        // A done is graded before anything is recorded or policy is asked: one that grades to nothing yet waits, the
-        // report standing, and is tried again with no second confirmation on the log.
+        // A done is graded, and the grade held to its tuple's floor, before anything is recorded or policy is asked: one
+        // that grades to nothing yet, or below the floor, waits, the report standing, and is tried again with no second confirmation on the log.
         if outcome == Resolved::Done {
-            let settling = settling
-                .as_deref_mut()
-                .ok_or(ResolveError::DoneNeedsEvidence)?;
+            let Reaching::Settling(settling) = &mut reaching else {
+                return Err(ResolveError::DoneNeedsEvidence);
+            };
             let live = settling.live;
             let (segments, mut segment_parts) = settling.parts(parts);
+            // On the provider's own statement, an account to hold the movement to before anything is graded: with none,
+            // Core's question to the reader would name no address, and a reader would tie a transfer to any.
+            if own
+                && segments
+                    .registered_address_it_pays_into(&segment_parts, live, confirming.segment)
+                    .is_none()
+            {
+                return Err(ResolveError::NoRegisteredAccountToHoldItTo);
+            }
             segments
-                .grade_late(
+                .grade_late_at_floor(
                     &mut segment_parts,
                     live,
                     confirming.segment,
                     &report.evidence,
                 )
                 .map_err(ResolveError::Ungraded)?;
+            // On the provider's own statement, grade 1 whatever the floor, the movement into the registered account of
+            // the node the route pays into, as it stands now; checked again on every try, a retry after a permitted
+            // confirmation included. The registered side never comes from the reader.
+            if own {
+                segments
+                    .graded_into_its_registered_account(
+                        &segment_parts,
+                        live,
+                        confirming.segment,
+                        history,
+                    )
+                    .map_err(|why| match why {
+                        NotIntoTheRegisteredAccount::Ungraded => ResolveError::Ungraded(None),
+                        NotIntoTheRegisteredAccount::Elsewhere => {
+                            ResolveError::NotToTheRegisteredAccount
+                        }
+                        NotIntoTheRegisteredAccount::NoAccount => {
+                            ResolveError::NoRegisteredAccountToHoldItTo
+                        }
+                    })?;
+            }
         }
         let permitted = Permitted {
             confirmer: confirming.confirmer.clone(),
@@ -2036,7 +2217,9 @@ impl Stuck {
         }
         let result = match outcome {
             Resolved::Done => {
-                let settling = settling.ok_or(ResolveError::DoneNeedsEvidence)?;
+                let Reaching::Settling(settling) = reaching else {
+                    return Err(ResolveError::DoneNeedsEvidence);
+                };
                 let live = settling.live;
                 let (segments, mut segment_parts) = settling.parts(parts);
                 segments.confirmed_done(
@@ -2053,6 +2236,10 @@ impl Stuck {
             _ => parts.segments.confirmed_failed(Confirmed {
                 log: &mut *parts.log,
                 clock: parts.clock,
+                modules: match reaching {
+                    Reaching::Modules(modules) => modules,
+                    Reaching::Settling(settling) => &mut *settling.modules,
+                },
                 fresh: &mut *parts.fresh,
                 core: confirming.core,
                 order: confirming.order,
@@ -2949,6 +3136,42 @@ fn on_its_own_statement(
     Ok(())
 }
 
+/// A done confirmed on the report's own evidence (`REQ-AUZ-4`): only a done, on a statement stating it settled, that
+/// follows the move's effect, by a party the order involves, and that is the moving provider's own: a verified
+/// statement its maker made as the segment's provider, about the move's own transaction. A failed, or a statement
+/// stating anything else, is no confirmation on its own report (`NoEvidence`); another maker's, or one not verified,
+/// isn't the provider's own (`NotTheProvidersOwn`). The grade and the account it reached are held after grading.
+fn on_the_providers_own_statement(
+    evidence: &Stated,
+    claimed: Resolved,
+    moved: &crate::segments::UnknownMove,
+    order: &Id,
+    history: &Recorded,
+) -> Result<(), ResolveError> {
+    if claimed != Resolved::Done
+        || evidence.outcome() != Some(Resolved::Done)
+        || !follows(evidence.receipt(), &moved.effect)
+    {
+        return Err(ResolveError::NoEvidence);
+    }
+    from_a_party(evidence.receipt(), order, None, history)?;
+    let statement =
+        party::statement_at(evidence.receipt(), history).ok_or(ResolveError::OutsideTheOrder)?;
+    let about = statement.about.as_ref();
+    let own = matches!(
+        statement.attribution,
+        rutent_contracts::core_internal::Attribution::Verified { .. }
+    ) && statement.attribution.maker().acts == moved.provider
+        && about.is_some_and(|a| {
+            a.order.as_ref() == Some(order) && a.transaction.as_ref() == Some(&moved.transaction)
+        });
+    if own {
+        Ok(())
+    } else {
+        Err(ResolveError::NotTheProvidersOwn)
+    }
+}
+
 /// Whether `evidence` follows `effect` in the one log both receipts are of.
 fn follows(evidence: &Receipt, effect: &Receipt) -> bool {
     evidence.log == effect.log && u64::from(evidence.index) > u64::from(effect.index)
@@ -3198,5 +3421,115 @@ mod tests {
         );
         assert_eq!(exposures.stuck().len(), 1, "the order's stuck mark stays");
         assert!(stuck.stuck_values(&exposures, &At(10)).is_empty());
+    }
+
+    /// What the real `resolve` step writes, once all of a part's value moved, is what the reversals read as the
+    /// closure: the part's `stuck_resolved` in the log, which `Reversals::follow` finds under the same order and part,
+    /// and which closes no other part.
+    // verifies: REQ-ORD-3, REQ-AUZ-4
+    #[test]
+    fn what_resolve_writes_is_what_the_reversals_read_as_the_closure() {
+        use rutent_contracts::core_internal::calls::{AppendFailure, GeneralEntry, Log};
+        use rutent_contracts::core_internal::{Action, Decided, Entry, Receipt, Resolution};
+        use rutent_contracts::state_machine::RecordedInput;
+
+        struct Kept(Vec<(Receipt, Entry)>);
+        impl Log for Kept {
+            fn append(&mut self, entry: &GeneralEntry) -> Result<Receipt, AppendFailure> {
+                let entry = entry.entry().clone();
+                let value = rutent_prov::module::wire::sha256(
+                    &rutent_contracts::provider_role::to_canonical(&entry).expect("canonical"),
+                );
+                let receipt: Receipt = serde_json::from_value(serde_json::json!({
+                    "log": "log-1", "index": self.0.len(),
+                    "entry": { "algorithm": "sha-256", "value": value },
+                }))
+                .expect("a receipt");
+                self.0.push((receipt.clone(), entry));
+                Ok(receipt)
+            }
+        }
+        struct Ids(u32);
+        impl Fresh for Ids {
+            fn id(&mut self) -> Id {
+                self.0 += 1;
+                id(&format!("fresh-{}", self.0))
+            }
+        }
+
+        let chosen: RecordedInput = serde_json::from_str(include_str!(
+            "../../../../contracts/state-machine/fixtures/valid/recorded-input-route-chosen-three-parts.json"
+        ))
+        .expect("a route of three parts");
+        let mut declared_stuck: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../contracts/state-machine/fixtures/valid/recorded-input-stuck-declared-over-time.json"
+        ))
+        .expect("a stuck declaration");
+        declared_stuck["subject"]["part"] = "p1".into();
+        let declared_stuck: RecordedInput = serde_json::from_value(declared_stuck).unwrap();
+        let (order, part) = (id("ord-1"), id("p1"));
+        let clock = At(1_764_000_000);
+        let mut segments = Segments::new();
+        assert!(segments.follow_recorded(&clock, &[chosen, declared_stuck]));
+        let destination: rutent_contracts::core_internal::Destination =
+            serde_json::from_value(serde_json::json!({
+                "reserve": "reserve-wallet", "node": { "network": "polygon" }, "account": "0xabc",
+            }))
+            .expect("a destination");
+        let mut stuck = Stuck::new();
+        stuck.ends.insert(
+            key(&order, &part),
+            Ends {
+                destination: destination.clone(),
+                origin: None,
+            },
+        );
+        let action = Action::ResolveStuck {
+            order: order.clone(),
+            carries_out: Decided {
+                request: id("req-1"),
+                decision: id("dec-1"),
+            },
+            resolution: Resolution::Deliver {
+                by: id("reserve-wallet"),
+                to: destination,
+                asset: cop(),
+                amount: serde_json::from_value(serde_json::json!("100")).expect("an amount"),
+            },
+            transaction: id("tx-resolve"),
+        };
+        let (mut log, mut fresh) = (Kept(Vec::new()), Ids(0));
+        let (issued, mut exposures) = (Issued::default(), Exposures::new());
+        let core = Actor {
+            party: id("operator"),
+            acts: id("rutent-core"),
+            role: rutent_contracts::core_internal::Role::Core,
+            kind: rutent_contracts::core_internal::ActorKind::Component,
+        };
+        let mut parts = Parts {
+            clock: &clock,
+            log: &mut log,
+            fresh: &mut fresh,
+            issued: &issued,
+            segments: &mut segments,
+            exposures: &mut exposures,
+        };
+        stuck
+            .resolve(&mut parts, &core, (&order, &part), &action, None)
+            .expect("the resolution is recorded");
+        let written = log.0.clone();
+        let resolved: Vec<_> = written
+            .iter()
+            .filter(|(_, e)| {
+                matches!(e, Entry::Verified(v) if matches!(&v.what,
+                    What::Input { input } if matches!(input.observed, Observed::StuckResolved { .. })))
+            })
+            .collect();
+        assert_eq!(resolved.len(), 1, "one stuck_resolved: {written:?}");
+
+        let mut reversals = crate::reversal::Reversals::new();
+        reversals.follow(&order, &written);
+        assert_eq!(reversals.closed_by(&order, &part), Some(&resolved[0].0));
+        assert_eq!(reversals.closed_by(&order, &id("p2")), None);
     }
 }

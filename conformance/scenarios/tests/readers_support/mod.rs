@@ -73,12 +73,18 @@ const CA_SEED: [u8; 32] = *b"rutent-scenarios-test-ca-seed-01";
 pub struct TestCa {
     certificate: Certificate,
     key: KeyPair,
+    /// The intermediate the CA's root signed, which issues every leaf (`m4-operator-ca`, `T-030-23`): the reader host
+    /// takes Core's certificate only through an intermediate its configuration lists.
+    intermediate: (Certificate, KeyPair),
 }
 
 /// A certificate the test CA issued, with its key.
 pub struct Leaf {
     pub chain: Vec<CertificateDer<'static>>,
+    /// The leaf, then the intermediate that issued it, PEM.
     pub chain_pem: String,
+    /// The leaf alone, PEM: what a test hands as a certificate that is no CA.
+    pub leaf_pem: String,
     pub key_der: Vec<u8>,
     pub key_pem: String,
 }
@@ -96,17 +102,7 @@ impl TestCa {
     }
 
     fn of(seed: [u8; 32], common_name: &str) -> Self {
-        // PKCS #8 v1 of an Ed25519 key (RFC 8410): the fixed prefix, then the 32-byte seed.
-        let mut pkcs8 = vec![
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ];
-        pkcs8.extend_from_slice(&seed);
-        let key = KeyPair::from_pkcs8_der_and_sign_algo(
-            &PrivatePkcs8KeyDer::from(pkcs8),
-            &rcgen::PKCS_ED25519,
-        )
-        .expect("the test CA's key");
+        let key = Self::ed25519(seed, "the test CA's key");
         let mut params = CertificateParams::new(Vec::<String>::new()).expect("parameters");
         let mut name = DistinguishedName::new();
         name.push(DnType::CommonName, common_name);
@@ -115,7 +111,48 @@ impl TestCa {
         params.serial_number = Some(SerialNumber::from(vec![0x01]));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         let certificate = params.self_signed(&key).expect("the test CA");
-        TestCa { certificate, key }
+        // The intermediate, deterministic too: its key from the root's seed with every byte flipped, fixed name, serial and
+        // validity. The reader host runs in a process of its own and is started again under a plan, each process making
+        // this CA anew; Core keeps the client certificate the first one issued, so every process must list the same
+        // intermediate (`T-030-23`).
+        let issuing = Self::ed25519(seed.map(|byte| !byte), "the test CA's intermediate key");
+        let mut intermediate = CertificateParams::new(Vec::<String>::new()).expect("parameters");
+        let mut issued_name = DistinguishedName::new();
+        issued_name.push(DnType::CommonName, format!("{common_name}, intermediate"));
+        intermediate.distinguished_name = issued_name;
+        intermediate.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        intermediate.serial_number = Some(SerialNumber::from(vec![0x02]));
+        intermediate.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let intermediate = intermediate
+            .signed_by(&issuing, &certificate, &key)
+            .expect("the test CA's intermediate");
+        TestCa {
+            certificate,
+            key,
+            intermediate: (intermediate, issuing),
+        }
+    }
+
+    /// An Ed25519 key of `seed`: PKCS #8 v1 (RFC 8410), the fixed prefix then the 32-byte seed.
+    fn ed25519(seed: [u8; 32], what: &str) -> KeyPair {
+        let mut pkcs8 = vec![
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        pkcs8.extend_from_slice(&seed);
+        KeyPair::from_pkcs8_der_and_sign_algo(
+            &PrivatePkcs8KeyDer::from(pkcs8),
+            &rcgen::PKCS_ED25519,
+        )
+        .expect(what)
+    }
+
+    /// The fingerprints the reader host's configuration lists its accepted intermediates by: the one intermediate that
+    /// issues this CA's leaves, as the SHA-256 digest of its certificate (DER) in lower-case hexadecimal.
+    pub fn intermediates(&self) -> Vec<String> {
+        vec![rutent_prov::module::wire::sha256(
+            self.intermediate.0.der().as_ref(),
+        )]
     }
 
     /// Its certificate, DER.
@@ -134,11 +171,12 @@ impl TestCa {
         let mut params = CertificateParams::new(vec![name.to_owned()]).expect("parameters");
         params.extended_key_usages = vec![purpose];
         let leaf = params
-            .signed_by(&key, &self.certificate, &self.key)
+            .signed_by(&key, &self.intermediate.0, &self.intermediate.1)
             .expect("a leaf");
         Leaf {
-            chain: vec![leaf.der().clone()],
-            chain_pem: leaf.pem(),
+            chain: vec![leaf.der().clone(), self.intermediate.0.der().clone()],
+            chain_pem: leaf.pem() + &self.intermediate.0.pem(),
+            leaf_pem: leaf.pem(),
             key_der: key.serialize_der(),
             key_pem: key.serialize_pem(),
         }
@@ -393,6 +431,9 @@ pub struct Readers {
     core: rutent_core_orch::closing::Readers,
     /// The test CA's certificate, PEM: what the deployment hands Core as the operator's CA.
     pub ca_pem: String,
+    /// The operator's intermediates the reader host lists (`T-030-23`): what a link served in a rotated leaf's place holds
+    /// Core's certificate to, whatever CA issued that leaf.
+    pub operator_intermediates: Vec<String>,
     /// Further links to the same host, each under a leaf of its own ([`Readers::serve_leaf`]).
     others: Vec<Link>,
     /// The client certificate the test CA issued Core, and its key, PEM.
@@ -452,9 +493,15 @@ impl Readers {
                 let served = endpoints
                     .endpoint(&host)
                     .expect("the world serves its peer");
-                let server = PeerServer::serve(endpoints.clone(), host);
-                peers.insert(served.address, server.address);
-                servers.push(server);
+                // A network whose record a process of its own keeps is read at its real peer endpoint, never from this
+                // world's record.
+                if let Some(real) = plan.peer.get(&network) {
+                    peers.insert(served.address, *real);
+                } else {
+                    let server = PeerServer::serve(endpoints.clone(), host);
+                    peers.insert(served.address, server.address);
+                    servers.push(server);
+                }
             }
             if plan.ties {
                 args.extend(["--match".to_owned(), "destination".to_owned()]);
@@ -480,6 +527,8 @@ impl Readers {
                 statement_key: rutent_conformance::signing::public_key(
                     &ed25519_dalek::SigningKey::from_bytes(&seed),
                 ),
+                state_seal_key: None,
+                state_dir: None,
                 light_client: light.then(light_rule),
                 limits: ReaderLimits {
                     hang_after_ms: 10_000,
@@ -509,6 +558,15 @@ impl Readers {
                 protocol_version: ProtocolVersion::new(context.protocol_version.as_str())
                     .expect("a protocol version"),
                 readers: configs.values().cloned().collect(),
+                // Room for every reader at its bound and the host's own share (`T-030-07` (3)).
+                memory: rutent_reader_host::config::TaskMemory {
+                    task_bytes: (512 << 20)
+                        + configs.len().max(1) as u64 * rutent_reader_host::config::READER_BOUND,
+                    host_bytes: 512 << 20,
+                },
+                profile: rutent_prov::profile::Profile::Production,
+                sim_dial: Vec::new(),
+                operator_ca_intermediates: ca.intermediates(),
             },
             Services {
                 keys,
@@ -516,6 +574,7 @@ impl Readers {
                     resolver: Arc::new(SimResolver(endpoints.clone())),
                     connector: connector.clone(),
                     dialer: dialer.clone(),
+                    mapped: Vec::new(),
                 },
                 records: records.clone(),
             },
@@ -536,6 +595,7 @@ impl Readers {
             host_leaf.chain_pem.as_bytes(),
             host_leaf.key_pem.as_bytes(),
             CORE_NAME,
+            &ca.intermediates(),
         )
         .expect("the link's TLS");
         let link = Link::serve(
@@ -573,6 +633,7 @@ impl Readers {
             core,
             others: Vec::new(),
             ca_pem: ca.pem(),
+            operator_intermediates: ca.intermediates(),
             core_chain_pem: core_leaf.chain_pem.clone(),
             core_key_pem: core_leaf.key_pem.clone(),
         }
@@ -644,6 +705,7 @@ impl Readers {
             leaf.chain_pem.as_bytes(),
             leaf.key_pem.as_bytes(),
             CORE_NAME,
+            &self.operator_intermediates,
         )
         .expect("the link's TLS");
         let link = Link::serve(

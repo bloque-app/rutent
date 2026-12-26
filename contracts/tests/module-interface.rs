@@ -22,7 +22,7 @@ const TAKEN_AT: &str = "2026-11-06T15:04:05Z";
 
 /// Every schema the contract's shapes reach, by contract and name; each is registered by its `$id`,
 /// `urn:rutent:<contract>:<name>`. The provider-role schemas are referred to, never copied.
-const SCHEMAS: [(&str, &str); 22] = [
+const SCHEMAS: [(&str, &str); 28] = [
     ("module-interface", "common"),
     ("module-interface", "declaration"),
     ("module-interface", "outside-request"),
@@ -44,7 +44,13 @@ const SCHEMAS: [(&str, &str); 22] = [
     ("provider-role", "reversal-confirmation"),
     ("provider-role", "terms"),
     ("provider-role", "hold"),
+    ("provider-role", "reserve-record"),
     ("provider-role", "inner-segments"),
+    ("provider-role", "pay-in-instructions"),
+    ("provider-role", "pay-in-confirmation"),
+    ("provider-role", "pause"),
+    ("provider-role", "information-request"),
+    ("provider-role", "information-schema"),
 ];
 
 /// The shapes fixtures are written in. A fixture's shape is the longest of these its file name starts with,
@@ -244,6 +250,18 @@ fn schema_rule_fixtures() -> Vec<(&'static str, Vec<(&'static str, &'static str)
         ("declaration-without-calls", vec![("/outside", "required")]),
         (
             "declaration-without-its-statement-key",
+            vec![("/outside", "required")],
+        ),
+        (
+            "declaration-destination-without-a-response-cap",
+            vec![("/outside/destinations/0", "required")],
+        ),
+        (
+            "declaration-destination-with-a-zero-response-cap",
+            vec![("/outside/destinations/0/response_cap_bytes", "minimum")],
+        ),
+        (
+            "declaration-without-its-state-bounds",
             vec![("/outside", "required")],
         ),
         (
@@ -491,6 +509,26 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
             one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
         ),
         (
+            "declaration-call-of-hand-on-start",
+            one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
+        ),
+        (
+            "declaration-call-of-pay-in-instructions",
+            one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
+        ),
+        (
+            "declaration-call-of-pay-in-confirmation",
+            one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
+        ),
+        (
+            "declaration-call-of-observation",
+            one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
+        ),
+        (
+            "declaration-call-of-information-answer",
+            one(RuleViolation::DeclaredCallOfAnOperatorsQuestion { call: 0 }),
+        ),
+        (
             "declaration-call-declared-twice",
             one(RuleViolation::DeclaredTwice {
                 list: DeclaredList::Calls,
@@ -545,6 +583,22 @@ fn rust_rule_fixtures() -> Vec<(&'static str, String)> {
         (
             "outbound-call-record-refused-with-its-hop-connected",
             one(RuleViolation::RefusedThoughSent),
+        ),
+        (
+            "outbound-call-record-refused-as-the-response-was-too-large",
+            one(RuleViolation::RefusedThoughSent),
+        ),
+        (
+            "outbound-call-record-refused-carrying-a-response",
+            one(RuleViolation::RefusedThoughSent),
+        ),
+        (
+            "outbound-call-record-with-a-landed-state-write-of-version-0",
+            one(RuleViolation::StateWriteVersion { write: 0 }),
+        ),
+        (
+            "outbound-call-record-with-a-refused-state-write-of-a-version",
+            one(RuleViolation::StateWriteVersion { write: 0 }),
         ),
         (
             "outbound-call-record-refused-after-delivery-with-nothing-sent",
@@ -1903,6 +1957,39 @@ fn outbound_call_record_refused_for_a_failed_tls_check_has_its_own_reason() {
     assert_schema_rejects("outbound-call-record-refused-for-an-unknown-reason");
 }
 
+// verifies: DEC-4, REQ-MDL-7, REQ-MDL-11
+#[test]
+fn a_destination_declares_its_response_cap_and_a_module_its_state_bounds() {
+    // Neither is defaulted: a declaration without one is refused by the schemas and by the Rust types.
+    assert_schema_rejects("declaration-destination-without-a-response-cap");
+    assert_schema_rejects("declaration-destination-with-a-zero-response-cap");
+    assert_schema_rejects("declaration-without-its-state-bounds");
+}
+
+// verifies: DEC-4, REQ-MDL-11
+#[test]
+fn outbound_call_record_keeps_what_the_answer_was_and_what_the_module_wrote_never_the_values() {
+    let name = "outbound-call-record-completed-with-its-response-and-state-writes";
+    let record: OutboundCallRecord =
+        serde_json::from_value(fixture("valid", name)).expect("a record");
+    let response = record.response.as_ref().expect("a response");
+    assert_eq!((response.status, response.size), (200, 512));
+    assert_eq!(record.state_writes.len(), 1);
+    assert_eq!(module_interface::validate_record(&record), Ok(()));
+
+    let name = "outbound-call-record-refused-after-delivery-as-the-response-was-too-large";
+    let record: OutboundCallRecord =
+        serde_json::from_value(fixture("valid", name)).expect("a record");
+    assert_eq!(
+        record.outcome,
+        CallOutcome::RefusedAfterDelivery(module_interface::Refused {
+            reason: RefusalReason::ResponseTooLarge
+        })
+    );
+    assert_eq!(wire_reason(name, "/outcome/reason"), "response_too_large");
+    assert_eq!(module_interface::validate_record(&record), Ok(()));
+}
+
 // verifies: DEC-4, REQ-MDL-7, REQ-MDL-8
 #[test]
 fn outbound_call_record_refused_for_a_request_not_allowed_has_its_own_reason() {
@@ -2030,6 +2117,7 @@ fn an_unknown_outcome_and_each_statement_key_failure_are_reasons_of_their_own() 
         PlatformRefusal::OutcomeUnknown,
         PlatformRefusal::LimitReached,
         PlatformRefusal::MalformedOutput,
+        PlatformRefusal::NotPermitted,
     ];
     for (i, a) in platform.iter().enumerate() {
         for b in &platform[i + 1..] {
@@ -2043,6 +2131,10 @@ fn an_unknown_outcome_and_each_statement_key_failure_are_reasons_of_their_own() 
     assert_eq!(
         format!("{:?}", PlatformRefusal::StatementKeyMisconfigured),
         "StatementKeyMisconfigured"
+    );
+    assert_eq!(
+        format!("{:?}", PlatformRefusal::NotPermitted),
+        "NotPermitted"
     );
     assert_eq!(
         format!("{:?}", PlatformRefusal::OutcomeUnknown),

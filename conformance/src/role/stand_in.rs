@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rutent_contracts::provider_role::check_withdrawal_names_its_funding;
 use rutent_contracts::provider_role::{
     ADVERTISEMENT_SHAPE, ARRIVAL_ANSWER_SHAPE, ARRIVAL_NOTICE_SHAPE, Advertisement, ArrivalAnswer,
     ArrivalNotice, ArrivalOutcome, ArrivalQuestion, ArrivedCredits, Availability, BalanceAnswer,
@@ -15,16 +16,17 @@ use rutent_contracts::provider_role::{
     BoundedAvailability, BoundedSlippage, Confirmed, ConversionOutcome, ConversionQuote,
     ConversionResult, ConversionSettlement, Declarations, Denomination, DepositDestination,
     EndUnits, Evidence, EvidenceGrade, EvidencePiece, ExchangeOffer, ExchangeTuple, Failure, Fee,
-    HoldOutcome, HoldResult, HoldingBalanceOutcome, HoldingBalanceResult, InnerSegmentsOutcome,
-    InnerSegmentsQueryResult, Inputs, JUDGEMENT_SHAPE, Judged, Judgement, JudgementAnswer,
-    JudgementOutcome, JudgementResult, KeyPurpose, LiftsAt, MovementSettlement, NoDetail, NodeRef,
-    Offers, Operation, OuterNode, PublicKey, RESULT_SHAPE, REVERSAL_CONFIRMATION_SHAPE, RampOffer,
-    RampTuple, Refusal, Refused, Reporting, ReserveDeclaration, ReserveDryRunAnswer,
-    ReserveMovementOutcome, ReserveMovementResult, ReserveOffer, ReserveTuple, ResultBody,
-    Reversal, ReversalConfirmation, ReversalConfirmationOutcome, ReversalConfirmationResult,
-    ReversalOutcome, ReversalResult, ReversalSettlement, SafeInteger, Signature, SignatureScheme,
-    SigningKey, Slippage, Statement, StatusOutcome, StatusQueryResult, Terms, Tracking,
-    TransferOutcome, TransferQuote, TransferResult, Unbounded, Unknown, VerifierOffer, VoidedBy,
+    HandOnStartOutcome, HandOnStartRefused, HandOnStartResult, HoldOutcome, HoldResult,
+    HoldingBalanceOutcome, HoldingBalanceResult, InnerSegmentsOutcome, InnerSegmentsQueryResult,
+    Inputs, JUDGEMENT_SHAPE, Judged, Judgement, JudgementAnswer, JudgementOutcome, JudgementResult,
+    KeyPurpose, LiftsAt, MovementSettlement, NoDetail, NodeRef, Offers, Operation, OuterNode,
+    PublicKey, PublicTransaction, RESULT_SHAPE, REVERSAL_CONFIRMATION_SHAPE, RampOffer, RampTuple,
+    Refusal, Refused, Reporting, ReserveDeclaration, ReserveDryRunAnswer, ReserveMovementOutcome,
+    ReserveMovementResult, ReserveOffer, ReserveTuple, ResultBody, Reversal, ReversalConfirmation,
+    ReversalConfirmationOutcome, ReversalConfirmationResult, ReversalOutcome, ReversalResult,
+    ReversalSettlement, SafeInteger, Signature, SignatureScheme, SigningKey, Slippage,
+    StartRefusal, Statement, StatusOutcome, StatusQueryResult, Terms, Tracking, TransferOutcome,
+    TransferQuote, TransferResult, Unbounded, Unknown, VerifierOffer, VoidedBy,
 };
 
 use super::{
@@ -163,6 +165,8 @@ enum Fault {
     AnswersInAnySession,
     RestatesACreditWithAnotherAmount,
     GivesEachNoticeANewReference,
+    OmitsItsPublicTransaction,
+    SpellsItsPublicTransactionInUpperCase,
 }
 
 /// Signs statements as one maker, with placeholder signatures: its advertisements with its advertising key, and
@@ -297,6 +301,31 @@ fn lifting_refusal() -> Refused {
     }
 }
 
+/// The on-chain transaction a stand-in names at a segment's public end (`T-031-09`), in its one canonical spelling:
+/// [`transaction_hash`] of the operation's transaction, as the simulated world names the movements it makes.
+fn public_transaction(_by: &str, transaction: &str) -> PublicTransaction {
+    PublicTransaction {
+        hash: transaction_hash(transaction),
+        log_position: None,
+    }
+}
+
+/// A stand-in network's hash of `text`, in the canonical spelling a public transaction's hash takes (`T-031-09`): `0x`
+/// and 64 lower-case hexadecimal characters, the same for the same text. Four FNV-1a passes, each seeded apart: a
+/// simulation's name for a transaction, not a cryptographic digest.
+pub fn transaction_hash(text: &str) -> String {
+    let mut out = String::from("0x");
+    for seed in 0..4u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325 ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        for b in text.bytes() {
+            h ^= u64::from(b);
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        out.push_str(&format!("{h:016x}"));
+    }
+    out
+}
+
 fn evidence(grade: EvidenceGrade, by: &str, transaction: &str) -> Vec<EvidencePiece> {
     vec![EvidencePiece {
         grade,
@@ -376,6 +405,10 @@ pub struct Shape {
     /// For a reserve that holds quotes: holds each for at most this many seconds from when it was asked, less than
     /// the validity asked where that is later (`T-020-57`): a hold the signer signs, valid no later than asked.
     pub holds_for: Option<u64>,
+    /// A reserve that starts a linked order's route from the value it holds for a stuck order, when the operator asks it
+    /// to (provider-role 5.0.0, Shape A): its simulated provider answers `hand_on_start` with its own record. Any other
+    /// reserve refuses the question as `not_held`.
+    pub starts: bool,
     /// A reserve that declares no status query beside its safe repeat (`REQ-CAT-10`, `T-020-63`): where its outcome is
     /// left unknown, the only way to ask where it stands is to carry its operation out again.
     pub untracked: bool,
@@ -399,10 +432,12 @@ fn refuse_outside_role(operation: &Operation, refused: Refused) -> ResultBody {
         Operation::Withdrawal(w) => ResultBody::Withdrawal(ReserveMovementResult {
             transaction: w.transaction.clone(),
             outcome: ReserveMovementOutcome::Refused(refused),
+            payer_instruction: None,
         }),
         Operation::Deposit(d) => ResultBody::Deposit(ReserveMovementResult {
             transaction: d.transaction.clone(),
             outcome: ReserveMovementOutcome::Refused(refused),
+            payer_instruction: None,
         }),
         Operation::Transfer(t) => ResultBody::Transfer(TransferResult {
             transaction: t.transaction.clone(),
@@ -453,6 +488,49 @@ fn refuse_outside_role(operation: &Operation, refused: Refused) -> ResultBody {
                 outcome: InnerSegmentsOutcome::Refused(refused),
             })
         }
+        // A reserve that holds no value for the stuck order says so: no start rests on a refusal (Shape A).
+        Operation::HandOnStart(q) => ResultBody::HandOnStart(HandOnStartResult {
+            transaction: q.transaction.clone(),
+            outcome: HandOnStartOutcome::Refused(HandOnStartRefused {
+                refusal: match refused.refusal {
+                    Refusal::LiftsAtKnownTime(lifts) => StartRefusal::LiftsAtKnownTime(lifts),
+                    Refusal::WaitsOnPerson(none) => StartRefusal::WaitsOnPerson(none),
+                    Refusal::Final(none) => StartRefusal::Final(none),
+                },
+            }),
+        }),
+        // provider-role 7.0.0's pay-ins, observations and information answers: a stand-in refuses each, as no probe
+        // of the suite asks one yet.
+        Operation::PayInInstructions(q) => ResultBody::PayInInstructions(
+            rutent_contracts::provider_role::PayInInstructionsResult {
+                transaction: q.transaction.clone(),
+                outcome: rutent_contracts::provider_role::PayInInstructionsOutcome::Refused(
+                    refused,
+                ),
+            },
+        ),
+        Operation::PayInConfirmation(q) => ResultBody::PayInConfirmation(
+            rutent_contracts::provider_role::PayInConfirmationResult {
+                transaction: q.transaction.clone(),
+                outcome: rutent_contracts::provider_role::PayInConfirmationOutcome::Refused(
+                    refused,
+                ),
+            },
+        ),
+        Operation::Observation(q) => {
+            ResultBody::Observation(rutent_contracts::provider_role::ObservationResult {
+                transaction: q.transaction.clone(),
+                outcome: rutent_contracts::provider_role::ObservationOutcome::Refused(refused),
+            })
+        }
+        Operation::InformationAnswer(q) => ResultBody::InformationAnswer(
+            rutent_contracts::provider_role::InformationAnswerResult {
+                transaction: q.transaction.clone(),
+                outcome: rutent_contracts::provider_role::InformationAnswerOutcome::Refused(
+                    refused,
+                ),
+            },
+        ),
     }
 }
 
@@ -518,6 +596,9 @@ pub struct Reserve {
     sessions: BTreeSet<String>,
     /// The next real movement fails, with evidence, having moved nothing (`force_failure`).
     fail_next: bool,
+    /// Refuses, finally, a live withdrawal naming no funding under protocol 7.0.0 or later (`REQ-ORD-46`,
+    /// [`Reserve::refusing_unfunded_withdrawals`]).
+    refuses_unfunded: bool,
     shape: Shape,
     faults: BTreeSet<Fault>,
 }
@@ -637,6 +718,7 @@ impl Reserve {
                         can_require_user_initiated_withdrawal: true,
                         starts_routes_on_automatic_deposits: automatic_deposits,
                         answers_hold_requests: None,
+                        holding_accounts: None,
                         maker: identity.provider.clone(),
                         declared_in_version: "0.1.0".to_owned(),
                     },
@@ -652,6 +734,7 @@ impl Reserve {
                     }),
                 }),
                 safe_retry: Some(true),
+                information_schemas: None,
             },
             private_nodes: vec![ledger.to_owned()],
         };
@@ -674,6 +757,7 @@ impl Reserve {
             unknown_next: false,
             sessions: BTreeSet::new(),
             fail_next: false,
+            refuses_unfunded: false,
             shape: Shape::default(),
             faults: BTreeSet::new(),
         }
@@ -731,6 +815,21 @@ impl Reserve {
         }
         self.advertisement = self.signer.sign(ADVERTISEMENT_SHAPE, advertisement);
         self.shape = shape.clone();
+        self
+    }
+
+    /// Breaks `T-031-09`'s rule (provider-role 5.0.0): the reserve's deposit, which delivers value onto a public
+    /// network, doesn't name its public transaction, so no reader can single out its movement.
+    pub fn omitting_its_public_transaction(mut self) -> Self {
+        self.faults.insert(Fault::OmitsItsPublicTransaction);
+        self
+    }
+
+    /// Breaks `T-031-09`'s rule (provider-role 5.0.0): the reserve names its deposit's public transaction in upper
+    /// case, another spelling of the same transaction.
+    pub fn spelling_its_public_transaction_in_upper_case(mut self) -> Self {
+        self.faults
+            .insert(Fault::SpellsItsPublicTransactionInUpperCase);
         self
     }
 
@@ -810,6 +909,15 @@ impl Reserve {
     /// credit read as two credits.
     pub fn giving_each_notice_a_new_reference(mut self) -> Self {
         self.faults.insert(Fault::GivesEachNoticeANewReference);
+        self
+    }
+
+    /// Holds `REQ-ORD-46`: the reserve refuses, finally and moving nothing, a live withdrawal that names no funding
+    /// under protocol 7.0.0 or later. It is not yet the default: Core names no funding on the withdrawals it signs
+    /// until its 7.0.0 change (`components/core-orch/src/segments/sign.rs`), and the simulated fleet runs Core against
+    /// this reserve. Core's first commit makes it the default.
+    pub fn refusing_unfunded_withdrawals(mut self) -> Self {
+        self.refuses_unfunded = true;
         self
     }
 
@@ -937,6 +1045,7 @@ impl Reserve {
                 voided_by: vec![VoidedBy::ValidityPasses, VoidedBy::AmountChanges],
                 settlement_seconds: seconds(self.shape.settles_in.unwrap_or(86_400)),
                 terms: None,
+                payer_instruction: None,
             });
         }
         if std::mem::take(&mut self.fail_next) {
@@ -962,6 +1071,16 @@ impl Reserve {
             NodeRef::Inner(_) => *balance += value,
         }
         self.movements.push(transaction.to_owned());
+        // A deposit delivers value onto its destination's network, and a withdrawal takes it in from the customer's: each
+        // names the transaction there (`T-031-09`).
+        let public_transaction = (!self.breaks(Fault::OmitsItsPublicTransaction))
+            .then(|| public_transaction(&self.name, transaction))
+            .map(|mut named| {
+                if self.breaks(Fault::SpellsItsPublicTransactionInUpperCase) {
+                    named.hash = format!("0x{}", named.hash[2..].to_uppercase());
+                }
+                named
+            });
         let settled = ReserveMovementOutcome::Succeeded(MovementSettlement {
             amount_in: stated.to_owned(),
             amount_out: out_of(taken),
@@ -971,6 +1090,7 @@ impl Reserve {
                 &self.name,
                 transaction,
             ),
+            public_transaction,
         });
         if std::mem::take(&mut self.unknown_next) {
             // The movement happened, but the reserve can't tell yet; its status query tells later.
@@ -1007,8 +1127,12 @@ impl Typed for Reserve {
         let body = match &operation.statement {
             Operation::Withdrawal(w) => ResultBody::Withdrawal(ReserveMovementResult {
                 transaction: w.transaction.clone(),
-                // A dry run reveals sufficiency, so it is answered only in the holder's session (`REQ-CAT-4`).
-                outcome: if w.dry_run && !self.in_session(w.session.as_deref()) {
+                // A dry run reveals sufficiency, so it is answered only in the holder's session (`REQ-CAT-4`); a live
+                // withdrawal names its funding from protocol 7.0.0 (`REQ-ORD-46`).
+                outcome: if (w.dry_run && !self.in_session(w.session.as_deref()))
+                    || (self.refuses_unfunded
+                        && check_withdrawal_names_its_funding(operation).is_err())
+                {
                     ReserveMovementOutcome::Refused(final_refusal())
                 } else {
                     self.movement(Movement {
@@ -1021,6 +1145,7 @@ impl Typed for Reserve {
                         inputs: &w.inputs,
                     })
                 },
+                payer_instruction: None,
             }),
             Operation::Deposit(d) => ResultBody::Deposit(ReserveMovementResult {
                 transaction: d.transaction.clone(),
@@ -1033,6 +1158,7 @@ impl Typed for Reserve {
                     dry_run: d.dry_run,
                     inputs: &d.inputs,
                 }),
+                payer_instruction: None,
             }),
             Operation::BalanceVerification(b) => {
                 let outcome = match amount(&b.amount) {
@@ -1095,6 +1221,7 @@ impl Typed for Reserve {
                             &self.name,
                             &t.transaction,
                         ),
+                        public_transaction: Some(public_transaction(&self.name, &t.transaction)),
                     }),
                 })
             }
@@ -1187,10 +1314,12 @@ impl Typed for Reserve {
             ResultBody::Withdrawal(r) => ResultBody::Withdrawal(ReserveMovementResult {
                 transaction: r.transaction,
                 outcome: settled,
+                payer_instruction: r.payer_instruction,
             }),
             ResultBody::Deposit(r) => ResultBody::Deposit(ReserveMovementResult {
                 transaction: r.transaction,
                 outcome: settled,
+                payer_instruction: r.payer_instruction,
             }),
             other => other,
         };
@@ -1201,6 +1330,11 @@ impl Typed for Reserve {
 impl RoleHarness for Reserve {
     fn open_session(&mut self, session: &str) -> bool {
         self.sessions.insert(session.to_owned());
+        true
+    }
+
+    fn close_session(&mut self, session: &str) -> bool {
+        self.sessions.remove(session);
         true
     }
 
@@ -1311,6 +1445,7 @@ impl Exchange {
                     availability: Availability::Unbounded(Unbounded::Unbounded),
                 }),
                 safe_retry: Some(false),
+                information_schemas: None,
             },
             private_nodes: Vec::new(),
         };
@@ -1562,6 +1697,8 @@ impl Exchange {
             rate,
             fee,
             evidence: evidence(self.grade(), self.by(), &c.transaction),
+            // A conversion at a public node moves value on its network (`T-031-09`).
+            public_transaction: Some(public_transaction(self.by(), &c.transaction)),
         })
     }
 
@@ -1588,6 +1725,8 @@ impl Exchange {
                         "polygon",
                         &reversal.transaction,
                     ),
+                    // The value back at its origin node reaches that node's account on its network (`T-031-09`).
+                    public_transaction: Some(public_transaction("polygon", &reversal.transaction)),
                 })
             }
             _ => ReversalOutcome::Refused(self.refusal()),
@@ -1718,6 +1857,7 @@ impl Ramp {
                     }),
                 }),
                 safe_retry: Some(true),
+                information_schemas: None,
             },
             private_nodes: Vec::new(),
         };
@@ -1788,6 +1928,13 @@ impl Ramp {
     /// Breaks `REQ-ORD-1`: the ramp's status query keeps answering outcome unknown.
     pub fn leaving_its_status_unknown(mut self) -> Self {
         self.faults.insert(Fault::LeavesItsStatusUnknown);
+        self
+    }
+
+    /// Breaks `T-031-09`'s rule (provider-role 5.0.0): the ramp's reversal, which brings the value back to its origin
+    /// node, doesn't name the transaction that did, so no reader can single out the value back.
+    pub fn omitting_its_public_transaction_on_reversals(mut self) -> Self {
+        self.faults.insert(Fault::OmitsItsPublicTransaction);
         self
     }
 
@@ -1902,6 +2049,27 @@ impl Ramp {
             self.shape
                 .grade
                 .unwrap_or(EvidenceGrade::SignedByAnotherParty)
+        }
+    }
+
+    /// The evidence of a settled transfer: a ramp shaped to declare a public record names the transfer's movement on
+    /// the destination's network by its id there (its transaction's hash and its position, the first), so Core can
+    /// check it at grade 1; any other names it by its transaction.
+    fn settled_evidence(
+        &self,
+        t: &rutent_contracts::provider_role::Transfer,
+    ) -> Vec<EvidencePiece> {
+        match self.grade() {
+            EvidenceGrade::PublicRecord
+                if self.shape.grade == Some(EvidenceGrade::PublicRecord) =>
+            {
+                vec![EvidencePiece {
+                    grade: EvidenceGrade::PublicRecord,
+                    reference: format!("{}:0", transaction_hash(&t.transaction)),
+                    by: t.destination.clone(),
+                }]
+            }
+            grade => evidence(grade, &t.destination, &t.transaction),
         }
     }
 
@@ -2025,7 +2193,8 @@ impl Ramp {
             amount_in: taken,
             amount_out: given_out,
             fee,
-            evidence: evidence(self.grade(), &t.destination, &t.transaction),
+            evidence: self.settled_evidence(t),
+            public_transaction: Some(public_transaction(&t.destination, &t.transaction)),
         });
         if std::mem::take(&mut self.unknown_next) {
             let settled = match settled {
@@ -2062,6 +2231,9 @@ impl Ramp {
                     asset: reversal.asset.clone(),
                     amount: reversal.amount.clone(),
                     evidence: evidence(self.grade(), &reversal.node, &reversal.transaction),
+                    // The value back at its origin node reaches that node's account on its network (`T-031-09`).
+                    public_transaction: (!self.breaks(Fault::OmitsItsPublicTransaction))
+                        .then(|| public_transaction(&reversal.node, &reversal.transaction)),
                 })
             }
             _ => ReversalOutcome::Refused(final_refusal()),
@@ -2191,6 +2363,7 @@ impl Verifier {
                 tracking: vec![Tracking::Identifier],
                 evidence: None,
                 safe_retry: None,
+                information_schemas: None,
             },
             private_nodes: Vec::new(),
         };
@@ -2323,5 +2496,10 @@ fn transaction_of(body: &ResultBody) -> Option<String> {
         ResultBody::StatusQuery(r) => Some(r.transaction.clone()),
         ResultBody::Hold(r) => Some(r.transaction.clone()),
         ResultBody::InnerSegmentsQuery(r) => Some(r.transaction.clone()),
+        ResultBody::HandOnStart(r) => Some(r.transaction.clone()),
+        ResultBody::PayInInstructions(r) => Some(r.transaction.clone()),
+        ResultBody::PayInConfirmation(r) => Some(r.transaction.clone()),
+        ResultBody::Observation(r) => Some(r.transaction.clone()),
+        ResultBody::InformationAnswer(r) => Some(r.transaction.clone()),
     }
 }

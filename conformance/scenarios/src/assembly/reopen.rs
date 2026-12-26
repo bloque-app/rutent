@@ -85,6 +85,10 @@ pub(super) fn held_record(
         .flatten()
 }
 
+/// What a test's evidence store makes of each kept statement's bytes as a reopened Core reads it back: as kept, changed,
+/// or nothing ([`Core::payer_instructions_reopened`]).
+pub type ReadBack<'a> = dyn FnMut(&Digest, Vec<u8>) -> Option<Vec<u8>> + 'a;
+
 impl Core {
     /// Intake rebuilt from the log as a Core that reopened would rebuild it were the statement kept behind
     /// `commitment` unreadable (a test hook, `T-020-46`): the evidence store answers nothing for it, so an order whose
@@ -105,7 +109,7 @@ impl Core {
                 self.reading.kept(commitment)
             }
         }
-        let history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        let history = self.log.borrow().view();
         let mut reading = Without {
             reading: Reading {
                 signed: &self.signer.records,
@@ -115,6 +119,87 @@ impl Core {
             unreadable: commitment,
         };
         self.intake = Intake::reopened(&history, &mut reading);
+    }
+
+    /// The payer instructions a Core that reopened would hold for `order`'s withdrawals (provider-role 5.0.0, a test
+    /// hook), were the evidence store to answer each kept statement as `read` makes of its bytes: as kept, changed, or
+    /// nothing (`None`, a statement that can't be read back). Core's own state is not changed.
+    pub fn payer_instructions_reopened(
+        &mut self,
+        order: &Id,
+        read: &mut ReadBack<'_>,
+    ) -> Vec<(usize, rutent_contracts::provider_role::PayerInstruction)> {
+        struct Altered<'a, 'r> {
+            reading: Reading<'a>,
+            read: &'r mut ReadBack<'r>,
+        }
+        impl Reopening for Altered<'_, '_> {
+            fn record(&self, id: &Id) -> Option<DecisionRecord> {
+                self.reading.record(id)
+            }
+            fn kept(&mut self, commitment: &Digest) -> Option<Vec<u8>> {
+                let bytes = self.reading.kept(commitment)?;
+                (self.read)(commitment, bytes)
+            }
+        }
+        let history = self.log.borrow().view();
+        let mut exposures = Exposures::new();
+        let mut segments = Segments::reopened(
+            &self.clock,
+            &self.catalogue,
+            &history,
+            &mut Altered {
+                reading: Reading {
+                    signed: &self.signer.records,
+                    entries: &history,
+                    kept: &mut self.kept,
+                },
+                read,
+            },
+            &mut exposures,
+        );
+        segments.payer_instructions(order)
+    }
+
+    /// The segments rebuilt from the log as a Core that reopened would rebuild them were the evidence store to answer
+    /// each kept statement as `read` makes of its bytes (provider-role 5.0.0, a test hook): they replace Core's own,
+    /// with the value in flight they hold, and intake is told the payer instructions they hold. The rest of Core's state
+    /// is not changed, so the Core runs on from here as the reopened one would.
+    pub fn segments_reopened_reading(&mut self, read: &mut ReadBack<'_>) {
+        struct Altered<'a, 'r> {
+            reading: Reading<'a>,
+            read: &'r mut ReadBack<'r>,
+        }
+        impl Reopening for Altered<'_, '_> {
+            fn record(&self, id: &Id) -> Option<DecisionRecord> {
+                self.reading.record(id)
+            }
+            fn kept(&mut self, commitment: &Digest) -> Option<Vec<u8>> {
+                let bytes = self.reading.kept(commitment)?;
+                (self.read)(commitment, bytes)
+            }
+            fn in_force(&mut self, order: &Id, authorisation: &Id) -> Option<Authorisation> {
+                self.reading.in_force(order, authorisation)
+            }
+        }
+        let history = self.log.borrow().view();
+        let mut exposures = Exposures::new();
+        self.segments = Segments::reopened(
+            &self.clock,
+            &self.catalogue,
+            &history,
+            &mut Altered {
+                reading: Reading {
+                    signed: &self.signer.records,
+                    entries: &history,
+                    kept: &mut self.kept,
+                },
+                read,
+            },
+            &mut exposures,
+        );
+        self.exposures = exposures;
+        self.intake.payer_instructions_held(&mut self.segments);
     }
 
     /// The value in flight a Core that reopened would hold were none of its decision records readable (a control for
@@ -139,7 +224,7 @@ impl Core {
                 rutent_core_audit::receipts::store::bearing_out(&kept)
             }
         }
-        let history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        let history = self.log.borrow().view();
         let mut exposures = Exposures::new();
         let _ = Segments::reopened(
             &self.clock,
@@ -151,6 +236,43 @@ impl Core {
             &mut exposures,
         );
         exposures.totals()
+    }
+
+    /// Sets each `move_value` effect's logged time in `history` before the epoch, in the copy a reopening reads.
+    fn start_before_the_epoch(history: &mut [(Receipt, Entry)]) {
+        for (_, entry) in history {
+            let mut value = serde_json::to_value(&*entry).expect("JSON");
+            if value["what"]["call"] != "effect" || value["what"]["action"]["kind"] != "move_value"
+            {
+                continue;
+            }
+            value["when"]["at"] = json!("1969-12-31T23:59:59Z");
+            *entry = serde_json::from_value(value).expect("an entry");
+        }
+    }
+
+    /// The segments and the value in flight a Core that reopened would rebuild from the log it holds now, as Core reads
+    /// them back (a test hook, `REQ-ORD-29`). With `start_before_the_epoch`, each `move_value` effect's logged time is
+    /// first set before the epoch in the copy of the history the reopening reads, so none can give its flight a start:
+    /// the log itself and Core's own state are not changed.
+    pub fn segments_reopened(&mut self, start_before_the_epoch: bool) -> (Segments, Exposures) {
+        let mut history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        if start_before_the_epoch {
+            Self::start_before_the_epoch(&mut history);
+        }
+        let mut exposures = Exposures::new();
+        let segments = Segments::reopened(
+            &self.clock,
+            &self.catalogue,
+            &history,
+            &mut Reading {
+                signed: &self.signer.records,
+                entries: &history,
+                kept: &mut self.kept,
+            },
+            &mut exposures,
+        );
+        (segments, exposures)
     }
 
     /// Reopens Core on the log the disk holds through Core's own entry point (`rutent_core_orch::schedule::reopen`, the
@@ -186,9 +308,6 @@ impl Core {
             clock: &'a SharedClock,
         }
         impl Platform for Platformed<'_> {
-            fn cutovers(&mut self) -> &mut dyn rutent_core_orch::settings::Cutovers {
-                &mut self.fleet.platform
-            }
             fn releases(
                 &mut self,
                 with: &mut dyn FnMut(&dyn rutent_core_orch::segments::lifecycle::Releases),
@@ -222,7 +341,10 @@ impl Core {
                 with(&mut landing);
             }
         }
-        let history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        let mut history: Vec<(Receipt, Entry)> = self.log.borrow().entries().to_vec();
+        if self.disk.are_starts_unreadable() {
+            Self::start_before_the_epoch(&mut history);
+        }
         let installed = self.installed.clone();
         for one in &installed {
             self.record_release(one);
@@ -274,7 +396,11 @@ impl Core {
                 };
                 let _ = catalogue.publish_operator_module(&provider);
                 let _ = catalogue.add_public_node(&node);
-                let _ = catalogue.register_public_holding(&node, &provider);
+                let _ = catalogue.register_public_holding(
+                    &node,
+                    &provider,
+                    &rutent_conformance::sim::holding_address(&node),
+                );
             }
             for account in registers.borrow().publisher_accounts.values() {
                 let _ = catalogue.register_private_holding(
@@ -309,6 +435,7 @@ impl Core {
                     terms: &terms,
                     tuple_id: &kit::tuple_id,
                     joined: &mut joined,
+                    lifecycle_held: false,
                 },
                 platform: &mut Platformed {
                     fleet: &mut self.fleet,
@@ -347,6 +474,7 @@ impl Core {
         self.intake = reopened.intake;
         self.arrivals = reopened.arrivals;
         self.segments = reopened.segments;
+        self.segments.confirm_destinations();
         self.exposures = reopened.exposures;
         self.hand_on = reopened.hand_on;
         self.stuck = reopened.stuck;

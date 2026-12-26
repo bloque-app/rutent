@@ -18,6 +18,23 @@ A dry-run changes nothing at a provider (`REQ-CAT-14`, R133). So when a destinat
 
 A destination registered for a provider that isn't chosen stays with that provider. Register with the providers you expect to use.
 
+## File an order under its key
+
+Your SDK reaches intake over the core host's transport, as the `intake` contract states it (`contracts/intake/`).
+
+- Open a session over the transport first; its id is what an order's `session` names. The caller is the
+  certificate's, never the body's.
+- Every order you file carries a key, and the key is yours: send your own order's id. It is required, in provider-role's
+  identifier grammar (128 characters at most). An open without one, or with one outside it, is refused with nothing
+  recorded, and rutent never draws one for you.
+- Your keys are your party's alone. Another caller sending the same key opens its own order and is never told yours.
+- Repeating an open with the same body under the same key, after a timeout, a lost answer or a restart of the core
+  host, opens nothing: you are told the first order and where it stands (`REQ-ORD-19`).
+- A different body under a key you used is refused as `conflicting`, with nothing recorded. Use a new key for a new
+  order.
+- If you lost an open's answer and don't know the order's id, call `told` with the key: it finds the order.
+- No body names its caller. The transport takes you from your certificate; a field naming a caller is refused.
+
 ## Scheduling is yours
 
 rutent has no schedules, series or mandates (R132). An integrator running charges on a schedule, or under a mandate a customer gave once, keeps the timing, retries and cancellation itself, and files each occurrence as an ordinary order. Batching several payouts into one movement is likewise a construction above rutent, not a feature of it (R88).

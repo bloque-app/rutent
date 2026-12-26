@@ -95,10 +95,13 @@ impl crate::funds::Recorded for Kept {
 
 /// What the log holds, with the fixtures' orders' acceptances before it.
 impl crate::stuck::Receipted for Kept {
-    fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, crate::funds::ReadFailure> {
+    fn receipted(
+        &mut self,
+    ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, crate::funds::ReadFailure>
+    {
         let mut entries = crate::funds::acceptances_of_the_fixtures();
         entries.extend(self.0.iter().cloned());
-        Ok(entries)
+        Ok(entries.into())
     }
 }
 
@@ -274,6 +277,8 @@ struct Register {
         Timestamp,
     )>,
     asked: Vec<Need>,
+    /// The orders the log shows refused and unmoved past their wait, where a test lists them.
+    refused_unmoved: Vec<Id>,
 }
 
 impl Register {
@@ -538,6 +543,10 @@ impl Sources for Register {
                     Said::No
                 },
             ),
+            // The assembly's: the log shows the order refused, and unmoved past its wait.
+            Source::RefusedUnmoved { order, .. } => {
+                Reply::Given(said(self.refused_unmoved.contains(order)))
+            }
             _ => Reply::Missing,
         }
     }
@@ -555,6 +564,7 @@ fn every_permission(caller: &Actor) -> Vec<(Permission, DecisionRequest)> {
         CatalogueChange::Grant,
         CatalogueChange::RevokeGrant,
         CatalogueChange::AcceptModule,
+        CatalogueChange::AdmitRelease,
         CatalogueChange::RevokeRelease,
         CatalogueChange::MarkStale,
         CatalogueChange::DeclareExploited,
@@ -571,6 +581,7 @@ fn every_permission(caller: &Actor) -> Vec<(Permission, DecisionRequest)> {
             CatalogueChange::Grant
             | CatalogueChange::RevokeGrant
             | CatalogueChange::AcceptModule
+            | CatalogueChange::AdmitRelease
             | CatalogueChange::RevokeRelease
             | CatalogueChange::MarkStale
             | CatalogueChange::DeclareExploited
@@ -880,6 +891,7 @@ fn every_permission_held() -> Vec<Permission> {
         Permission::CarryOnward,
         Permission::ActForUser,
         Permission::ReadOrderState,
+        Permission::ReadAdvertisedVersions,
         Permission::DecideStuck,
         Permission::MoveStuck,
         Permission::ConfirmOutcome,
@@ -897,6 +909,8 @@ fn every_permission_held() -> Vec<Permission> {
         Permission::EraseOverridingCitations,
         Permission::GrantRead,
         Permission::RevokeRead,
+        Permission::ReleaseHeld,
+        Permission::Takeover,
     ]);
     for permission in &all {
         match permission {
@@ -906,6 +920,7 @@ fn every_permission_held() -> Vec<Permission> {
             | Permission::CarryOnward
             | Permission::ActForUser
             | Permission::ReadOrderState
+            | Permission::ReadAdvertisedVersions
             | Permission::DecideStuck
             | Permission::MoveStuck
             | Permission::ConfirmOutcome
@@ -922,7 +937,9 @@ fn every_permission_held() -> Vec<Permission> {
             | Permission::EraseStatement
             | Permission::EraseOverridingCitations
             | Permission::GrantRead
-            | Permission::RevokeRead => {}
+            | Permission::RevokeRead
+            | Permission::ReleaseHeld
+            | Permission::Takeover => {}
         }
     }
     all
@@ -1084,6 +1101,20 @@ fn every_call() -> Vec<Call> {
         erasure_asked(&operator()),
         true,
     ));
+    // Releasing an order held since the state machine's restore (`T-030-06`): the deployment operator's permission.
+    calls.push(decide(
+        "release a held order".into(),
+        Permission::ReleaseHeld,
+        release_asked(&operator()),
+        true,
+    ));
+    // Taking over the providers' state journal (`T-031-11`): the deployment operator's permission of its own.
+    calls.push(decide(
+        "take over the state journal".into(),
+        Permission::Takeover,
+        takeover_asked(&operator()),
+        true,
+    ));
     // The operator's acceptance of a showing of its fault, decided under a permission of its own and never an effect
     // (`T-020-68`): no effect is tried on its permit or its refusal.
     let accepted = operators_acceptance(&operator());
@@ -1137,6 +1168,8 @@ fn every_call() -> Vec<Call> {
             order: id("ord-17"),
             segment: id("seg-2"),
             provider: id("bridge-pay"),
+            transaction: None,
+            amount: None,
         };
         request
     };
@@ -1255,6 +1288,32 @@ fn every_call() -> Vec<Call> {
                 "request": "req-state",
                 "reader": operator(),
                 "reads": {"kind": "order_state", "order": "ord-1"},
+                "at": "2026-11-10T09:00:00Z",
+            }))
+            .unwrap();
+            let mut policy = engine(Kept::world(), swept(holders));
+            let read = policy.check_read(&check).unwrap();
+            Ran {
+                answer: match read.outcome {
+                    ReadOutcome::Allowed {} => Answer::Permit {},
+                    ReadOutcome::Refused { class } => Answer::Refuse { class },
+                },
+                who: Some(last_entry(&policy.log).who),
+                ruled: policy.policy.1.ruled == 1,
+            }
+        }),
+    });
+
+    // The operator's read of the protocol versions providers advertise, for the cutover runner (`T-030-08`).
+    calls.push(Call {
+        name: "read the advertised versions".into(),
+        owner: Permission::ReadAdvertisedVersions,
+        caller: operator(),
+        run: Box::new(|holders| {
+            let check: ReadCheck = serde_json::from_value(json!({
+                "request": "req-versions",
+                "reader": operator(),
+                "reads": {"kind": "advertised_versions"},
                 "at": "2026-11-10T09:00:00Z",
             }))
             .unwrap();
@@ -1422,9 +1481,9 @@ fn every_call() -> Vec<Call> {
 #[test]
 fn each_permission_alone_allows_only_its_own_action() {
     let all = every_permission_held();
-    assert_eq!(all.len(), 44, "every permission of the register's");
+    assert_eq!(all.len(), 48, "every permission of the register's");
     let calls = every_call();
-    assert_eq!(calls.len(), 47, "every call a permission lets through");
+    assert_eq!(calls.len(), 51, "every call a permission lets through");
     for permission in &all {
         assert!(
             calls.iter().any(|c| &c.owner == permission),
@@ -2607,6 +2666,8 @@ fn reversal_is_asked_only_by_the_operator_or_cores_carrier() {
             order: id("ord-17"),
             segment: id("seg-2"),
             provider: id("bridge-pay"),
+            transaction: None,
+            amount: None,
         };
         request
     };
@@ -4098,7 +4159,7 @@ fn another_partys_login_listed_in_the_operator_role_is_refused_every_setting_and
             "{permission:?}"
         );
     }
-    assert_eq!(asked, 14 + 9, "every catalogue change and every setting");
+    assert_eq!(asked, 15 + 9, "every catalogue change and every setting");
     assert_eq!(
         policy.policy.1.ruled, 0,
         "none reached the deployment's policy"
@@ -4170,7 +4231,10 @@ impl crate::funds::Recorded for Blind {
 }
 
 impl crate::stuck::Receipted for Blind {
-    fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, crate::funds::ReadFailure> {
+    fn receipted(
+        &mut self,
+    ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, crate::funds::ReadFailure>
+    {
         self.0.receipted()
     }
 }
@@ -4608,5 +4672,649 @@ fn an_order_is_ended_and_a_fault_disputed_by_its_requester_or_the_operator_holdi
             Answer::Permit {},
             "{fixture}: the operator without the permission"
         );
+    }
+}
+
+/// A release of an order held since the state machine's restore (`T-030-06`), asked by `caller`.
+fn release_asked(caller: &Actor) -> DecisionRequest {
+    let mut request: DecisionRequest = valid!("decision-request-to-release-a-held-order");
+    request.request = id(&format!("req-release-{}", caller.acts.as_str()));
+    request.caller = caller.clone();
+    request
+}
+
+/// The deployment operator's login that the register lists for `release_held` is permitted to release an order Core
+/// holds since the state machine was restored from a backup that lacks it (`T-030-06`, the milestone reviewer's ruling
+/// of 2026-12-04): the decision is recorded with its actor and the request whole, the order and the hold's receipt
+/// with it, it reaches the deployment's policy, and the log takes the release's effect on its permit.
+// verifies: REQ-AUZ-1, NFR-6
+#[test]
+fn deployment_operator_with_the_release_permission_is_permitted_to_release_a_held_order() {
+    let asked = release_asked(&operator());
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register::holding(&operator(), &[Permission::ReleaseHeld]).of_the_operator(&operator()),
+    );
+    let decision = policy.decide(&asked).unwrap();
+    assert_eq!(decision.outcome, Answer::Permit {});
+    let entry = policy.log().entry_of(&decision).clone();
+    assert_eq!(entry.who, operator(), "recorded with its actor");
+    assert!(
+        matches!(&entry.what, What::Decide { request, .. } if request == &asked),
+        "recorded with the order and the hold's receipt"
+    );
+    assert_eq!(
+        policy.policy.1.ruled, 1,
+        "it reached the deployment's policy"
+    );
+    assert!(
+        policy
+            .log
+            .effect(&asked, decision.permit().unwrap())
+            .is_ok(),
+        "the release's effect rests on the permit"
+    );
+}
+
+/// Releasing a held order is the deployment operator's authority alone (`T-030-06`): the operator's login holding every
+/// other permission but this one, another of its logins, another party's login the register lists in the operator's
+/// role holding it, Core's own actor holding it, and a customer, a provider and a regulator holding it are each
+/// refused, before the deployment's policy is asked, and the log takes no effect; holding it permits nothing else.
+// verifies: REQ-AUZ-1
+#[test]
+fn release_of_a_held_order_is_refused_to_all_but_the_deployment_operators_login_holding_it() {
+    let every_other: Vec<Permission> = every_permission_held()
+        .into_iter()
+        .filter(|p| *p != Permission::ReleaseHeld)
+        .collect();
+    let outsider = actor(
+        "bridge-pay",
+        "bridge-pay-ops",
+        Role::Operator,
+        ActorKind::Person,
+    );
+    let others = [
+        outsider.clone(),
+        core(),
+        actor("cust-1", "cust-1", Role::Customer, ActorKind::Person),
+        actor(
+            "bridge-pay",
+            "bridge-pay",
+            Role::Provider,
+            ActorKind::Component,
+        ),
+        actor(
+            "fin-regulator",
+            "examiner-3",
+            Role::Regulator,
+            ActorKind::Person,
+        ),
+    ];
+    let mut register = Register::holding(&operator(), &every_other)
+        .listing(&outsider)
+        .listing(&operator())
+        .of_the_operator(&operator());
+    for other in &others {
+        register = register.and_holding(other, &[Permission::ReleaseHeld]);
+    }
+    let mut policy = engine(Kept::with_a_decision_record(), register);
+    let other_login = actor("operator", "op-login-9", Role::Operator, ActorKind::Person);
+    for caller in [operator(), other_login].iter().chain(&others) {
+        let decision = policy.decide(&release_asked(caller)).unwrap();
+        assert_eq!(decision.outcome, NOT_PERMITTED, "{caller:?}");
+        assert_eq!(
+            policy.log.effect(&release_asked(caller), forged(&decision)),
+            no_permitting_decision(),
+            "{caller:?}"
+        );
+    }
+    assert_eq!(
+        policy.policy.1.ruled, 0,
+        "none reached the deployment's policy"
+    );
+
+    // The permission to release allows nothing else.
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register::holding(&operator(), &[Permission::ReleaseHeld]).of_the_operator(&operator()),
+    );
+    for (permission, request) in every_permission(&operator()) {
+        assert_eq!(
+            policy.decide(&request).unwrap().outcome,
+            NOT_PERMITTED,
+            "{permission:?}"
+        );
+    }
+}
+
+fn takeover_asked(caller: &Actor) -> DecisionRequest {
+    let mut request: DecisionRequest = valid!("decision-request-to-take-over-the-state-journal");
+    request.request = id(&format!("req-takeover-{}", caller.acts.as_str()));
+    request.caller = caller.clone();
+    request
+}
+
+/// The deployment operator's login that the register lists for `takeover` is permitted to take over the providers'
+/// state journal (`T-031-11`, the milestone reviewer's ruling of 2026-12-07): the decision is recorded with its actor
+/// and the request whole, the copy and both terms with it, and the log takes the takeover's effect on its permit.
+// verifies: REQ-AUZ-1, NFR-6
+#[test]
+fn deployment_operator_with_the_takeover_permission_is_permitted_to_take_over_the_state_journal() {
+    let asked = takeover_asked(&operator());
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register::holding(&operator(), &[Permission::Takeover]).of_the_operator(&operator()),
+    );
+    let decision = policy.decide(&asked).unwrap();
+    assert_eq!(decision.outcome, Answer::Permit {});
+    let entry = policy.log().entry_of(&decision).clone();
+    assert_eq!(entry.who, operator(), "recorded with its actor");
+    assert!(
+        matches!(&entry.what, What::Decide { request, .. } if request == &asked),
+        "recorded with the copy and both terms"
+    );
+    assert!(
+        policy
+            .log
+            .effect(&asked, decision.permit().unwrap())
+            .is_ok(),
+        "the takeover's effect rests on the permit"
+    );
+}
+
+/// A takeover is the deployment operator's authority alone, and no other grant implies it (`T-031-11`): the operator's
+/// login holding every other permission, another of its logins, another party's login the register lists in the
+/// operator's role holding it, Core's own actor, a customer, a provider and a regulator holding it are each refused
+/// before the deployment's policy is asked, and the log takes no effect; holding it permits nothing else.
+// verifies: REQ-AUZ-1
+#[test]
+fn takeover_is_refused_to_all_but_the_deployment_operators_login_holding_it() {
+    let every_other: Vec<Permission> = every_permission_held()
+        .into_iter()
+        .filter(|p| *p != Permission::Takeover)
+        .collect();
+    let outsider = actor(
+        "bridge-pay",
+        "bridge-pay-ops",
+        Role::Operator,
+        ActorKind::Person,
+    );
+    let others = [
+        outsider.clone(),
+        core(),
+        actor("cust-1", "cust-1", Role::Customer, ActorKind::Person),
+        actor(
+            "bridge-pay",
+            "bridge-pay",
+            Role::Provider,
+            ActorKind::Component,
+        ),
+        actor(
+            "fin-regulator",
+            "examiner-3",
+            Role::Regulator,
+            ActorKind::Person,
+        ),
+    ];
+    let mut register = Register::holding(&operator(), &every_other)
+        .listing(&outsider)
+        .listing(&operator())
+        .of_the_operator(&operator());
+    for other in &others {
+        register = register.and_holding(other, &[Permission::Takeover]);
+    }
+    let mut policy = engine(Kept::with_a_decision_record(), register);
+    let other_login = actor("operator", "op-login-9", Role::Operator, ActorKind::Person);
+    for caller in [operator(), other_login].iter().chain(&others) {
+        let decision = policy.decide(&takeover_asked(caller)).unwrap();
+        assert_eq!(decision.outcome, NOT_PERMITTED, "{caller:?}");
+        assert_eq!(
+            policy
+                .log
+                .effect(&takeover_asked(caller), forged(&decision)),
+            no_permitting_decision(),
+            "{caller:?}"
+        );
+    }
+    assert_eq!(
+        policy.policy.1.ruled, 0,
+        "none reached the deployment's policy"
+    );
+
+    // The permission to take over allows nothing else.
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register::holding(&operator(), &[Permission::Takeover]).of_the_operator(&operator()),
+    );
+    for (permission, request) in every_permission(&operator()) {
+        assert_eq!(
+            policy.decide(&request).unwrap().outcome,
+            NOT_PERMITTED,
+            "{permission:?}"
+        );
+    }
+}
+
+/// The request that `caller` end the fixtures' order `ord-17`.
+fn end_asked(caller: &Actor) -> DecisionRequest {
+    let mut request: DecisionRequest = valid!("decision-request-to-end-an-order");
+    request.request = id(&format!("req-end-{}", caller.acts.as_str()));
+    request.caller = caller.clone();
+    request
+}
+
+/// Core's own actor ends an order the log shows refused by the route guard and never moved, once its wait is over, and
+/// the decision is recorded with Core as its actor (`REQ-ORD-12`, `REQ-ORD-4`). It reached the deployment's policy.
+// verifies: REQ-ORD-12, REQ-AUZ-1
+#[test]
+fn core_ends_an_order_the_log_shows_refused_and_unmoved_past_its_wait() {
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register {
+            refused_unmoved: vec![id("ord-17")],
+            ..Register::holding(&core(), &[Permission::CarryOnward])
+        },
+    );
+    let decision = policy.decide(&end_asked(&core())).unwrap();
+    assert_eq!(decision.outcome, Answer::Permit {});
+    assert_eq!(
+        policy.log().entry_of(&decision).who,
+        core(),
+        "recorded with its actor"
+    );
+    assert_eq!(
+        policy.policy.1.ruled, 1,
+        "it reached the deployment's policy"
+    );
+}
+
+/// Core is refused the end whenever the log doesn't show all of it: the order not refused, still inside its wait, or
+/// moved (a withdrawal logged, answered or not): each is the source's no. And Core's login the register doesn't list
+/// for carrying onward is refused, whatever the log shows.
+// verifies: REQ-ORD-12, REQ-ORD-1
+#[test]
+fn core_is_refused_the_end_unless_the_log_shows_it_refused_unmoved_and_past_its_wait() {
+    // The source says no: nothing refused, inside the wait, or a move logged.
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register::holding(&core(), &[Permission::CarryOnward]),
+    );
+    assert_eq!(
+        policy.decide(&end_asked(&core())).unwrap().outcome,
+        NOT_PERMITTED
+    );
+    // The log shows it all, and Core's login isn't listed for carrying the order on.
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register {
+            refused_unmoved: vec![id("ord-17")],
+            ..Register::default()
+        },
+    );
+    assert_eq!(
+        policy.decide(&end_asked(&core())).unwrap().outcome,
+        NOT_PERMITTED
+    );
+    // The log shows it all of another order.
+    let mut policy = engine(
+        Kept::with_a_decision_record(),
+        Register {
+            refused_unmoved: vec![id("ord-99")],
+            ..Register::holding(&core(), &[Permission::CarryOnward])
+        },
+    );
+    assert_eq!(
+        policy.decide(&end_asked(&core())).unwrap().outcome,
+        NOT_PERMITTED
+    );
+}
+
+/// The Core arm is Core's alone: a customer that isn't the order's requester, an operator's login without the
+/// permission to end, and every other role are refused though the log shows the order refused and unmoved past its wait,
+/// and though the register lists them for carrying onward (`REQ-AUZ-1`).
+// verifies: REQ-AUZ-1, REQ-ORD-12
+#[test]
+fn nobody_but_core_rides_the_core_arm_of_the_end() {
+    for caller in [
+        customer("cust-9"),
+        operator(),
+        actor(
+            "provider-1",
+            "provider-1",
+            Role::Provider,
+            ActorKind::Component,
+        ),
+        actor(
+            "regulator-1",
+            "regulator-1",
+            Role::Regulator,
+            ActorKind::Person,
+        ),
+    ] {
+        let mut policy = engine(
+            Kept::with_a_decision_record(),
+            Register {
+                refused_unmoved: vec![id("ord-17")],
+                ..Register::holding(&caller, &[Permission::CarryOnward])
+            },
+        );
+        assert_eq!(
+            policy.decide(&end_asked(&caller)).unwrap().outcome,
+            NOT_PERMITTED,
+            "{caller:?}"
+        );
+    }
+}
+
+/// Core's end of an order, through the real [`CoreSources`] and the engine: the order history is a log of entries the
+/// test holds, read as the assembly reads it; every other source is the register's.
+mod core_end {
+    use super::*;
+    use crate::core_sources::{
+        AcceptedAdvertisements, CoreSources, DeploymentRegisters, LogEntries,
+    };
+    use crate::funds::ReadFailure;
+    use rutent_contracts::core_internal::{
+        OrderRefusalClass, Receipt, TimeSource, VerifiedEntry, VerifiedKind, When,
+    };
+
+    /// The order history, as the sources read it.
+    struct History(Vec<(Receipt, Entry)>);
+
+    impl LogEntries for History {
+        fn read<T>(
+            &mut self,
+            read: impl FnOnce(&[(Receipt, Entry)]) -> T,
+        ) -> Result<T, ReadFailure> {
+            Ok(read(&self.0))
+        }
+    }
+
+    struct NoAdvertisements;
+
+    impl AcceptedAdvertisements for NoAdvertisements {
+        fn accepted(
+            &mut self,
+            _: &Id,
+        ) -> Result<Option<crate::core_sources::AcceptedAdvertisement>, ReadFailure> {
+            Ok(None)
+        }
+    }
+
+    struct NoRegisters;
+
+    impl DeploymentRegisters for NoRegisters {
+        fn registered(&mut self, _: &crate::core_sources::Registered<'_>) -> Reply<Said> {
+            Reply::Missing
+        }
+    }
+
+    /// The register for what it holds, and Core's own sources, read from the history, for the end's one.
+    struct Composed {
+        register: Register,
+        history: Vec<(Receipt, Entry)>,
+    }
+
+    impl Sources for Composed {
+        fn supply(&mut self, need: &Need) -> Reply<Said> {
+            if matches!(need.from, Source::RefusedUnmoved { .. }) {
+                CoreSources::new(History(self.history.clone()), NoAdvertisements, NoRegisters)
+                    .supply(need)
+            } else {
+                self.register.supply(need)
+            }
+        }
+    }
+
+    fn receipt(index: u64) -> Receipt {
+        serde_json::from_value(json!({
+            "log": "log-1", "index": index,
+            "entry": {"algorithm": "sha-256", "value": "0".repeat(64)},
+        }))
+        .expect("a receipt")
+    }
+
+    /// An entry Core wrote at `at`.
+    fn entry(what: rutent_contracts::core_internal::What, at: &str) -> Entry {
+        Entry::Verified(VerifiedEntry {
+            kind: VerifiedKind::Verified,
+            who: core(),
+            what,
+            when: When {
+                at: Timestamp::new(at).expect("a time"),
+                source: TimeSource::CoreClock,
+            },
+            outcome: rutent_contracts::core_internal::Outcome::Observed {},
+        })
+    }
+
+    /// The fixtures' `ord-17` is asked ended at 09:00.
+    /// A refusal old enough that its wait is over, and one still inside it.
+    const OLD: &str = "2026-11-10T08:30:00Z";
+    const FRESH: &str = "2026-11-10T08:50:00Z";
+
+    fn refusal(class: OrderRefusalClass, at: &str) -> Entry {
+        entry(
+            rutent_contracts::core_internal::What::OrderRefusal {
+                request: id("req-1"),
+                order: Some(id("ord-17")),
+                class,
+            },
+            at,
+        )
+    }
+
+    fn guard_refusal(at: &str) -> Entry {
+        refusal(OrderRefusalClass::NoRouteRightNow, at)
+    }
+
+    /// A `move_value` effect of `ord-17`: the fixture's, which moves value on a permit.
+    fn moved() -> Entry {
+        let effect: rutent_contracts::core_internal::Effect =
+            valid!("effect-moving-value-on-a-permit");
+        entry(
+            rutent_contracts::core_internal::What::Effect {
+                action: effect.action,
+                decision: effect.decision,
+            },
+            OLD,
+        )
+    }
+
+    /// A fixture entry with the order it names renamed to `ord-17`.
+    fn named_17(name: &str, renames: &[(&str, &str)]) -> Entry {
+        let path = format!(
+            "{}/../../contracts/core-internal/fixtures/valid/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let mut text = std::fs::read_to_string(path).unwrap();
+        for (from, to) in renames {
+            text = text.replace(&format!("\"{from}\""), &format!("\"{to}\""));
+        }
+        serde_json::from_str(&text).expect("an entry")
+    }
+
+    /// What the engine answers to `caller`'s request to end `ord-17`, over `history`.
+    fn ending(caller: &Actor, history: Vec<Entry>) -> Answer {
+        let history = history
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| (receipt(i as u64), e))
+            .collect();
+        let mut policy = Engine::with_policy(
+            Kept::with_a_decision_record(),
+            Permits::default(),
+            Composed {
+                register: Register::holding(caller, &[Permission::CarryOnward]),
+                history,
+            },
+        );
+        policy.reopen();
+        policy.decide(&end_asked(caller)).unwrap().outcome
+    }
+
+    /// The control: refused by the guard, past its wait, nothing moved: Core's own actor may end it.
+    // verifies: REQ-ORD-12
+    #[test]
+    fn core_ends_an_order_the_guard_refused_past_its_wait_and_nothing_moved() {
+        assert_eq!(ending(&core(), vec![guard_refusal(OLD)]), Answer::Permit {});
+    }
+
+    /// Only the refusal missing: the other two conditions (no move, the end at any time) hold.
+    // verifies: REQ-ORD-12
+    #[test]
+    fn core_is_refused_the_end_of_an_order_no_refusal_of_which_is_logged() {
+        assert_eq!(ending(&core(), vec![]), NOT_PERMITTED);
+        // Another class of refusal is no refusal by the guard.
+        assert_eq!(
+            ending(
+                &core(),
+                vec![refusal(OrderRefusalClass::DestinationOwnerChanged, OLD)]
+            ),
+            NOT_PERMITTED
+        );
+    }
+
+    /// Only the wait not over: refused by the guard, nothing moved, and the refusal is fresh.
+    // verifies: REQ-ORD-12
+    #[test]
+    fn core_is_refused_the_end_of_an_order_still_inside_its_wait() {
+        assert_eq!(ending(&core(), vec![guard_refusal(FRESH)]), NOT_PERMITTED);
+        // An older refusal of another class doesn't start the wait: the guard's own is what counts.
+        assert_eq!(
+            ending(
+                &core(),
+                vec![
+                    refusal(OrderRefusalClass::DestinationOwnerChanged, OLD),
+                    guard_refusal(FRESH)
+                ]
+            ),
+            NOT_PERMITTED
+        );
+    }
+
+    /// Only a move logged: refused by the guard, past its wait. A `move_value` effect logged and never answered may have
+    /// sent value, so it forbids the end.
+    // verifies: REQ-ORD-1, REQ-ORD-12
+    #[test]
+    fn core_is_refused_the_end_of_an_order_a_withdrawal_of_which_is_logged_and_unanswered() {
+        assert_eq!(
+            ending(&core(), vec![moved(), guard_refusal(OLD)]),
+            NOT_PERMITTED
+        );
+        // A move of another order's value doesn't forbid it.
+        let other: rutent_contracts::core_internal::Effect =
+            serde_json::from_str(&std::fs::read_to_string(format!(
+                "{}/../../contracts/core-internal/fixtures/valid/effect-moving-value-on-a-permit.json",
+                env!("CARGO_MANIFEST_DIR")
+            )).unwrap().replace("ord-17", "ord-99")).unwrap();
+        let elsewhere = entry(
+            rutent_contracts::core_internal::What::Effect {
+                action: other.action,
+                decision: other.decision,
+            },
+            OLD,
+        );
+        assert_eq!(
+            ending(&core(), vec![elsewhere, guard_refusal(OLD)]),
+            Answer::Permit {}
+        );
+    }
+
+    /// The withdrawal answered done: its result is logged after it. It is as moved as one unanswered, and would be
+    /// permitted only by a reading that forbids "unanswered" moves alone.
+    // verifies: REQ-ORD-1, REQ-ORD-12
+    #[test]
+    fn core_is_refused_the_end_of_an_order_a_withdrawal_of_which_was_answered_done() {
+        assert_eq!(
+            ending(
+                &core(),
+                vec![
+                    moved(),
+                    entry(
+                        rutent_contracts::core_internal::What::Result { effect: receipt(0) },
+                        OLD
+                    ),
+                    guard_refusal(OLD)
+                ]
+            ),
+            NOT_PERMITTED
+        );
+    }
+
+    /// The wait counts from the first guard refusal after the order's latest acceptance: refused long ago (before the
+    /// customer accepted), accepted, and refused again just now, the order is still inside its wait, and Core is refused the
+    /// end.
+    // verifies: REQ-ORD-12
+    #[test]
+    fn core_is_refused_the_end_of_an_order_refused_again_just_after_its_acceptance() {
+        let accepted = named_17(
+            "verified-entry-of-an-acceptance-given-on-a-deposit",
+            &[("ord-23", "ord-17")],
+        );
+        assert_eq!(
+            ending(
+                &core(),
+                vec![guard_refusal(OLD), accepted.clone(), guard_refusal(FRESH)]
+            ),
+            NOT_PERMITTED
+        );
+        // The control: the same refusal, after the wait, is the end's.
+        assert_eq!(
+            ending(&core(), vec![accepted, guard_refusal(OLD)]),
+            Answer::Permit {}
+        );
+    }
+
+    /// A person claiming Core's role, the log showing all three conditions: refused. The kind a login states is the
+    /// register's to bind, and the arm doesn't rely on it: Core's own actor is a component.
+    // verifies: REQ-AUZ-1, REQ-ORD-12
+    #[test]
+    fn a_person_claiming_the_core_role_is_refused_the_end() {
+        let person = actor("rutent", "core-orch", Role::Core, ActorKind::Person);
+        assert_eq!(ending(&person, vec![guard_refusal(OLD)]), NOT_PERMITTED);
+    }
+
+    /// An order a deposit opened holds the value that arrived: Core never ends it, whatever its guard refused.
+    // verifies: REQ-ORD-43, REQ-ORD-12
+    #[test]
+    fn core_never_ends_an_order_a_deposit_opened() {
+        let arrival = named_17(
+            "verified-entry-of-an-arrival-naming-its-holder",
+            &[("ord-24", "ord-17")],
+        );
+        assert_eq!(
+            ending(&core(), vec![arrival, guard_refusal(OLD)]),
+            NOT_PERMITTED
+        );
+    }
+
+    /// A linked order holds the value the first order handed on: by a reserve start, a holding's withdrawal, or the
+    /// first order's input handing on to it. Core never ends it.
+    // verifies: REQ-ORD-43, REQ-ORD-12
+    #[test]
+    fn core_never_ends_a_linked_order_value_was_handed_to() {
+        // The fixtures name the first order `ord-1` and the linked one `ord-2`: ours is the linked.
+        let swap_1 = [("ord-2", "ord-17")];
+        for (what, held) in [
+            (
+                "reserve start",
+                named_17("verified-entry-of-a-reserve-start", &swap_1),
+            ),
+            (
+                "holding withdrawal",
+                named_17("verified-entry-of-a-holding-withdrawal", &swap_1),
+            ),
+            (
+                "handed-on input",
+                named_17("verified-entry-of-a-recorded-input-handed-on", &swap_1),
+            ),
+        ] {
+            assert_eq!(
+                ending(&core(), vec![held, guard_refusal(OLD)]),
+                NOT_PERMITTED,
+                "{what}"
+            );
+        }
     }
 }

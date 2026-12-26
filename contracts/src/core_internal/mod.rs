@@ -76,6 +76,7 @@
 //! so they could name these types; a source check in `tools/boundary-check` fails if any of them names
 //! `core_internal` at all (`DEC-2`).
 
+mod append_only;
 mod attribution;
 pub mod calls;
 mod check;
@@ -85,20 +86,25 @@ mod types;
 
 #[cfg(feature = "rule-switches")]
 pub use crate::rule_switch::without_rule;
+pub use append_only::{AppendOnly, Frozen, cloned_to_grow, frozen_while_viewed};
 pub use attribution::{
     IN_A_ROLE_ITS_MAKER_DOES_NOT_HOLD, STATED_WITHOUT_ITS_KEPT_BYTES, attribute,
     granted_advertising_keys, release_statement_keys, revoked_before_receipt,
 };
 pub use relations::{
-    Answers, CLOSING_RELATIONS, Cite, Cites, DeploymentOperator, History, Match, Quantifier,
-    RELATIONS, Relation, STATED_RELATIONS, StatedCiting, Through, VerifiedCiting, admit_entry,
-    covers,
+    Answers, CLOSING_RELATIONS, Cite, Cites, DeploymentOperator, History, HistoryIndex,
+    INDEX_OF_ANOTHER_HISTORY, Index, IndexRead, Match, Places, Quantifier, RELATIONS, Relation,
+    STATED_RELATIONS, StatedCiting, Through, VerifiedCiting, admit_entry, admit_indexed, covers,
+    entries_weighed, order_of,
 };
-pub use standing::{holder_of_the_order, resting_node, state_machine_takes};
+pub use standing::{
+    REFUSED_UNMOVED_WAIT_SECONDS, holder_of_the_order, refused_and_unmoved_past_its_wait,
+    resting_node, state_machine_takes,
+};
 pub use types::*;
 
 /// The contract's version: the first `## ` heading of `contracts/core-internal/CHANGELOG.md`.
-pub const VERSION: &str = "1.0.0";
+pub const VERSION: &str = "6.0.0";
 
 /// A rule of the contract that a value breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]

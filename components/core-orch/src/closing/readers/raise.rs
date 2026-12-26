@@ -106,6 +106,85 @@ impl Raised {
         first.map(|()| appended)
     }
 
+    /// Tells the operator that `network`'s reader started again (`T-030-17b`): a raise citing the listing it passed
+    /// under, appended before the network is listed again, so the log never shows it started while Core held it off,
+    /// nor on while the log still says it failed. Answers the raise's receipt. `history` is the log as the caller read it
+    /// before the call, shared by a caller that tells several networks in one pass: the raise's id and the last raise
+    /// read are each of the network's own, which no other network's raise in the same pass changes.
+    ///
+    /// # Errors
+    ///
+    /// The append the log refused or couldn't take now, or that the log holds no listing of the network: the caller
+    /// keeps the network unlisted and tries again.
+    pub fn started(
+        history: &[(Receipt, Entry)],
+        network: &str,
+        desk: RaiseDesk<'_>,
+    ) -> Result<Receipt, AppendFailure> {
+        let RaiseDesk {
+            log,
+            clock,
+            operator,
+            core,
+            ..
+        } = desk;
+        let listing = listing_of(history, network).ok_or(AppendFailure::Refused(Violation(
+            "the log holds a listing of the network",
+        )))?;
+        let at = clock
+            .now()
+            .timestamp()
+            .ok_or(AppendFailure::Refused(Violation(
+                "Core's clock reads a time a timestamp can hold",
+            )))?;
+        let before = history
+            .iter()
+            .filter(|(_, e)| {
+                matches!(e, Entry::Verified(VerifiedEntry {
+                    what: What::Raise { raise },
+                    ..
+                }) if matches!(&raise.difference,
+                    Difference::ReaderStarted { network: n } if n.as_str() == network))
+            })
+            .count();
+        let raise = Raise {
+            raise: Id::new(format!("reader-started-{network}-{}", before + 1))
+                .ok_or(AppendFailure::Refused(Violation("a raise's id is an id")))?,
+            difference: Difference::ReaderStarted {
+                network: Id::new(network)
+                    .ok_or(AppendFailure::Refused(Violation("a network is an id")))?,
+            },
+            cites: vec![listing],
+            at,
+        };
+        raise.check().map_err(AppendFailure::Refused)?;
+        let delivered = matches!(operator.raise(&raise), Delivery::Delivered);
+        let outcome = if delivered {
+            Outcome::Done {}
+        } else {
+            Outcome::Failed {}
+        };
+        append(log, &built(core, &raise, outcome)?)
+    }
+
+    /// Whether the log's last raise about `network` says its reader didn't start: the network passed since, or will,
+    /// and the log doesn't yet say so.
+    pub fn says_not_started(history: &[(Receipt, Entry)], network: &str) -> bool {
+        history.iter().rev().find_map(|(_, e)| match e {
+            Entry::Verified(VerifiedEntry {
+                what: What::Raise { raise },
+                ..
+            }) => match &raise.difference {
+                Difference::ReaderNotStarted { network: n, .. } if n.as_str() == network => {
+                    Some(true)
+                }
+                Difference::ReaderStarted { network: n } if n.as_str() == network => Some(false),
+                _ => None,
+            },
+            _ => None,
+        }) == Some(true)
+    }
+
     /// Whether `network` is raised in the spell now running.
     pub fn is_raised(&self, network: &str) -> bool {
         self.networks.contains(network)
@@ -115,7 +194,11 @@ impl Raised {
 /// Why `network` didn't start, as the raise names it: `None` for one not checked yet.
 pub fn reason(why: &NotStarted) -> Option<ReaderNotStarted> {
     Some(match why {
-        NotStarted::ListingBreaksItsRules => ReaderNotStarted::ListingBreaksItsRules,
+        // A light client's network with `confirmations` set, or a pool's reader declaring another depth than them,
+        // breaks its rules as its listing and settings stand.
+        NotStarted::ListingBreaksItsRules
+        | NotStarted::ConfirmationsOnALightClient
+        | NotStarted::OtherDepth => ReaderNotStarted::ListingBreaksItsRules,
         NotStarted::OtherIdentity => ReaderNotStarted::OtherIdentity,
         NotStarted::OtherTrust => ReaderNotStarted::OtherTrust,
         NotStarted::Unchecked => return None,
@@ -126,7 +209,10 @@ pub fn reason(why: &NotStarted) -> Option<ReaderNotStarted> {
                 ReaderNotStarted::Unreachable
             }
             Unreadable::NoAnswer => ReaderNotStarted::NoAnswer,
-            Unreadable::Malformed | Unreadable::Unstated => ReaderNotStarted::Malformed,
+            Unreadable::Malformed
+            | Unreadable::Unstated
+            | Unreadable::Ambiguous(_)
+            | Unreadable::NotCanonical => ReaderNotStarted::Malformed,
             Unreadable::NotSigned => ReaderNotStarted::NotSigned,
             Unreadable::Refused(_) => ReaderNotStarted::Refused,
             Unreadable::Reader(_) => ReaderNotStarted::ReaderUnreadable,

@@ -10,25 +10,31 @@
 //!   destination, every redirect checked, the name resolved once per connection and every address it gives held to
 //!   the public ranges (`B-17`), TLS verified for the declared name and never downgraded (`B-18`), and one record per
 //!   call, refused ones included. The host hands the reader a body only where at least the pool's quorum of the
-//!   endpoints asked answered it and no other body reached the quorum ([`rutent_contracts::reader::LEAST_QUORUM`] at
-//!   least).
+//!   endpoints asked agreed on it and no other body reached the quorum ([`rutent_contracts::reader::LEAST_QUORUM`] at
+//!   least). They agree on the fields the reader reads, each in its canonical form, not on their whole answers, and
+//!   the body is those fields alone (the private `agreement` module, `T-031-10`).
 //! - **A light client**: its peers are discovered, so its rule is per protocol and port, not
 //!   per address, with a cap on the connections it holds. The egress layer has no session interface (its
 //!   [`rutent_prov::egress::Connector`] makes one request and one answer), so the host opens the connection itself
 //!   with the layer's parts: the name resolved once through its [`rutent_prov::egress::NameResolver`], every address
 //!   held to the public ranges, and the TCP connection opened by its [`rutent_prov::egress::Dialer`] to the address
-//!   checked. It relays bytes; the light client speaks its own protocol, and its own handshake authenticates its peers.
+//!   checked. It relays bytes both ways, as a stream (`T-031-02` part 6): what the reader sends is written as it
+//!   comes, and what a peer gives is handed to the reader as it arrives, by a thread of the connection's own, with no
+//!   more than [`RELAY_WINDOW`] bytes of a connection waiting for the reader at once, so a reader that falls behind
+//!   holds its peers back through TCP's own flow control rather than the host's memory. The light client speaks its
+//!   own protocol, and its own handshake authenticates its peers.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream};
-use std::num::NonZeroU16;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream};
+use std::num::{NonZeroU16, NonZeroU32};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 use rutent_contracts::module_interface::{
     Addresses, Declaration, Destination, Host, Identifier, Name, Outside, OutsideOperation,
-    PublicAddresses, SPECIAL_PURPOSE, Sandboxed, Scheme, Time,
+    PublicAddresses, SPECIAL_PURPOSE, Sandboxed, Scheme, StateBounds, Time,
 };
 use rutent_contracts::reader::{TrustRule, VERSION};
 use rutent_prov::egress::{
@@ -37,6 +43,7 @@ use rutent_prov::egress::{
     ThreadedResolver, TlsConnector,
 };
 
+use crate::agreement::{Compared, compared};
 use crate::config::{Protocol, ReaderConfig};
 use crate::records::{CallRecord, CallRecords, ConnectionOutcome, ConnectionRecord, ToRecords};
 use crate::time::now_rfc3339;
@@ -45,11 +52,96 @@ use crate::wire::{OpenResult, ReceiveResult, RpcResult};
 /// The one outside operation of a reader's running declaration: reading its network.
 const READ: &str = "read";
 
-/// How long the host waits for the first byte a connection gives after a send.
-const RECEIVE_WAIT: Duration = Duration::from_millis(2_000);
-
-/// The most bytes one receive hands the reader.
+/// The most bytes one [`crate::wire::ToReader::Received`] hands the reader.
 const RECEIVE_MAX: usize = 64 * 1024;
+
+/// The most bytes of one connection relayed towards the reader and not yet handed to its writer: past it, the
+/// connection's thread stops reading its peer until the worker catches up.
+pub const RELAY_WINDOW: usize = 4 * RECEIVE_MAX;
+
+/// Where a connection's thread hands what its peer gave: the connection's number, and the bytes or its end.
+pub(crate) type Relay = Arc<dyn Fn(u64, ReceiveResult) + Send + Sync>;
+
+/// The bytes of one connection relayed and not yet handed to the reader's writer, and whether it is closed.
+#[derive(Default)]
+struct Window {
+    state: Mutex<(usize, bool)>,
+    moved: Condvar,
+}
+
+impl Window {
+    /// Counts `n` bytes in, once fewer than [`RELAY_WINDOW`] wait: false if the connection was closed meanwhile.
+    fn take(&self, n: usize) -> bool {
+        let Ok(mut state) = self.state.lock() else {
+            return false;
+        };
+        while state.0 >= RELAY_WINDOW && !state.1 {
+            state = match self.moved.wait(state) {
+                Ok(state) => state,
+                Err(_) => return false,
+            };
+        }
+        state.0 += n;
+        !state.1
+    }
+
+    /// Counts `n` bytes out: the worker has handed them to the reader's writer.
+    fn give(&self, n: usize) {
+        if let Ok(mut state) = self.state.lock() {
+            state.0 = state.0.saturating_sub(n);
+            self.moved.notify_all();
+        }
+    }
+
+    /// Marks it closed, and wakes its thread.
+    fn close(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.1 = true;
+            self.moved.notify_all();
+        }
+    }
+}
+
+/// An open connection: the stream the host writes to, and the window its thread reads under.
+struct Connection {
+    stream: TcpStream,
+    window: Arc<Window>,
+}
+
+impl Connection {
+    /// Ends it both ways: its thread's read returns, and the thread ends without relaying anything more.
+    fn end(&self) {
+        self.window.close();
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+/// What a connection's thread runs: reads its peer and relays what it gives, until the peer closes, the read fails or
+/// the host closes it.
+fn relay_from(mut stream: TcpStream, conn: u64, window: &Window, relay: &Relay) {
+    let mut buffer = vec![0u8; RECEIVE_MAX];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) | Err(_) => {
+                if window.take(0) {
+                    relay(conn, ReceiveResult::Closed);
+                }
+                return;
+            }
+            Ok(n) => {
+                if !window.take(n) {
+                    return;
+                }
+                relay(
+                    conn,
+                    ReceiveResult::Bytes {
+                        bytes: buffer[..n].to_vec(),
+                    },
+                );
+            }
+        }
+    }
+}
 
 /// The network the host reaches for its readers: the egress layer's name resolver and connector, and the dialer a
 /// light client's connections are opened through. Each is shared by every reader; each reader's own rule is held by
@@ -62,6 +154,10 @@ pub struct Network {
     pub connector: Arc<dyn Connector + Send + Sync>,
     /// Opens a light client's TCP connection to a checked address.
     pub dialer: Arc<dyn Dialer + Send + Sync>,
+    /// The exact addresses a test profile's dialer maps (`HostConfig::sim_dial`, `T-030-02`), which the special-purpose
+    /// refusal lets through, since the dialer never takes them off the host: none on a production host, which refuses
+    /// `sim_dial` at start.
+    pub mapped: Vec<SocketAddr>,
 }
 
 impl core::fmt::Debug for Network {
@@ -79,6 +175,7 @@ impl Network {
             resolver: Arc::new(ThreadedResolver::new(SystemResolver)),
             connector: Arc::new(TlsConnector::new(rpc_roots_pem)?),
             dialer: Arc::new(DirectDialer),
+            mapped: Vec::new(),
         })
     }
 }
@@ -101,8 +198,17 @@ pub(crate) struct ReaderEgress {
     egress: Egress<Arc<dyn NameResolver + Send + Sync>, Arc<dyn Connector + Send + Sync>>,
     network: Network,
     records: Arc<dyn CallRecords>,
-    connections: BTreeMap<u64, TcpStream>,
+    connections: BTreeMap<u64, Connection>,
     next_connection: u64,
+    /// Openings handed to the dialing pool and not yet answered: they count towards the reader's cap with the open
+    /// connections, so a reader can't have more than the cap in flight whatever its peers' speed.
+    pending: usize,
+    /// The fixed set of threads that resolve and connect for this reader's process, started with its first opening and
+    /// dropped when the process is gone.
+    pool: Option<Pool>,
+    /// Set when the process the openings on the pool were asked by is gone: they that haven't begun are given up, none
+    /// is dialled for a reader that has moved on.
+    cancelled: Arc<AtomicBool>,
 }
 
 /// An endpoint of a pool as the egress layer reaches it, or `None` if the text names none.
@@ -140,6 +246,9 @@ fn declaration(config: &ReaderConfig) -> Option<Declaration> {
             host: Host::new(endpoint.host)?,
             port: NonZeroU16::new(endpoint.port)?,
             addresses: Addresses::Public(PublicAddresses::Public),
+            // A reader's connection is relayed as a stream, never as a response body handed over whole: the cap a
+            // declaration now carries is the relay window the connection already holds.
+            response_cap_bytes: NonZeroU32::new(u32::try_from(RELAY_WINDOW).ok()?)?,
         });
     }
     Some(Declaration {
@@ -158,6 +267,11 @@ fn declaration(config: &ReaderConfig) -> Option<Declaration> {
             destinations,
             secrets: Vec::new(),
             calls: Vec::new(),
+            sensitive_response_headers: Vec::new(),
+            state: StateBounds {
+                max_keys: 0,
+                max_bytes: 0,
+            },
             statement_key: config.statement_key.clone(),
         },
     })
@@ -200,12 +314,25 @@ impl ReaderEgress {
             records,
             connections: BTreeMap::new(),
             next_connection: 1,
+            pending: 0,
+            pool: None,
+            cancelled: Arc::new(AtomicBool::new(false)),
         })
     }
 
-    /// Drops every connection the reader held: its process is gone.
+    /// Ends every connection the reader held: its process is gone.
     pub(crate) fn reset(&mut self) {
-        self.connections.clear();
+        for connection in std::mem::take(&mut self.connections).into_values() {
+            connection.end();
+        }
+        // The openings still on the pool belong to a reader that is gone: the ones being dialled finish, record
+        // themselves, and their answers are dropped by the worker (another generation); the ones still waiting for a
+        // thread are given up without a connection. The next reader gets a pool of its own, so none of them stands in
+        // its way, and none is counted against its cap.
+        self.cancelled.store(true, Ordering::SeqCst);
+        self.cancelled = Arc::new(AtomicBool::new(false));
+        self.pool = None;
+        self.pending = 0;
     }
 
     /// When a call for `serving` is given up: its own bound, or the end of the phase it serves, whichever is first.
@@ -214,7 +341,8 @@ impl ReaderEgress {
         Some(serving.until.map_or(own, |until| until.min(own)))
     }
 
-    /// Sends `body` to each endpoint named, through the egress layer, and gives what at least the quorum agreed on.
+    /// Sends `body` to each endpoint named, through the egress layer, and gives what at least the quorum agreed on: the
+    /// fields the reader reads from the answer, each in its canonical form ([`crate::agreement`]).
     /// The second value is true when the reader named a destination it did not declare: the host then answers the
     /// question it is on as unreadable, whatever the pool agreed, since a reader's own code is not trusted to keep to
     /// its list.
@@ -233,7 +361,8 @@ impl ReaderEgress {
             return (unreadable("no_time"), false);
         };
         let mut undeclared = false;
-        let mut answers: Vec<(String, serde_json::Value)> = Vec::new();
+        let asking = serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        let mut answers: Vec<Compared> = Vec::new();
         let mut asked: Vec<String> = Vec::new();
         for text in endpoints {
             let endpoint = endpoint_of(text).unwrap_or(Endpoint {
@@ -263,14 +392,13 @@ impl ReaderEgress {
                 started_at: &started_at,
                 due: self.due(serving),
             };
-            let host = endpoint.host.clone();
             let mut log = ToRecords(&*self.records);
             match self.egress.send(&call, endpoint, request, &mut log) {
                 Outcome::Completed(response) => {
                     let value = serde_json::from_slice(&response.body).unwrap_or_else(|_| {
                         serde_json::Value::String(String::from_utf8_lossy(&response.body).into())
                     });
-                    answers.push((host, value));
+                    answers.push(compared(&asking, &value));
                 }
                 Outcome::Refused(Refusal::UndeclaredDestination | Refusal::UndeclaredOperation) => {
                     undeclared = true;
@@ -283,17 +411,27 @@ impl ReaderEgress {
         if undeclared {
             return (unreadable("undeclared_destination"), true);
         }
-        let mut groups: Vec<(&serde_json::Value, usize)> = Vec::new();
-        for (_, value) in &answers {
-            match groups.iter_mut().find(|(v, _)| *v == value) {
-                Some((_, n)) => *n += 1,
-                None => groups.push((value, 1)),
+        // An answer missing a field the reader reads, or holding one in no form of its own, is a group of its own: it
+        // agrees with no other, another like it included.
+        let mut groups: Vec<(Option<&serde_json::Value>, usize)> = Vec::new();
+        for answer in &answers {
+            match answer {
+                Compared::Fields(value) => {
+                    match groups.iter_mut().find(|(v, _)| *v == Some(value)) {
+                        Some((_, n)) => *n += 1,
+                        None => groups.push((Some(value), 1)),
+                    }
+                }
+                Compared::Disagreeing => groups.push((None, 1)),
             }
         }
-        let reaching: Vec<&(&serde_json::Value, usize)> =
-            groups.iter().filter(|(_, n)| *n >= quorum).collect();
+        let reaching: Vec<&serde_json::Value> = groups
+            .iter()
+            .filter(|(_, n)| *n >= quorum)
+            .filter_map(|(value, _)| *value)
+            .collect();
         let result = match reaching.as_slice() {
-            [(value, _)] => RpcResult::Agreed {
+            [value] => RpcResult::Agreed {
                 body: match value {
                     serde_json::Value::String(text) => text.clone(),
                     other => other.to_string(),
@@ -329,21 +467,26 @@ impl ReaderEgress {
             }));
     }
 
-    /// Opens a light client's connection to `host` and `port` over `protocol`, if the reader's rule declares that
-    /// protocol and port and it holds fewer connections than its cap, to an address that is a public one. Every
-    /// opening is recorded, refused ones included.
-    pub(crate) fn open(
+    /// Starts opening a light client's connection to `host` and `port` over `protocol`. Every policy check is made
+    /// here, on the worker's own thread, before anything is handed off: the reader's rule declares the protocol and
+    /// port, the host name is one the host takes, and the open and pending connections together are fewer than its
+    /// cap. A refusal is answered at once ([`Begun::Done`]). What can wait (resolving the name, the public-range check
+    /// of every address it gives, and the TCP connection) runs on the dialing pool; `done` gets its [`Dialed`]
+    /// outcome, from that thread, to hand back to the worker, which finishes it with [`ReaderEgress::open_finish`].
+    /// Every opening is recorded, refused ones included, once, by whoever settles it.
+    pub(crate) fn open_begin(
         &mut self,
         serving: &Serving,
         protocol: Protocol,
         host: &str,
         port: u16,
-    ) -> OpenResult {
+        done: Box<dyn FnOnce(Dialed) + Send>,
+    ) -> Begun {
         let refused = |egress: &Self, outcome, why: &str| {
             egress.record(serving, protocol, host, port, None, outcome);
-            OpenResult::Refused {
+            Begun::Done(OpenResult::Refused {
                 why: why.to_owned(),
-            }
+            })
         };
         let Some(rule) = &self.config.light_client else {
             return refused(
@@ -363,11 +506,11 @@ impl ReaderEgress {
                 "undeclared_destination",
             );
         }
-        if self.connections.len() >= rule.max_connections as usize {
+        if self.connections.len() + self.pending >= rule.max_connections as usize {
             return refused(self, ConnectionOutcome::LimitReached, "limit_reached");
         }
-        let addresses = match host.parse::<IpAddr>() {
-            Ok(ip) => vec![ip],
+        let target = match host.parse::<IpAddr>() {
+            Ok(ip) => Target::Address(ip),
             Err(_) => {
                 let plain = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'.';
                 let (Some(name), Some(nonzero)) = (
@@ -387,114 +530,319 @@ impl ReaderEgress {
                         "undeclared_destination",
                     );
                 };
-                match self.network.resolver.resolve_for(&Lookup {
-                    host: &name,
+                Target::Name {
+                    name,
                     port: nonzero,
-                    provider: &provider,
-                    due: self.due(serving),
-                }) {
-                    Ok(addresses) => addresses,
-                    Err(LookupRefused::TooManyInFlight) => {
-                        return refused(self, ConnectionOutcome::LimitReached, "limit_reached");
-                    }
-                    Err(LookupRefused::DeadlinePassed) => {
-                        return refused(self, ConnectionOutcome::Unreachable, "unreachable");
-                    }
+                    provider,
                 }
             }
         };
-        let Some(address) = addresses
-            .first()
-            .copied()
-            .filter(|_| addresses.iter().all(|a| !special(*a)))
-        else {
-            return refused(
-                self,
-                ConnectionOutcome::AddressNotAllowed,
-                "address_not_allowed",
-            );
-        };
-        let to = SocketAddr::new(address, port);
-        let Ok(stream) = self
-            .network
-            .dialer
-            .connect(to, self.config.limits.egress_give_up_after())
-        else {
-            self.record(
-                serving,
-                protocol,
-                host,
-                port,
-                None,
-                ConnectionOutcome::Unreachable,
-            );
-            return OpenResult::Refused {
-                why: "unreachable".to_owned(),
-            };
-        };
-        let _ = stream.set_write_timeout(Some(self.config.limits.egress_give_up_after()));
-        self.record(
-            serving,
+        let give_up = self.config.limits.egress_give_up_after();
+        let job = Dial {
+            resolver: self.network.resolver.clone(),
+            dialer: self.network.dialer.clone(),
+            mapped: self.network.mapped.clone(),
+            records: self.records.clone(),
+            reader: self.config.name.as_str().to_owned(),
+            version: self.config.version.as_str().to_owned(),
+            request: serving.request.as_str().to_owned(),
             protocol,
-            host,
+            host: host.to_owned(),
             port,
-            Some(to),
-            ConnectionOutcome::Connected,
-        );
-        let conn = self.next_connection;
-        self.next_connection += 1;
-        self.connections.insert(conn, stream);
-        OpenResult::Open { conn }
+            target,
+            due: self.due(serving),
+            give_up,
+            cancelled: self.cancelled.clone(),
+        };
+        if self.pool.is_none() {
+            self.pool = Pool::start();
+        }
+        let Some(pool) = &self.pool else {
+            // The system gave no thread to dial with.
+            return refused(self, ConnectionOutcome::Unreachable, "unreachable");
+        };
+        self.pending += 1;
+        pool.submit(Box::new(move || {
+            // A fault in what resolves or connects is this opening's refusal, recorded once: it must not take the
+            // thread, or the slot the opening holds in the cap, with it.
+            let dialed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| job.run()))
+                .unwrap_or_else(|_| {
+                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        job.record(None, ConnectionOutcome::Unreachable)
+                    }));
+                    Dialed::Refused { why: "unreachable" }
+                });
+            done(dialed);
+        }));
+        Begun::Pending
     }
 
-    /// Sends `bytes` on a connection, and gives what comes back within the host's wait, which ends with the phase the
-    /// send serves.
-    pub(crate) fn send(&mut self, serving: &Serving, conn: u64, bytes: &[u8]) -> ReceiveResult {
-        // The wait for what comes back ends with the phase it serves, as every call's does.
-        let wait = serving.until.map_or(RECEIVE_WAIT, |until| {
-            until
-                .saturating_duration_since(Instant::now())
-                .min(RECEIVE_WAIT)
-        });
-        let Some(stream) = self.connections.get_mut(&conn) else {
-            return ReceiveResult::Closed;
+    /// Finishes an opening the pool settled, on the worker's thread: the connection it made gets its number, its window
+    /// and its thread, or the refusal is answered. The record was written by the pool.
+    pub(crate) fn open_finish(&mut self, dialed: Dialed, relay: Relay) -> OpenResult {
+        self.pending = self.pending.saturating_sub(1);
+        match dialed {
+            Dialed::Refused { why } => OpenResult::Refused {
+                why: why.to_owned(),
+            },
+            Dialed::Connected(mut connected) => {
+                let (Some(stream), Some(reading)) =
+                    (connected.stream.take(), connected.reading.take())
+                else {
+                    return OpenResult::Refused {
+                        why: "unreachable".to_owned(),
+                    };
+                };
+                let conn = self.next_connection;
+                self.next_connection += 1;
+                let window = Arc::new(Window::default());
+                let reads = window.clone();
+                std::thread::spawn(move || relay_from(reading, conn, &reads, &relay));
+                self.connections.insert(conn, Connection { stream, window });
+                OpenResult::Open { conn }
+            }
+        }
+    }
+
+    /// Gives up an opening the pool settled while the reader is being stopped: the slot it held is free, the connection
+    /// it made, if any, is shut, and what the reader is told is the opening's end.
+    pub(crate) fn open_abandon(&mut self, dialed: Dialed) -> OpenResult {
+        self.pending = self.pending.saturating_sub(1);
+        OpenResult::Refused {
+            why: match dialed {
+                Dialed::Refused { why } => why.to_owned(),
+                Dialed::Connected(_) => "host_stopping".to_owned(),
+            },
+        }
+    }
+
+    /// Writes `bytes` on a connection, and waits for nothing: what its peer gives comes to the reader as it arrives.
+    /// `Some(Closed)` if the connection is gone, or the write failed and ended it.
+    pub(crate) fn send(&mut self, conn: u64, bytes: &[u8]) -> Option<ReceiveResult> {
+        let Some(connection) = self.connections.get_mut(&conn) else {
+            return Some(ReceiveResult::Closed);
         };
-        if stream.write_all(bytes).is_err() {
-            self.connections.remove(&conn);
-            return ReceiveResult::Closed;
+        if connection.stream.write_all(bytes).is_err() {
+            self.close(conn);
+            return Some(ReceiveResult::Closed);
         }
-        if wait.is_zero() {
-            return ReceiveResult::Bytes { bytes: Vec::new() };
+        None
+    }
+
+    /// Counts `n` bytes of a connection out of its window: the worker has handed them to the reader's writer.
+    pub(crate) fn relayed(&self, conn: u64, n: usize) {
+        if let Some(connection) = self.connections.get(&conn) {
+            connection.window.give(n);
         }
-        let _ = stream.set_read_timeout(Some(wait));
-        let mut buffer = vec![0u8; RECEIVE_MAX];
-        match stream.read(&mut buffer) {
-            Ok(0) => {
-                self.connections.remove(&conn);
-                ReceiveResult::Closed
-            }
-            Ok(n) => {
-                buffer.truncate(n);
-                ReceiveResult::Bytes { bytes: buffer }
-            }
-            Err(e)
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) =>
-            {
-                ReceiveResult::Bytes { bytes: Vec::new() }
-            }
-            Err(_) => {
-                self.connections.remove(&conn);
-                ReceiveResult::Closed
-            }
-        }
+    }
+
+    /// Forgets a connection its peer closed: whether it was still open, so its end is the reader's news.
+    pub(crate) fn ended(&mut self, conn: u64) -> bool {
+        self.connections
+            .remove(&conn)
+            .inspect(Connection::end)
+            .is_some()
     }
 
     /// Closes a connection.
     pub(crate) fn close(&mut self, conn: u64) {
-        self.connections.remove(&conn);
+        if let Some(connection) = self.connections.remove(&conn) {
+            connection.end();
+        }
+    }
+}
+
+/// Where an opening goes: an address the reader gave, or a name the host resolves.
+enum Target {
+    Address(IpAddr),
+    Name {
+        name: Host,
+        port: NonZeroU16,
+        provider: Identifier,
+    },
+}
+
+/// What [`ReaderEgress::open_begin`] came to on the worker's thread.
+pub(crate) enum Begun {
+    /// Answered at once: a refusal by the reader's rule, a name the host doesn't take, or the cap.
+    Done(OpenResult),
+    /// Handed to the dialing pool; the worker hears of it through the `done` it gave.
+    Pending,
+}
+
+/// A TCP connection the pool made, held by its two ends. Dropped unfinished (a reader that is gone), it is shut.
+pub(crate) struct Connected {
+    stream: Option<TcpStream>,
+    reading: Option<TcpStream>,
+}
+
+impl Drop for Connected {
+    fn drop(&mut self) {
+        for end in [self.stream.take(), self.reading.take()]
+            .into_iter()
+            .flatten()
+        {
+            let _ = end.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+/// How an opening on the pool ended.
+pub(crate) enum Dialed {
+    /// A connection to a checked public address.
+    Connected(Connected),
+    /// No connection, and why, in the reader's own word.
+    Refused { why: &'static str },
+}
+
+/// One opening's work for the pool: everything it needs, owned. It makes the same checks as the synchronous opening
+/// did, in the same order, with the same code (`pick_address`), and records its outcome once.
+struct Dial {
+    resolver: Arc<dyn NameResolver + Send + Sync>,
+    dialer: Arc<dyn Dialer + Send + Sync>,
+    mapped: Vec<SocketAddr>,
+    records: Arc<dyn CallRecords>,
+    reader: String,
+    version: String,
+    request: String,
+    protocol: Protocol,
+    host: String,
+    port: u16,
+    target: Target,
+    /// When the opening is given up: its own bound, or the end of the phase it serves.
+    due: Option<Instant>,
+    give_up: std::time::Duration,
+    /// Whether the reader that asked is gone: set, the opening is given up before it resolves and before it connects.
+    cancelled: Arc<AtomicBool>,
+}
+
+/// The address a connection goes to: the first of the addresses a name gave, and only if every one of them is a
+/// public one (or one a test profile's dialer maps).
+fn pick_address(addresses: &[IpAddr], port: u16, mapped: &[SocketAddr]) -> Option<SocketAddr> {
+    let address = addresses.first().copied()?;
+    addresses
+        .iter()
+        .all(|a| !special(*a) || mapped.contains(&SocketAddr::new(*a, port)))
+        .then(|| SocketAddr::new(address, port))
+}
+
+impl Dial {
+    fn record(&self, address: Option<SocketAddr>, outcome: ConnectionOutcome) {
+        self.records
+            .record(CallRecord::Connection(ConnectionRecord {
+                reader: self.reader.clone(),
+                version: self.version.clone(),
+                request: self.request.clone(),
+                started_at: now_rfc3339(),
+                protocol: self.protocol,
+                host: self.host.clone(),
+                port: self.port,
+                address: address.map(|a| a.ip().to_string()),
+                outcome,
+            }));
+    }
+
+    fn refuse(
+        &self,
+        address: Option<SocketAddr>,
+        outcome: ConnectionOutcome,
+        why: &'static str,
+    ) -> Dialed {
+        self.record(address, outcome);
+        Dialed::Refused { why }
+    }
+
+    fn run(&self) -> Dialed {
+        if self.cancelled.load(Ordering::SeqCst) {
+            return self.refuse(None, ConnectionOutcome::Unreachable, "unreachable");
+        }
+        let addresses = match &self.target {
+            Target::Address(ip) => vec![*ip],
+            Target::Name {
+                name,
+                port,
+                provider,
+            } => match self.resolver.resolve_for(&Lookup {
+                host: name,
+                port: *port,
+                provider,
+                due: self.due,
+            }) {
+                Ok(addresses) => addresses,
+                Err(LookupRefused::TooManyInFlight) => {
+                    return self.refuse(None, ConnectionOutcome::LimitReached, "limit_reached");
+                }
+                Err(LookupRefused::DeadlinePassed) => {
+                    return self.refuse(None, ConnectionOutcome::Unreachable, "unreachable");
+                }
+            },
+        };
+        let Some(to) = pick_address(&addresses, self.port, &self.mapped) else {
+            return self.refuse(
+                None,
+                ConnectionOutcome::AddressNotAllowed,
+                "address_not_allowed",
+            );
+        };
+        // Given up while it waited for a thread of the pool: no connection is made for a reader that has moved on.
+        if self.cancelled.load(Ordering::SeqCst)
+            || self.due.is_some_and(|due| Instant::now() >= due)
+        {
+            return self.refuse(None, ConnectionOutcome::Unreachable, "unreachable");
+        }
+        let Ok(stream) = self.dialer.connect(to, self.give_up) else {
+            return self.refuse(None, ConnectionOutcome::Unreachable, "unreachable");
+        };
+        let _ = stream.set_write_timeout(Some(self.give_up));
+        let Ok(reading) = stream.try_clone() else {
+            let _ = stream.shutdown(Shutdown::Both);
+            return self.refuse(Some(to), ConnectionOutcome::Unreachable, "unreachable");
+        };
+        self.record(Some(to), ConnectionOutcome::Connected);
+        Dialed::Connected(Connected {
+            stream: Some(stream),
+            reading: Some(reading),
+        })
+    }
+}
+
+/// How many threads dial for one reader at once: the cap on its connections is what bounds how many openings wait.
+const DIALERS: usize = 4;
+
+/// A fixed set of threads that run the openings handed to them, in order. They end when the pool is dropped.
+struct Pool {
+    jobs: std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>,
+}
+
+impl Pool {
+    /// The pool, with as many of its threads as the system gives; none if it gives none.
+    fn start() -> Option<Self> {
+        let (jobs, queue) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
+        let queue = Arc::new(Mutex::new(queue));
+        let mut started = 0;
+        for n in 0..DIALERS {
+            let queue = queue.clone();
+            let spawned = std::thread::Builder::new()
+                .name(format!("reader-dial-{n}"))
+                .spawn(move || {
+                    loop {
+                        let next = queue.lock().map(|q| q.recv());
+                        match next {
+                            // A job that panics is no reason for the thread to end.
+                            Ok(Ok(job)) => {
+                                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));
+                            }
+                            _ => return,
+                        }
+                    }
+                });
+            started += usize::from(spawned.is_ok());
+        }
+        (started > 0).then_some(Pool { jobs })
+    }
+
+    fn submit(&self, job: Box<dyn FnOnce() + Send>) {
+        let _ = self.jobs.send(job);
     }
 }
 
@@ -521,5 +869,34 @@ mod tests {
             ("rpc-b.base.example", 8545)
         );
         assert!(endpoint_of("http://rpc.example").is_none());
+    }
+}
+
+/// A dialer that connects the addresses a test profile maps to the ones they stand for, and every other address
+/// directly (`HostConfig::sim_dial`): the egress layer has already held the address to the public ranges before it asks.
+#[derive(Debug, Clone, Default)]
+pub struct MappedDialer {
+    maps: Vec<crate::config::SimDial>,
+}
+
+impl MappedDialer {
+    /// The dialer for `maps`, each address exact.
+    pub fn new(maps: Vec<crate::config::SimDial>) -> Self {
+        MappedDialer { maps }
+    }
+}
+
+impl Dialer for MappedDialer {
+    fn connect(
+        &self,
+        to: std::net::SocketAddr,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<std::net::TcpStream> {
+        let target = self
+            .maps
+            .iter()
+            .find(|m| m.address == to)
+            .map_or(to, |m| m.to);
+        DirectDialer.connect(target, timeout)
     }
 }

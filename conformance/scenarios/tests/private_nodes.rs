@@ -82,6 +82,12 @@ fn accounted(ran: &[Ran]) -> &[Accounted] {
     segments
 }
 
+/// The movement on a public network the simulated provider made for `segment`: its first, under its transaction's
+/// hash (`T-031-09`).
+fn movement_of(segment: &Accounted) -> String {
+    rutent_conformance::sim::movement_id(transaction(segment).as_str(), 0)
+}
+
 fn transaction(segment: &Accounted) -> Id {
     segment
         .transaction
@@ -315,7 +321,7 @@ fn deposit_at_a_private_node_closes_on_the_movement_in_and_the_reserves_statemen
         Some(RAIL),
         "naming the node it went into"
     );
-    assert_eq!(movement.id.as_str(), transaction(&segments[3]).as_str());
+    assert_eq!(movement.id.as_str(), movement_of(&segments[3]));
     assert_eq!(
         closing[1].whose.as_str(),
         OUT_PRIVATE,
@@ -1103,8 +1109,8 @@ fn route_across_two_private_nodes_closes_and_replays_each() {
             .map(|m| (m.network.as_str(), m.id.as_str()))
             .collect::<Vec<_>>(),
         [
-            (BETWEEN, transaction(&segments[1]).as_str()),
-            ("sim-pair-out-bank", transaction(&segments[3]).as_str()),
+            (BETWEEN, movement_of(&segments[1]).as_str()),
+            ("sim-pair-out-bank", movement_of(&segments[3]).as_str()),
         ]
     );
 

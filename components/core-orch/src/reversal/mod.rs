@@ -12,6 +12,16 @@
 //!   is owed by its provider, for what it took in and in its asset, as Core signed it ([`Segments::sent`]). The
 //!   catalogue's list keeps it; silence, lost standing and expiry never discharge it, and only a completed reversal
 //!   does ([`Reversals::confirm_reversal`]).
+//! - **Closed by a resolution** ([`Reversals::closed_by`]). A stuck resolution that moved all of a part's value (an
+//!   operator's hand-on delivering it, for example, to the order's destination or back to its origin) writes the part's
+//!   `stuck_resolved`, and only then. That entry in the
+//!   log is the closure, read nowhere else: no live state, no provider's word, no amount recomputed, the same way
+//!   live ([`Reversals::follow`]) and after a restart ([`Reversals::reopened`]). A part with no `stuck_resolved`, as after
+//!   a partial move, keeps its owed reversals. Once closed, Core owes, asks (a provider's status included) and confirms nothing for the part and writes
+//!   no `reversal_completed`: a late ask or confirmation is refused, naming the order, the part and that entry
+//!   ([`ReversalError::ClosedByResolution`]), and a late statement is kept as its maker's and says it completes nothing
+//!   because the part was closed by its resolution ([`NotCounted::ClosedByResolution`]); the schedule's read of a tick names the entry ([`crate::schedule::ReversalRan::closure`]), and the core host writes it as a line of its journal (`rutent-core-host: reversal closed by resolution, unpaid`), once per run of the host: the line comes again after a restart of the host, and a repeat is not a new closure. The reversal stays unpaid: the
+//!   catalogue's list still shows it owed. Changing this rule is a `core-internal` contract change, under review.
 //! - **Complete only on another party's statement** ([`Reversals::confirm_reversal`], `REQ-ORD-3`, ADR-0008). Core asks the
 //!   origin reserve, the provider of the part's withdrawal, whether the credit arrived: a `reversal_confirmation`
 //!   question naming the reversed segment's transaction, the asset it left in and what it took in, under a fresh
@@ -58,8 +68,9 @@
 //!   `accept_fault` command, which rests on policy's permitted decision of that login's `accept_fault` under a permission
 //!   of its own (`T-020-68`). The `reversal_carrier` records it, resting on both. A dispute over it, by the party it
 //!   names, is policy's `dispute_fault`, which [`Reversals::dispute`] asks itself, and on its permit declares the part
-//!   stuck through [`Stuck::dispute`], so it is resolved in the stuck order's two steps; the log refuses a dispute's
-//!   declaration no permitted decision is behind (`dispute-rests-on-a-permitted-dispute`).
+//!   stuck through the stuck orders' `declare_dispute`, visible in this crate alone, so it is resolved in the stuck
+//!   order's two steps; the log refuses a dispute's declaration no permitted decision is behind
+//!   (`dispute-rests-on-a-permitted-dispute`).
 //! - **Ending** ([`Reversals::end`], `REQ-ORD-12`). Policy's `end_order`, which [`Reversals::end`] asks itself before
 //!   anything of the order, the log refusing an `end_requested` no permitted decision is behind
 //!   (`end-requested-rests-on-a-permitted-end`, `T-020-68`). An order ends without completing only until its first segment
@@ -109,7 +120,7 @@ use rutent_contracts::state_machine::{
     self as stm, Observed, OperationKind, OrderState, RecordedInput, SegmentState, Source,
     SourceKind, Standing, StateMachine, Subject,
 };
-use rutent_prov::catalogue::{Catalogue, Observation, OwedError};
+use rutent_prov::catalogue::{Catalogue, HoldingSource, Observation, OwedError};
 use rutent_stm::Stm;
 
 use crate::intake::Actors;
@@ -263,6 +274,19 @@ pub struct Owing {
     pub amount: String,
 }
 
+/// A transaction drawn for a reversal whose decision was refused, with the reversal it was drawn for: the provider that
+/// owes it and the transaction it reverses. It is reused only for the same reversal, never across segments, orders or
+/// another reversal under the same segment ([`Reversals::kept_for`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Kept {
+    /// The transaction drawn.
+    transaction: Id,
+    /// The provider that owed the reversal it was drawn for.
+    provider: Id,
+    /// The transaction the reversed segment ran under.
+    reverses: Id,
+}
+
 /// A reversal completed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completed {
@@ -330,6 +354,16 @@ pub struct Afterward {
 /// Why a reversal or an ending wasn't recorded.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReversalError {
+    /// The part was closed by a stuck resolution that moved all its value: nothing is owed, asked or confirmed for it
+    /// (`stuck_resolved`'s entry, in the log, is the closure).
+    ClosedByResolution {
+        /// The order.
+        order: Id,
+        /// The part.
+        part: Id,
+        /// The receipt of the part's `stuck_resolved` entry.
+        entry: Receipt,
+    },
     /// Core follows no such order, part or segment, or handed no such segment over.
     Unknown,
     /// The segment owes no reversal: it didn't fail with its reversal owed, or it is a deposit, or it isn't the
@@ -395,6 +429,8 @@ pub enum ReversalError {
     Unrecordable,
     /// No question could be written or signed.
     Unsigned,
+    /// The amount the failed provider owes back isn't a positive amount, so no permit can name it.
+    NotAPositiveAmount,
     /// The source of fresh identifiers repeats ones Core used.
     Fresh,
     /// The catalogue's list refused.
@@ -615,12 +651,44 @@ pub struct Reversals {
     pending_confirms: BTreeMap<(String, String), asks::Tries>,
     /// The carriers the log records of a reversal Core doesn't follow yet ([`Reversals::rebuild_asks`]).
     pending_carriers: BTreeMap<(String, String), Carries>,
+    /// The parts closed by their resolution, each with the receipt of the part's `stuck_resolved` entry: derived from
+    /// the log alone, the same way live ([`Reversals::follow`]) and on reopening ([`Reversals::reopened`]).
+    closed: BTreeMap<(String, String), Receipt>,
+    /// The transaction a refused `ask_reversal` decision was drawn for, by segment and with the reversal it was drawn
+    /// for ([`Kept`]), until an effect names it: the
+    /// permit names the reversal's transaction, so it is drawn before the decision, and a policy that keeps refusing
+    /// must not draw (and keep) a new one each try. One per segment is the bound: it is reused while the log holds no
+    /// effect naming it, and retired by the effect that does ([`Reversals::ask`], [`Reversals::follow`]), even one
+    /// never sent. It is in memory only: a restarted Core draws a fresh one, at most one more per segment.
+    pending: BTreeMap<(String, String), Kept>,
 }
 
 impl Reversals {
     /// Nothing owed yet.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The `stuck_resolved` entry that closed `part` of `order`, if the log holds one.
+    pub fn closed_by(&self, order: &Id, part: &Id) -> Option<&Receipt> {
+        self.closed.get(&key(order, part))
+    }
+
+    /// Every part closed by its resolution: order and part, each with the entry that closed it.
+    pub fn closed_set(&self) -> BTreeMap<(String, String), Receipt> {
+        self.closed.clone()
+    }
+
+    /// Refuses where `at`'s part is closed by its resolution, naming the order, the part and the entry.
+    fn refuse_closed(&self, at: At<'_>) -> Result<(), ReversalError> {
+        match self.closed_by(at.order, at.part) {
+            Some(entry) => Err(ReversalError::ClosedByResolution {
+                order: at.order.clone(),
+                part: at.part.clone(),
+                entry: entry.clone(),
+            }),
+            None => Ok(()),
+        }
     }
 
     /// The reversals as a Core that reopens rebuilds them from `history`, the log's own entries (`T-020-61`, item 6): the
@@ -720,6 +788,7 @@ impl Reversals {
         reversals.rebuild_asks(history, kept);
         // Each failed segment's showing of fault, kept before the restart (the coordinator's ruling on round 3).
         reversals.rebuild_showings(history, kept);
+        reversals.closed = closures(history, None);
         reversals
     }
 
@@ -738,20 +807,17 @@ impl Reversals {
             }
         }
         let party_of = |receipt: &Receipt| {
-            history
-                .iter()
-                .find(|(r, _)| r == receipt)
-                .and_then(|(_, e)| match e {
-                    Entry::Stated(s)
-                        if matches!(
-                            s.attribution,
-                            rutent_contracts::core_internal::Attribution::Verified { .. }
-                        ) && s.about.as_ref().and_then(|a| a.order.as_ref()) == Some(order) =>
-                    {
-                        Some(s.attribution.maker().party.clone())
-                    }
-                    _ => None,
-                })
+            entry_of(history, receipt).and_then(|e| match e {
+                Entry::Stated(s)
+                    if matches!(
+                        s.attribution,
+                        rutent_contracts::core_internal::Attribution::Verified { .. }
+                    ) && s.about.as_ref().and_then(|a| a.order.as_ref()) == Some(order) =>
+                {
+                    Some(s.attribution.maker().party.clone())
+                }
+                _ => None,
+            })
         };
         let mut bound = BTreeMap::new();
         let mut requester = None;
@@ -761,7 +827,7 @@ impl Reversals {
         for (_, entry) in history {
             let Some(v) = verified(entry) else { continue };
             if let What::Result { effect } = &v.what
-                && let Some((_, Entry::Verified(asked))) = history.iter().find(|(r, _)| r == effect)
+                && let Some(Entry::Verified(asked)) = entry_of(history, effect)
                 && let What::Effect {
                     action:
                         Action::AskStatus {
@@ -773,6 +839,29 @@ impl Reversals {
             {
                 self.unknown_asked
                     .insert((order.as_str().to_owned(), segment.as_str().to_owned()));
+            }
+        }
+        // A transaction a refused decision kept is retired by any effect the log holds that names it, even one never
+        // sent: the next ask draws another.
+        for (_, entry) in history {
+            if let Some(v) = verified(entry)
+                && let What::Effect {
+                    action:
+                        Action::AskReversal {
+                            order: o,
+                            segment,
+                            transaction: Some(named),
+                            ..
+                        },
+                    ..
+                } = &v.what
+                && o == order
+                && self
+                    .pending
+                    .get(&key(o, segment))
+                    .is_some_and(|kept| &kept.transaction == named)
+            {
+                self.pending.remove(&key(o, segment));
             }
         }
         for (receipt, entry) in history {
@@ -815,6 +904,9 @@ impl Reversals {
                 _ => {}
             }
         }
+        self.closed
+            .retain(|(closed_order, _), _| closed_order != order.as_str());
+        self.closed.extend(closures(history, Some(order)));
         self.bound.insert(order.as_str().to_owned(), bound);
         self.faults.insert(order.as_str().to_owned(), faults);
         // The holding record that started the order, if it was handed on: its node and holder, as the log took it.
@@ -868,6 +960,16 @@ impl Reversals {
         }
     }
 
+    /// The transaction a refused decision kept for this segment, where it was drawn for this very reversal: the same
+    /// owing provider and the same reversed transaction. One drawn for another reversal under the segment is not
+    /// reused: the next is drawn afresh, and this one stays claimed, never to be drawn again.
+    fn kept_for(&self, at_key: &(String, String), owing: &Owing) -> Option<Id> {
+        self.pending
+            .get(at_key)
+            .filter(|kept| kept.provider == owing.provider && kept.reverses == owing.transaction)
+            .map(|kept| kept.transaction.clone())
+    }
+
     /// Asks the failed provider of `at` to reverse it (`ask_reversal`, `REQ-ORD-3`, `REQ-ORD-11`): policy decides
     /// the action, and only its permit goes on; the reversal's operation, under a fresh transaction, names the
     /// segment's transaction, the node it took the value from, the asset and what it took in, signed and appended
@@ -884,6 +986,7 @@ impl Reversals {
         moving: &mut Moving<'_>,
         at: At<'_>,
     ) -> Result<Asked, ReversalError> {
+        self.refuse_closed(at)?;
         let target = self.target(parts, at)?;
         let owing = self
             .owing(at.order, at.segment)
@@ -901,10 +1004,36 @@ impl Reversals {
             // `reversal-is-asked-again-only-after-a-refusal`).
             let now = asks::seconds(&journal::now(parts.clock)?);
             self.ask_allowed(at.order, at.segment, now)?;
+            // The amount first, so an amount no permit can name draws no identifier.
+            let amount = rutent_contracts::router_api::PositiveAmount::new(&owing.amount)
+                .ok_or(ReversalError::NotAPositiveAmount)?;
+            // The reversal's own transaction and amount are what the permit names, so the transaction is drawn before
+            // the decision. A refused decision keeps it for the next try (`pending`), so a policy that keeps refusing
+            // draws one identifier for the segment, not one a try.
+            let transaction = match self.kept_for(&at_key, &owing) {
+                Some(kept) => kept,
+                None => {
+                    let drawn = parts
+                        .segments
+                        .claim_transaction(parts.fresh, parts.issued)
+                        .map_err(|_| ReversalError::Fresh)?;
+                    self.pending.insert(
+                        at_key.clone(),
+                        Kept {
+                            transaction: drawn.clone(),
+                            provider: owing.provider.clone(),
+                            reverses: owing.transaction.clone(),
+                        },
+                    );
+                    drawn
+                }
+            };
             let action = Action::AskReversal {
                 order: at.order.clone(),
                 segment: at.segment.clone(),
                 provider: owing.provider.clone(),
+                transaction: Some(transaction.clone()),
+                amount: Some(amount),
             };
             let request = DecisionRequest {
                 request: parts.fresh.id(),
@@ -916,10 +1045,6 @@ impl Reversals {
             let Some(permit) = decision.permit() else {
                 return Err(ReversalError::NotPermitted(decision.outcome));
             };
-            let transaction = parts
-                .segments
-                .claim_transaction(parts.fresh, parts.issued)
-                .map_err(|_| ReversalError::Fresh)?;
             // A private node's publisher books the reversal Core carries out there: its record may list it.
             parts.segments.note_reversal_ran(at.order, &transaction);
             let operation = ProviderOperation::Reversal(ReversalOperation {
@@ -956,6 +1081,8 @@ impl Reversals {
                 },
                 Outcome::ToTakeEffect {},
             )?);
+            // The effect is built on the permit: the transaction is its from here, and no later try reuses it.
+            self.pending.remove(&at_key);
             self.reversal(at, &owing.provider).asking = Some(AskState {
                 permit,
                 action,
@@ -1138,6 +1265,7 @@ impl Reversals {
         moving: &mut Moving<'_>,
         at: At<'_>,
     ) -> Result<StatusAsked, ReversalError> {
+        self.refuse_closed(at)?;
         let at_key = key(at.order, at.segment);
         let statement = parts
             .segments
@@ -1294,7 +1422,9 @@ impl Reversals {
     /// query among its ways of tracking an operation (`REQ-ORD-1`, `T-020-47`). Nothing is asked of a segment whose
     /// outcome is known, of a provider that declares none, or of one asked about already: asking again, at the
     /// provider's cadence, is Core's schedule's ([`Reversals::ask_status`]). `None` where nothing was asked. What the
-    /// provider answers is kept as its statement and moves nothing (`INV-4`).
+    /// provider answers is kept as its statement and moves nothing by itself (`INV-4`); where it is the provider's
+    /// answer that its operation settled, and it grades, Core's run and schedule take it as the segment's settlement
+    /// while the part isn't stuck ([`crate::segments::Segments::answer_settles`], #634).
     ///
     /// # Errors
     ///
@@ -1311,7 +1441,7 @@ impl Reversals {
     /// [`Reversals::ask_unknown_status`] for a segment already asked: Core's schedule asks it again at its provider's
     /// cadence while it stays unknown (`REQ-ORD-1`, `T-020-48`), under a fresh transaction. What the provider answers
     /// is kept as before: the same result held is the same entry, a differing one a further statement, and nothing
-    /// moves.
+    /// moves here (a settled answer that grades is the schedule's to settle on, #634).
     ///
     /// # Errors
     ///
@@ -1358,6 +1488,7 @@ impl Reversals {
         at: At<'_>,
         again: bool,
     ) -> Result<Option<StatusAsked>, ReversalError> {
+        self.refuse_closed(at)?;
         let at_key = key(at.order, at.segment);
         if parts.segments.unknown_move(at.order, at.segment).is_none()
             || (!again
@@ -1418,6 +1549,7 @@ impl Reversals {
     /// Records the reversal `at` owes in the catalogue's list (see the module's docs): once, by its provider, for what
     /// it took in and in its asset. The same segment again answers what was recorded.
     pub fn owe(&mut self, parts: &mut Parts<'_>, at: At<'_>) -> Result<Owing, ReversalError> {
+        self.refuse_closed(at)?;
         if let Some(owing) = self.owing(at.order, at.segment) {
             return Ok(owing.clone());
         }
@@ -1469,6 +1601,7 @@ impl Reversals {
         if let Some(done) = self.completed(at.order, at.segment) {
             return Ok(Confirmation::Completed(done.clone()));
         }
+        self.refuse_closed(at)?;
         let target = self.target(parts, at)?;
         let Some(confirmer) = target.confirmer.as_ref() else {
             return Err(ReversalError::NoReserveAtNode);
@@ -1522,23 +1655,39 @@ impl Reversals {
                         .iter()
                         .rev()
                         .find(|s| !s.failed())
-                        .map(|s| s.transaction.clone())
+                        .map(|s| (s.transaction.clone(), reported_return(s)))
                 });
-                let returned = match under.ok_or(NotCounted::NotReturned).and_then(|under| {
-                    read_return(asking.records, asking.closing, &target, confirmer, &under)
-                }) {
-                    Ok(returned) => returned,
-                    Err(why) => {
-                        return Ok(Confirmation::NotCompleted {
-                            statement: None,
-                            why,
-                        });
-                    }
-                };
+                // The holding account's address on the node's network, as the catalogue registers it (`T-031-09`):
+                // what the movement back reaches.
+                let address = target
+                    .node
+                    .as_deref()
+                    .and_then(|node| parts.catalogue.holding_in_force(node))
+                    .and_then(|account| account.address.as_deref())
+                    .and_then(Id::new);
+                let returned =
+                    match under
+                        .ok_or(NotCounted::NotReturned)
+                        .and_then(|(under, reported)| {
+                            let back = Back {
+                                under: &under,
+                                address: address.as_ref().ok_or(NotCounted::NotReturned)?,
+                                reported,
+                            };
+                            read_return(asking.records, asking.closing, &target, &back)
+                        }) {
+                        Ok(returned) => returned,
+                        Err(why) => {
+                            return Ok(Confirmation::NotCompleted {
+                                statement: None,
+                                why,
+                            });
+                        }
+                    };
                 let kept = asking.providers.keep_reading(
                     confirmer,
                     &format!("{READING_PREFIX}{}", target.transaction.as_str()),
-                    &reading_text(&target, &returned),
+                    &reading_text(&target, &returned, confirmer),
                 );
                 if !kept {
                     return Ok(Confirmation::NotCompleted {
@@ -1652,9 +1801,27 @@ impl Reversals {
         bytes: &[u8],
         presented_by: &Actor,
     ) -> Result<Reported, ReversalError> {
-        let target = self.target(parts, at)?;
+        // A part closed by its resolution has no owed reversal for `target` to read, as after a restart: its provider
+        // is the segment's, and the statement is kept and refused without judging it.
+        let closed = self.closed_by(at.order, at.part).cloned();
+        let (provider, target) = match &closed {
+            Some(_) => {
+                let followed = parts
+                    .segments
+                    .order(at.order)
+                    .ok_or(ReversalError::Unknown)?;
+                let (_, segment) = find(followed, at)?;
+                let provider =
+                    Id::new(segment.provider.as_str()).ok_or(ReversalError::Id("a provider"))?;
+                (provider, None)
+            }
+            None => {
+                let target = self.target(parts, at)?;
+                (target.provider.clone(), Some(target))
+            }
+        };
         let maker = journal::maker_named(bytes).ok_or(ReversalError::Unrecordable)?;
-        let reversal = self.reversal(at, &target.provider);
+        let reversal = self.reversal(at, &provider);
         if !reversal.reports.iter().any(|(kept, _)| kept == bytes) {
             let claimed = journal::provider_maker(parts.catalogue, parts.operator, &maker);
             let about = About {
@@ -1679,6 +1846,13 @@ impl Reversals {
             .find(|(kept, _)| kept == bytes)
             .ok_or(ReversalError::Unknown)?;
         let statement = step.append(parts.log)?;
+        let Some(target) = target else {
+            let entry = closed.ok_or(ReversalError::Unknown)?;
+            return Ok(Reported {
+                statement,
+                why: NotCounted::ClosedByResolution { entry },
+            });
+        };
         let why = match judge::judge(
             parts.catalogue,
             &self.release_keys,
@@ -1942,7 +2116,8 @@ impl Reversals {
     /// asks first, before anything of the order: on the permit the part is declared stuck, `dispute`, through the
     /// stuck orders, and resolved in their two steps (`REQ-ORD-11`, `REQ-AUZ-4`). The provider carries the reversal
     /// until then. There is no other way to it: the log refuses a dispute's declaration no permitted decision is behind
-    /// (`dispute-rests-on-a-permitted-dispute`, `T-020-68`).
+    /// (`dispute-rests-on-a-permitted-dispute`, `T-020-68`), and the stuck orders' declaration is visible in this crate
+    /// alone, reached from here once the permit is taken, which the source scan's rule 4 holds (`T-020-69`).
     ///
     /// # Errors
     ///
@@ -1956,15 +2131,22 @@ impl Reversals {
         at: At<'_>,
         by: &Actor,
     ) -> Result<Receipt, ReversalError> {
-        let permitted = decided(
+        // Asked here, in this function's own body, so the scan's rule 4 sees the permit taken before the declaration.
+        let request = decision_request(
             parts,
-            decisions,
             by,
             Action::DisputeFault {
                 order: at.order.clone(),
                 segment: at.segment.clone(),
             },
         )?;
+        let decision = decisions
+            .decide(&request)
+            .map_err(|_| ReversalError::NotAnAcceptance)?;
+        let Some(_permit) = decision.permit() else {
+            return Err(ReversalError::NotPermitted(decision.outcome));
+        };
+        let permitted = request.request;
         let reversal = self
             .reversals
             .get_mut(&key(at.order, at.segment))
@@ -1982,7 +2164,8 @@ impl Reversals {
             segments: &mut *parts.segments,
             exposures: &mut *parts.exposures,
         };
-        let declared = stuck.dispute(&mut stuck_parts, at.order, at.part, parts.core, &permitted);
+        let declared =
+            stuck.declare_dispute(&mut stuck_parts, at.order, at.part, parts.core, &permitted);
         if let Some(showing) = self
             .reversals
             .get_mut(&key(at.order, at.segment))
@@ -2004,10 +2187,15 @@ impl Reversals {
 
     /// Ends `order` without completing, on `by`'s request, as policy decides its `end_order`, which this asks first,
     /// before anything of the order (see the module's docs): only while a part of it hasn't passed its first segment,
-    /// and none of such a part's segments moves value. The `end_requested` input is built once and appended until the
-    /// log takes it; then the order Core follows takes it, and no segment of an ended part is handed over
-    /// ([`crate::segments::SegmentsError::Ended`]). There is no other way to it: the log refuses an `end_requested` no
-    /// permitted decision is behind (`end-requested-rests-on-a-permitted-end`, `T-020-68`).
+    /// and none of such a part's segments moves value. The `end_requested` input is built on the permit and appended in
+    /// the same step, with nothing between; then the order Core follows takes it, and no segment of an ended part is
+    /// handed over ([`crate::segments::SegmentsError::Ended`]). There is no other way to it: the log refuses an
+    /// `end_requested` no permitted decision is behind (`end-requested-rests-on-a-permitted-end`, `T-020-68`), and one
+    /// whose permit isn't the order's latest decision, effect or input (its `latest`, R-STALE-END, `T-020-69`).
+    ///
+    /// An end kept from an earlier call the log couldn't take is appended first, as built: where the log took it
+    /// already, its answer lost, the log answers its receipt. Otherwise the log refuses it, since this call's own
+    /// decision now follows its permit, and the end is built again on this call's permit.
     ///
     /// # Errors
     ///
@@ -2028,6 +2216,17 @@ impl Reversals {
                 order: order.clone(),
             },
         )?;
+        if self
+            .ends
+            .get(order.as_str())
+            .is_some_and(|(step, _)| step.receipt.is_none())
+        {
+            match self.record_end(parts, order) {
+                // Refused, and dropped: built again below, on this call's permit.
+                Err(ReversalError::Append(AppendFailure::Refused(_))) => {}
+                kept => return kept,
+            }
+        }
         if !self.ends.contains_key(order.as_str()) {
             if let Some(moving) = in_motion(parts.segments, order)? {
                 return Err(ReversalError::InMotion(moving));
@@ -2782,13 +2981,26 @@ fn later_confirmer(
     failed: &Id,
 ) -> Option<Id> {
     let node = inner_node(segment)?;
-    catalogue.nodes().holding(&node)?;
+    let account = catalogue.holding_in_force(&node)?;
     let delivered = part
         .segments
         .iter()
         .find(|s| s.segment_id != segment.segment_id && s.to == segment.from)
-        .and_then(|s| Id::new(s.provider.as_str()))?;
-    (delivered != *failed).then_some(delivered)
+        .and_then(|s| Id::new(s.provider.as_str()));
+    confirmer_under(&account.source, delivered, failed)
+}
+
+/// Who confirms a reversal back into a node whose holding account is of `source`, `delivered` being the provider of the
+/// segment that delivered the value there and `failed` the one that failed. Under an operator's or a publisher's account,
+/// the deliverer, unless it is the one that failed. Under a reserve's own account, never the deliverer: the owner, unless
+/// it is the one that failed, and nobody otherwise, so the reversal stays owed and held (F9, `INV-2`).
+fn confirmer_under(source: &HoldingSource, delivered: Option<Id>, failed: &Id) -> Option<Id> {
+    match source {
+        HoldingSource::Reserve { owner, .. } => {
+            Id::new(owner.as_str()).filter(|owner| owner != failed)
+        }
+        _ => delivered.filter(|delivered| delivered != failed),
+    }
 }
 
 /// The body of a statement in its envelope, which is what it says: the envelope's time and signature aside.
@@ -2897,16 +3109,61 @@ pub const READING_PREFIX: &str = "reading/";
 /// the network ties to the reversed segment's transaction, into the holding account, final under the network's rules,
 /// of the segment's asset and amount in full. A reader unreadable now settles nothing and is asked again on the next
 /// pass (ADR-0007 as amended); anything else short of that is not the value back, and nothing is asked.
+/// What the movement back is matched by (`T-031-09`): the reversal's own transaction, the holding account's address on
+/// the node's network, and the transaction the failed provider reported for its reversal.
+struct Back<'a> {
+    under: &'a Id,
+    address: &'a Id,
+    reported: Option<rutent_contracts::provider_role::PublicTransaction>,
+}
+
+/// The transaction the failed provider reported bringing the value back, as its reversal's answer names it
+/// (provider-role 5.0.0, `T-031-09`).
+fn reported_return(
+    sent: &asks::Sent,
+) -> Option<rutent_contracts::provider_role::PublicTransaction> {
+    let (bytes, _) = sent.answer.as_ref()?;
+    let result: Statement<rutent_contracts::provider_role::ResultBody> =
+        serde_json::from_slice(bytes).ok()?;
+    match result.statement {
+        rutent_contracts::provider_role::ResultBody::Reversal(r) => match r.outcome {
+            rutent_contracts::provider_role::ReversalOutcome::Succeeded(s) => s.public_transaction,
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn read_return(
     records: &dyn crate::closing::PublicRecords,
     closing: &crate::closing::Closing,
     target: &Target,
-    holder: &Id,
-    under: &Id,
+    back: &Back<'_>,
 ) -> Result<Returned, NotCounted> {
     let network = target.node.as_deref().ok_or(NotCounted::NotReturned)?;
+    // The asset as the network spells it, as its listing in force names it: what its reader is asked about, and what
+    // the movement back is held to. A listing that spells no such asset reads nothing back, never a guess. The
+    // segment's asset id is held to an identifier first, as before the spelling: a malformed one is never looked up.
+    let asset = Id::new(target.asset.as_str()).ok_or(NotCounted::NotReturned)?;
+    let spelled = records
+        .spelling(network, asset.as_str())
+        .map_err(|_| NotCounted::ReaderUnreadable)?
+        .ok_or_else(|| NotCounted::NoSpelling {
+            network: network.to_owned(),
+            asset: asset.as_str().to_owned(),
+        })?;
+    let matching = crate::closing::Matching {
+        transaction: back.under.clone(),
+        asset: spelled.clone(),
+        amount: rutent_contracts::router_api::Amount::new(target.amount.clone())
+            .ok_or(NotCounted::NotReturned)?,
+        to: Some(back.address.clone()),
+        from: None,
+        reported: back.reported.clone(),
+    };
+    let holder = back.address;
     let moved = records
-        .movement(network, under)
+        .movement(network, &matching)
         .map_err(|_| NotCounted::ReaderUnreadable)?
         .ok_or(NotCounted::NotReturned)?;
     if moved.destination != holder.as_str() || closing.relied_on(network, moved.id.as_str()) {
@@ -2915,7 +3172,7 @@ fn read_return(
     let units = |amount: &str| amount.parse::<u128>().ok();
     let in_full = |m: &rutent_evidence::Movement| {
         m.destination == holder.as_str()
-            && m.asset == target.asset
+            && m.asset == spelled.as_str()
             && units(&m.amount).is_some_and(|u| Some(u) == units(&target.amount))
     };
     match records
@@ -2925,7 +3182,12 @@ fn read_return(
         rutent_evidence::Status::Final(m) if in_full(&m) => Ok(Returned {
             network: network.to_owned(),
             moved,
-            figures: m,
+            // The token the network moved is the one its listing spells for the segment's asset, which Core just held
+            // it to: the holding account reads it by the asset's own id, as the reversal names it.
+            figures: rutent_evidence::Movement {
+                asset: target.asset.clone(),
+                ..m
+            },
             standing: "final",
         }),
         // Core judges finality itself (the review of #356's round 2, M2): a movement back its reader reads as pending
@@ -2937,16 +3199,17 @@ fn read_return(
 }
 
 /// The reading the deployment hands the holding account for `target`'s reversal, as its module reads it: the reversed
-/// segment's transaction, the network and the movement on it, where it went, its asset and amount as the network
-/// records them, where it stands as the reader says (`final`: Core asks nothing on a pending one), and the reader and
-/// version that read it
-/// (`T-020-60` (6)).
-fn reading_text(target: &Target, returned: &Returned) -> String {
+/// segment's transaction, the network and the movement on it, the account it reached (`holder`, the account's own name,
+/// which Core checked the movement reached at the account's address on the network, `T-031-09`), its asset, by the
+/// segment's own asset id once Core held the movement to the token the network's listing spells for it, and its amount
+/// as the network records it, where it stands as the reader says (`final`: Core asks nothing on a pending one), and
+/// the reader and version that read it (`T-020-60` (6)).
+fn reading_text(target: &Target, returned: &Returned, holder: &Id) -> String {
     serde_json::json!({
         "segment": target.transaction.as_str(),
         "network": returned.network,
         "movement": returned.moved.id.as_str(),
-        "destination": returned.figures.destination,
+        "destination": holder.as_str(),
         "asset": returned.figures.asset,
         "amount": returned.figures.amount,
         "standing": returned.standing,
@@ -2963,6 +3226,7 @@ fn public_movement(returned: &Returned) -> Option<PublicMovement> {
         id: Id::new(returned.moved.id.as_str())?,
         node: None,
         read_by: returned.moved.read_by.clone(),
+        held: None,
     })
 }
 
@@ -3030,6 +3294,20 @@ fn party_of(fault: Fault, by: &Actor) -> Result<Carrier, ReversalError> {
     }
 }
 
+/// The request for policy's decision of `action`, asked by `by`, under a fresh request id, at Core's clock.
+fn decision_request(
+    parts: &mut Parts<'_>,
+    by: &Actor,
+    action: Action,
+) -> Result<DecisionRequest, ReversalError> {
+    Ok(DecisionRequest {
+        request: parts.fresh.id(),
+        caller: by.clone(),
+        action,
+        at: journal::now(parts.clock)?,
+    })
+}
+
 /// Asks policy to decide `action`, asked by `by`: policy appends its decision to the log on its own handle, and only
 /// its permit goes on. Answers the request's id, which the input recorded on the permit carries as its record id, so
 /// the log binds the input to this decision and to no other (`T-020-68`, the review of #359).
@@ -3043,12 +3321,7 @@ pub(crate) fn decided(
     by: &Actor,
     action: Action,
 ) -> Result<Id, ReversalError> {
-    let request = DecisionRequest {
-        request: parts.fresh.id(),
-        caller: by.clone(),
-        action,
-        at: journal::now(parts.clock)?,
-    };
+    let request = decision_request(parts, by, action)?;
     let decision = decisions
         .decide(&request)
         .map_err(|_| ReversalError::NotAnAcceptance)?;
@@ -3144,13 +3417,101 @@ fn key(order: &Id, segment: &Id) -> (String, String) {
     (order.as_str().to_owned(), segment.as_str().to_owned())
 }
 
+/// The entry `receipt` names in `history`: where its index says it is, which is where the log keeps it, and only
+/// failing that by a search, so a lookup costs one step and not the log's length.
+fn entry_of<'h>(history: &'h [(Receipt, Entry)], receipt: &Receipt) -> Option<&'h Entry> {
+    let at = usize::try_from(u64::from(receipt.index)).ok();
+    at.and_then(|at| history.get(at))
+        .filter(|(r, _)| r == receipt)
+        .or_else(|| history.iter().find(|(r, _)| r == receipt))
+        .map(|(_, e)| e)
+}
+
+/// The parts the log closes by their resolution: each part with a `stuck_resolved` input in `history`, which the stuck
+/// path writes only once all the part's value moved, with the receipt of that entry. Only `order`'s where one is
+/// named. Nothing else decides it: no live state, no provider's word, no amount recomputed.
+fn closures(
+    history: &[(Receipt, Entry)],
+    order: Option<&Id>,
+) -> BTreeMap<(String, String), Receipt> {
+    let mut closed = BTreeMap::new();
+    for (receipt, entry) in history {
+        let Entry::Verified(v) = entry else { continue };
+        let What::Input { input } = &v.what else {
+            continue;
+        };
+        if !matches!(input.observed, stm::Observed::StuckResolved { .. }) {
+            continue;
+        }
+        let Some(part) = &input.subject.part else {
+            continue;
+        };
+        if order.is_some_and(|o| o.as_str() != input.subject.order.as_str()) {
+            continue;
+        }
+        closed
+            .entry((
+                input.subject.order.as_str().to_owned(),
+                part.as_str().to_owned(),
+            ))
+            .or_insert_with(|| receipt.clone());
+    }
+    closed
+}
+
 #[cfg(test)]
 mod tests {
     use rutent_contracts::state_machine::{Segment, SegmentPlan, SegmentState};
 
-    use super::{held_to_its_question, starts_where_withdrawn};
+    use super::{confirmer_under, held_to_its_question, starts_where_withdrawn};
     use rutent_contracts::router_api::Id;
+    use rutent_prov::catalogue::HoldingSource;
     use serde_json::json;
+
+    fn reserve_source(owner: &str) -> HoldingSource {
+        HoldingSource::Reserve {
+            owner: owner.into(),
+            publisher: "acme".into(),
+            asset: "USDC".into(),
+        }
+    }
+
+    /// F9: a reversal back into a node a reserve owns is never confirmed by the provider that delivered the value there
+    /// (the ramp, say), and only the owner confirms it, when it isn't the provider that failed. At any other kind of node
+    /// the deliverer confirms as before (`REQ-ORD-3`, `DEC-24`, `INV-2`).
+    // verifies: REQ-ORD-3, REQ-CAT-23
+    #[test]
+    fn a_reversal_into_a_reserve_owned_node_is_confirmed_by_its_owner_and_never_by_the_deliverer() {
+        let id = |text: &str| Id::new(text).unwrap();
+        let (ramp, owner, failed_other) = (id("ramp"), id("owner"), id("someone"));
+        // The deliverer is the ramp: not it, the owner; and none where the owner is the failed provider.
+        assert_eq!(
+            confirmer_under(&reserve_source("owner"), Some(ramp.clone()), &failed_other),
+            Some(owner.clone())
+        );
+        assert_eq!(
+            confirmer_under(&reserve_source("owner"), Some(ramp.clone()), &owner),
+            None
+        );
+        // No deliverer at all changes nothing for a reserve's node: the owner still answers.
+        assert_eq!(
+            confirmer_under(&reserve_source("owner"), None, &failed_other),
+            Some(owner)
+        );
+        // Another kind of holding account: the deliverer, unless it is the failed one, as before.
+        assert_eq!(
+            confirmer_under(&HoldingSource::Operator, Some(ramp.clone()), &failed_other),
+            Some(ramp.clone())
+        );
+        assert_eq!(
+            confirmer_under(&HoldingSource::Operator, Some(ramp.clone()), &ramp),
+            None
+        );
+        assert_eq!(
+            confirmer_under(&HoldingSource::Operator, None, &failed_other),
+            None
+        );
+    }
 
     fn envelope(statement: serde_json::Value) -> serde_json::Value {
         let key = "A".repeat(43);
@@ -3247,5 +3608,162 @@ mod tests {
             !starts_where_withdrawn(&first, &later),
             "only from a withdrawal"
         );
+    }
+
+    /// The transaction a refused `ask_reversal` decision kept for a segment is retired by any effect the log holds that
+    /// names it, even one never sent, and by no effect that names another: the next ask draws another only then.
+    // verifies: INV-7, REQ-AUZ-1
+    #[test]
+    fn a_kept_transaction_is_retired_by_an_effect_in_the_log_that_names_it() {
+        use super::{Kept, Reversals, key};
+        use rutent_contracts::core_internal::{Entry, Receipt};
+        let id = |text: &str| Id::new(text).unwrap();
+        let effect = |transaction: &str| -> (Receipt, Entry) {
+            let entry: Entry = serde_json::from_value(json!({
+                "kind": "verified",
+                "who": { "party": "operator", "acts": "rutent-core", "role": "core", "kind": "component" },
+                "what": {
+                    "call": "effect",
+                    "action": {
+                        "kind": "ask_reversal",
+                        "order": "ord-1",
+                        "segment": "p1-s2",
+                        "provider": "exchange-a",
+                        "transaction": transaction,
+                        "amount": "100",
+                    },
+                    "decision": {
+                        "request": "req-1",
+                        "decision": "dec-1",
+                        "answer": "permit",
+                        "receipt": {
+                            "log": "log-1",
+                            "index": 0,
+                            "entry": { "algorithm": "sha-256", "value": "cd".repeat(32) },
+                        },
+                    },
+                },
+                "when": { "at": "2026-12-16T00:00:00Z", "source": "core_clock" },
+                "outcome": { "status": "to_take_effect" },
+            }))
+            .expect("an effect entry");
+            let receipt: Receipt = serde_json::from_value(json!({
+                "log": "log-1",
+                "index": 1,
+                "entry": { "algorithm": "sha-256", "value": "ab".repeat(32) },
+            }))
+            .expect("a receipt");
+            (receipt, entry)
+        };
+        let (order, segment) = (id("ord-1"), id("p1-s2"));
+        let mut reversals = Reversals::new();
+        reversals.pending.insert(
+            key(&order, &segment),
+            Kept {
+                transaction: id("tx-kept"),
+                provider: id("exchange-a"),
+                reverses: id("tx-reversed"),
+            },
+        );
+        // An effect naming another transaction retires nothing.
+        reversals.follow(&order, &[effect("tx-other")]);
+        assert_eq!(
+            reversals
+                .pending
+                .get(&key(&order, &segment))
+                .map(|kept| kept.transaction.clone()),
+            Some(id("tx-kept"))
+        );
+        // One naming it does, whether or not anything was sent under it.
+        reversals.follow(&order, &[effect("tx-kept")]);
+        assert_eq!(reversals.pending.get(&key(&order, &segment)), None);
+    }
+
+    /// A kept transaction is reused only for the reversal it was drawn for, under the segment it was drawn for: the same
+    /// owing provider and the same reversed transaction, in the same order and segment. Another reversal under the
+    /// segment, another segment and another order each get none.
+    // verifies: INV-7, REQ-AUZ-1
+    #[test]
+    fn a_kept_transaction_is_reused_only_for_the_reversal_it_was_drawn_for() {
+        use super::{Kept, Owing, Reversals, key};
+        let id = |text: &str| Id::new(text).unwrap();
+        let owing = |provider: &str, reversed: &str| Owing {
+            id: "owed-1".into(),
+            provider: id(provider),
+            transaction: id(reversed),
+            asset: "COP".into(),
+            amount: "100".into(),
+        };
+        let mut reversals = Reversals::new();
+        let (order, segment) = (id("ord-1"), id("p1-s2"));
+        reversals.pending.insert(
+            key(&order, &segment),
+            Kept {
+                transaction: id("tx-kept"),
+                provider: id("exchange-a"),
+                reverses: id("tx-reversed"),
+            },
+        );
+        let here = key(&order, &segment);
+        assert_eq!(
+            reversals.kept_for(&here, &owing("exchange-a", "tx-reversed")),
+            Some(id("tx-kept"))
+        );
+        // Another reversal under the same order and segment: another owing provider, or another reversed transaction.
+        assert_eq!(
+            reversals.kept_for(&here, &owing("exchange-b", "tx-reversed")),
+            None
+        );
+        assert_eq!(
+            reversals.kept_for(&here, &owing("exchange-a", "tx-another")),
+            None
+        );
+        // Another segment of the order, and another order: nothing is kept for them.
+        assert_eq!(
+            reversals.kept_for(
+                &key(&order, &id("p1-s3")),
+                &owing("exchange-a", "tx-reversed")
+            ),
+            None
+        );
+        assert_eq!(
+            reversals.kept_for(
+                &key(&id("ord-2"), &segment),
+                &owing("exchange-a", "tx-reversed")
+            ),
+            None
+        );
+    }
+
+    /// One pool of transactions serves a move and a reversal: what a refused reversal's decision kept is claimed, so a
+    /// claim for a move never draws it, and a move's never goes to a reversal, whichever draws first and even where the
+    /// source of identifiers offers one again.
+    // verifies: INV-7
+    #[test]
+    fn a_kept_reversal_transaction_is_never_drawn_for_a_move_nor_a_moves_for_a_reversal() {
+        use crate::rounds::{Fresh, Issued};
+        use crate::segments::Segments;
+        struct Offers(Vec<Id>);
+        impl Fresh for Offers {
+            fn id(&mut self) -> Id {
+                self.0.remove(0)
+            }
+        }
+        let id = |text: &str| Id::new(text).unwrap();
+        let (mut segments, issued) = (Segments::new(), Issued::new());
+        // A reversal's draw, kept by its refused decision.
+        let kept = segments
+            .claim_transaction(&mut Offers(vec![id("tx-kept")]), &issued)
+            .expect("a claim");
+        // A move's claim is offered the kept one again first, and passes it by.
+        let moved = segments
+            .claim_transaction(&mut Offers(vec![kept.clone(), id("tx-move")]), &issued)
+            .expect("a claim");
+        assert_eq!(moved, id("tx-move"));
+        // A reversal's next draw is offered the move's, and passes it by.
+        let next = segments
+            .claim_transaction(&mut Offers(vec![moved, id("tx-next")]), &issued)
+            .expect("a claim");
+        assert_eq!(next, id("tx-next"));
     }
 }

@@ -188,6 +188,7 @@ fn flight(segment: &str, outcome: SegmentOutcome) -> InFlight {
         steps: BTreeMap::new(),
         evidence: None,
         graded: None,
+        graded_on: None,
         kept: None,
         fees: None,
         ended: true,
@@ -211,6 +212,7 @@ fn flight(segment: &str, outcome: SegmentOutcome) -> InFlight {
         reopened: false,
         answer_logged: false,
         carried_on: false,
+        payer_instruction_ended: false,
     }
 }
 

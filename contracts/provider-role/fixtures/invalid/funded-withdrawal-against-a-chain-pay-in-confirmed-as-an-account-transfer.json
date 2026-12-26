@@ -1,0 +1,137 @@
+{
+  "context": {
+    "order": "ord-1",
+    "public_node": true,
+    "floor": 3,
+    "funded_by": {
+      "kind": "pay_in"
+    }
+  },
+  "instructions": {
+    "deployment": {
+      "name": "rutent-test",
+      "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+    },
+    "protocol_version": "7.0.0",
+    "shape": "urn:rutent:provider-role:pay-in-instructions",
+    "maker": "reserve-bank-co",
+    "made_at": "2026-12-24T15:00:05Z",
+    "signature": {
+      "scheme": "ed25519",
+      "key": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+      "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+    },
+    "statement": {
+      "transaction": "tx-payin-1",
+      "instructions": "ins-1",
+      "provider": "reserve-bank-co",
+      "order": "ord-1",
+      "origin": {
+        "network": "polygon"
+      },
+      "destination": "polygon",
+      "asset": "USDC",
+      "amount": "25000000",
+      "method": {
+        "kind": "chain_address",
+        "value": "0x1111111111111111111111111111111111111111"
+      },
+      "checked": "automatic",
+      "expires_at": "2026-12-24T15:30:00Z"
+    }
+  },
+  "confirmation": {
+    "deployment": {
+      "name": "rutent-test",
+      "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+    },
+    "protocol_version": "7.0.0",
+    "shape": "urn:rutent:provider-role:result",
+    "maker": "reserve-bank-co",
+    "made_at": "2026-12-24T15:10:31Z",
+    "signature": {
+      "scheme": "ed25519",
+      "key": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+      "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+    },
+    "statement": {
+      "kind": "pay_in_confirmation",
+      "transaction": "tx-confirm-1",
+      "outcome": {
+        "status": "confirmed",
+        "confirmation": {
+          "deployment": {
+            "name": "rutent-test",
+            "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+          },
+          "protocol_version": "7.0.0",
+          "shape": "urn:rutent:provider-role:pay-in-confirmation",
+          "maker": "reserve-bank-co",
+          "made_at": "2026-12-24T15:10:30Z",
+          "signature": {
+            "scheme": "ed25519",
+            "key": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+            "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+          },
+          "statement": {
+            "pay_in": "payin-1",
+            "instructions": "ins-1",
+            "provider": "reserve-bank-co",
+            "origin": {
+              "network": "polygon"
+            },
+            "destination": "polygon",
+            "asset": "USDC",
+            "amount": "25000000",
+            "method": "account_transfer",
+            "checked": "automatic",
+            "arrived_at": "2026-12-24T15:10:00Z",
+            "evidence": [
+              {
+                "grade": 1,
+                "reference": "0xabababababababababababababababababababababababababababababababab",
+                "by": "polygon"
+              }
+            ],
+            "public_transaction": {
+              "hash": "0xabababababababababababababababababababababababababababababababab",
+              "log_position": 3
+            }
+          }
+        }
+      }
+    }
+  },
+  "withdrawal": {
+    "deployment": {
+      "name": "rutent-test",
+      "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+    },
+    "protocol_version": "7.0.0",
+    "shape": "urn:rutent:provider-role:operation",
+    "maker": "rutent-operator",
+    "made_at": "2026-12-24T15:11:00Z",
+    "signature": {
+      "scheme": "ed25519",
+      "key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+    },
+    "statement": {
+      "kind": "withdrawal",
+      "transaction": "tx-wd-1",
+      "provider": "reserve-bank-co",
+      "origin": {
+        "network": "polygon"
+      },
+      "destination": "polygon",
+      "asset": "USDC",
+      "amount": "25000000",
+      "dry_run": false,
+      "inputs": {},
+      "funding": {
+        "kind": "pay_in",
+        "pay_in": "payin-1"
+      }
+    }
+  }
+}

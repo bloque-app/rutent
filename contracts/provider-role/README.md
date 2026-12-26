@@ -1,6 +1,6 @@
 # provider-role contract
 
-This contract holds seven things:
+This contract holds eleven things:
 
 - what a provider advertises and declares to join the catalogue (`T-002-01`);
 - the operations each role is asked, and the results it gives (`T-002-02`);
@@ -10,6 +10,12 @@ This contract holds seven things:
 - a reserve's signed notice of value arriving, the operator's question of what arrived and the reserve's answer
   (3.1.0);
 - a publisher's signed record of the segments inside its private node, labelled its word (3.1.0);
+- a reserve's signed pay-in instructions and its signed confirmation that a pay-in arrived, which is all a withdrawal
+  can spend (7.0.0);
+- a provider's signed pause, and its lift (7.0.0);
+- a provider's signed request for information, the closed subset of JSON Schema it asks with, and the operator's
+  answer (7.0.0);
+- the operator's bounded observation of an outer node (7.0.0);
 - the envelope every party statement travels in (`REQ-PRT-1`).
 
 It is format-neutral and language-neutral (`DEC-4`): nothing here assumes a module format.
@@ -28,16 +34,27 @@ It is format-neutral and language-neutral (`DEC-4`): nothing here assumes a modu
 | `urn:rutent:provider-role:reversal-confirmation` | `schemas/reversal-confirmation.schema.json` | A reserve's confirmation that one reversed credit arrived, in its own envelope (ADR-0008) |
 | `urn:rutent:provider-role:terms` | `schemas/terms.schema.json` | A provider's terms for one of its tuples, in the envelope: the tuple by provider and both ends, its fee formula, and its slippage regime where the tuple sets a rate (3.1.0, `REQ-QTE-5`, `REQ-QTE-6`) |
 | `urn:rutent:provider-role:hold` | `schemas/hold.schema.json` | A reserve's hold of a quote, in the envelope: the choice record by id and digest, the candidate, the order or session it is for, its validity (3.1.0, `REQ-QTE-15`) |
+| `urn:rutent:provider-role:reserve-record` | `schemas/reserve-record.schema.json` | A reserve's own record that it holds value for a stuck order and starts a linked order's route from it, in the envelope: every field of the hand-on start request it answers but `first_segment`, and its own reference (5.0.0, `REQ-ORD-16`, `REQ-ORD-40`) |
 | `urn:rutent:provider-role:arrival-notice` | `schemas/arrival-notice.schema.json` | A reserve's notice of value arriving, in the envelope: the transaction it gives the credit, its per-credit reference, the outer node, the asset with its unit, the amount, the account and its holder (3.1.0, `REQ-ORD-14`, `REQ-ORD-23`) |
 | `urn:rutent:provider-role:arrival-question` | `schemas/arrival-question.schema.json` | The operator's question to a reserve of what arrived at an account, in the envelope: its own transaction, the reserve asked, the holder's session, the account, the outer node and the asset (3.1.0, `REQ-ORD-1`, `REQ-ORD-23`) |
 | `urn:rutent:provider-role:arrival-answer` | `schemas/arrival-answer.schema.json` | A reserve's answer to that question, in the envelope: the question's transaction, and the reserve's arrival notice of each credit whole, or that nothing arrived, or a refusal that never says when it lifts (3.1.0, `REQ-ORD-1`, `REQ-ORD-23`) |
 | `urn:rutent:provider-role:inner-segments` | `schemas/inner-segments.schema.json` | A publisher's record of the segments inside one of its private nodes, in the envelope: the node, the publisher, the label `publishers_word`, and each segment's transaction, asset and amount in and out, and fee (3.1.0, `REQ-ORD-41`, `REQ-ORD-3`) |
+| `urn:rutent:provider-role:pay-in-instructions` | `schemas/pay-in-instructions.schema.json` | A reserve's instructions for paying one order in, in the envelope: their own id, the order, both ends, the asset, the exact amount, the method, how the reserve checks, and their expiry (7.0.0, `REQ-ORD-44`) |
+| `urn:rutent:provider-role:pay-in-confirmation` | `schemas/pay-in-confirmation.schema.json` | A reserve's word that a pay-in arrived, in the envelope: the pay-in's own id, its instructions, both ends, the asset, the amount, how it was checked, when it arrived, its evidence, and a chain pay-in's transaction (7.0.0, `REQ-ORD-45`) |
+| `urn:rutent:provider-role:pause` | `schemas/pause.schema.json` | A provider's pause, by reason class with an optional expected end, or its lift, in the envelope (7.0.0, `REQ-CAT-24`) |
+| `urn:rutent:provider-role:information-request` | `schemas/information-request.schema.json` | A provider's request for information about an order or a holder, in the envelope: its own id, the subject, the declared schema by id and version, and its expiry (7.0.0, `REQ-CAT-25`) |
+| `urn:rutent:provider-role:information-schema` | `schemas/information-schema.schema.json` | One declared information schema, and the closed subset of JSON Schema it must be in (7.0.0, `REQ-CAT-25`) |
 | `urn:rutent:provider-role:common` | `schemas/common.schema.json` | Shared atoms: identifier, version, protocol version, public key, amount, safe integer, timestamp, evidence grade, decimal |
 
-The schemas refer to each other by `$id`. A validator registers all fifteen and needs nothing from the network.
+The schemas refer to each other by `$id`. A validator registers all twenty-one and needs nothing from the network.
 A fixture's file name starts with its shape: `advertisement-`, `statement-envelope-`, `operation-`, `result-`,
 `terms-`, `hold-`, `arrival-notice-`, `arrival-question-`, `arrival-answer-`, `inner-segments-`, `successive-advertisements-`,
-`answered-operation-`, `arrival-notices-` or `answered-arrival-question-`. The last four are bundles, not schemas:
+`answered-operation-`, `arrival-notices-` or `answered-arrival-question-`; from 7.0.0 also `pay-in-instructions-`,
+`pay-in-confirmation-`, `pause-`, `information-request-`, and the bundles `funded-withdrawal-` (`context`,
+`instructions`, `confirmation`, `withdrawal`), `withdrawals-against-one-funding-` (`first`, `second`),
+`pay-in-instructions-pair-` and `pay-in-confirmations-pair-` (`earlier`, `later`), `paused-and-lifted-` (`paused`,
+`lifted`), `pauses-in-arrival-order-` (`held`, `arriving`), `answered-information-request-` (`schema`, `accepted`,
+`request`, `answer`), `answered-observation-` and `answered-pay-in-` (`question`, `answer`). The last four are bundles, not schemas:
 `arrival-notices` is an `earlier` and a `later` enveloped arrival notice, for the rule that relates them
 (`check_one_credit`), and `answered-arrival-question` an enveloped `question` and the enveloped `answer` to it
 (`check_answer`). Of the other two,
@@ -277,8 +294,11 @@ or with the accepted one's `statements` key (which `next` must then list for `ad
   nothing that can be stated (`None`). Under `net`, what it delivers is its `amount_out`. A conversion's output is as
   its answer states it: its fee is in its `from` asset, which it doesn't give out.
 - **No `null`.** An optional field is present with a value or absent. Rust refuses `null` as the schemas do.
-- **Evidence** is a non-empty list of `{grade, reference, by}`, where `by` says whose evidence each piece is. A
-  public record and a reserve's statement can then both close an order (`REQ-ORD-33`, `REQ-ORD-39`, ADR-0007).
+- **Evidence** is a list of one to 16 `{grade, reference, by}`, where `by` says whose evidence each piece is. A
+  public record and a reserve's statement can then both close an order (`REQ-ORD-33`, `REQ-ORD-39`, ADR-0007). The
+  bound (7.0.0) keeps a statement's size finite: `REQ-ORD-33` names four parties whose evidence it can be, and no
+  outcome, fixture or provider in this repository carries more than two pieces. It is the schema's alone: in Rust
+  the list is a `Vec`, as its lower bound already was.
 - **The quote.** A ramp's and an exchange's `dry_run_accepted` is the quote the provider signs (`REQ-CAT-9`,
   `REQ-QTE-1`, `REQ-QTE-3`). It has:
   - `amount_in`, `amount_out`, `fee`, and for an exchange `rate` and `slippage`;
@@ -292,6 +312,54 @@ or with the accepted one's `statements` key (which `next` must then list for `ad
   origin amount and sets no rate.
 - **Refusals.** A refusal's `class` is `lifts_at_known_time` (with `lifts_at`), `waits_on_person` or `final`
   (`REQ-CAT-18`).
+- **The payer's instruction** (5.0.0). Where a withdrawal's payment method has the payer act (pay to a per-order key,
+  scan a QR payload, or quote a reference), the reserve hands the payer's instruction the module created for that
+  order: `payer_instruction` `{kind, value, valid_until}`, optional, on a withdrawal's `dry_run_accepted` answer and at
+  the top of a withdrawal's live result (beside its `outcome`, so it reaches the payer while the outcome is still
+  `unknown`). `kind` is `key`, `qr` or `reference`; `value` is 1 to 1024 characters (`PAYER_INSTRUCTION_VALUE_MAX`);
+  `valid_until` is an RFC 3339 UTC time, never before the statement's `made_at`.
+  - It is part of the provider's signed statement, so it can't be swapped in transit. Core takes it from the
+    statement, checked (`check_payer_instruction`), and hands it to the caller unchanged: it never rebuilds it and
+    never reads `value`.
+  - **It carries only the per-order instruction the module created. It never carries the payer's or the payee's own
+    key, name or account** (`REQ-CPL-11`): a payer's details stay with the provider that received them. The object is
+    closed, so no such field fits in it.
+  - It is a withdrawal's alone. A deposit shares a withdrawal's types, so the schema's `not` and
+    `check_payer_instruction` (`NotAWithdrawal`) refuse it there; every other result's object is closed, so its
+    structure refuses it. A refusal carries none (`BesideARefusal`), and a dry run's answer carries its own, never one
+    beside it at the result's top (`BesideADryRunAnswer`).
+  - A status query's answer names the instruction of the withdrawal result it carries
+    (`ResultBody::payer_instruction()`), so a payer whose withdrawal's outcome stays unknown keeps getting it.
+  - It is told only while it holds: Core stops handing it on once the withdrawal's outcome is final (succeeded or
+    failed), once its part is cancelled or recalculated, and once `valid_until` has passed on the platform's own clock
+    (`PayerInstruction::holds_at(now)`, which fails closed on a time it can't read), never a time the module states.
+    The statement itself stays as evidence.
+  - Once the withdrawal's reserve says, in a word that counts as its own, that the transaction ended (succeeded,
+    failed, or refused, for good or until a known time), whatever that word's `made_at` and whether or not Core
+    settles on it (a success below the evidence floor included), the instruction is retired for that transaction for
+    good: no later statement or answer about it, however old or however it arrives, hands one on again. A new
+    transaction starts afresh.
+  - Of two statements carrying one, the one whose `made_at` is later is handed on (for a status answer, the `made_at`
+    of the result it carries); of two made at the same time, the one whose `valid_until` is later; one made earlier
+    never replaces it, whatever its `valid_until`. Where both are the same, the first held stays. Live and after a
+    reopen alike, since no clock is read. **To refresh an instruction, a module signs the result carrying the new one
+    with a later `made_at`, or at least a later `valid_until`; to replace it with one valid for less time, it needs the
+    later `made_at`.**
+  - A Core that reopens takes it again only from the kept signed statements, verified again, in the log's order. A
+    statement saying the transaction ended retires it as above. Where a statement can't be read back or its signature
+    fails, Core holds none from the rest of that log, since what it said is unknown, and guesses no time for it; it
+    still reads on for a later statement, verified, saying the transaction ended, which retires it as above. Without
+    one, the payer is told nothing until the reserve's next answer. A statement whose signature verifies but that a
+    live Core passes over (another maker's about the same transaction, or the reserve's own that doesn't count) is
+    passed over on reopening too.
+  - Core rests the instruction a status answer carries on the carried result's own signature, with its maker and
+    transaction held to the withdrawal's; it does not verify the outer answer's signature on that path.
+  - One a dry run's answer carries, told while the order is `quoted`, is only a preview: the payer doesn't pay until
+    the order is `accepted`, and the instruction to pay is the one the withdrawal's own result hands.
+  - **Conformance duty of the module:** Core can check the object's shape and the reserve's signature, but it can't see
+    inside `value`. That the instruction is **only the per-order instruction the module created**, and never the
+    payer's or the payee's own key, name or account, is the module's to keep (`REQ-CPL-11`).
+  - Absent, nothing changes: a result without it reads and checks as before.
 
 ## Terms and holds (3.1.0, 4.0.0)
 
@@ -318,6 +386,21 @@ terms back in a dry-run answer's optional `terms` (4.0.0), and a reserve its hol
   or `refused`. `check_hold_answer(request, answer)` takes both signed statements and holds the answer to the
   request: made by the reserve asked (`OfAnotherReserve`), its transaction (`AnswersAnotherRequest`), the quote asked
   (`HoldsAnotherQuote`) and the validity asked (`PastTheValidityAsked`).
+- **The hand-on start request and its answer** (5.0.0, Shape A). `Operation::HandOnStart` (`hand_on_start`) is the
+  operator's request that the reserve holding a stuck order's value start a linked order's route from it: Core's
+  transaction, the reserve, the node, the asset, the amount, the stuck order, `into` (the transaction of the operation
+  Core signed for the segment that brought the value to the node), the linked order, its first segment and, at a public
+  node whose holding account is the reserve's own, the account's address. Every field comes from Core's own records,
+  none from the operator's caller. It is never a dry run, and it moves no value out of the reserve's books. The reserve
+  answers with `ResultBody::HandOnStart`: `started` carrying its own `ReserveRecord` whole (shape
+  `urn:rutent:provider-role:reserve-record`, signed with its statements key), or `refused` with a class: the three
+  every refusal has, and `not_held`, `another_amount`, `already_started` and `not_now`.
+  `check_hand_on_start_answer(question, answer)` holds the answer to the question, and finds exactly these:
+  `NotAHandOnStart`, `OfAnotherReserve` (the answer's maker), `RecordOfAnotherProvider` (the record's maker),
+  `RecordOutOfContext` (the record's deployment, protocol version or shape is not the answer's), `AnswersAnotherQuestion`
+  (the answer's or the record's transaction), `RecordsAnotherStart` (any other field of the record) and `NoReference`.
+  The record's signature is not checked by this pure function: the platform verifies it under the reserve's statements
+  key in force at the question's time, and a record that doesn't verify is `Unknown`.
 - **Who answers hold requests** (4.0.0, `T-020-56`). A reserve's declaration says it with `answers_hold_requests`,
   optional: `true` where it answers them, and absent or `false` where it doesn't, so the operator asks it for none
   (`ReserveDeclaration::answers_hold_requests`). It is the reserve's own word at publishing, as its other two answers
@@ -436,6 +519,271 @@ record's maker, and the record's key one it lists for `statements` (the catalogu
 that each transaction is one of the order's segments at that node, run by one of the
 publisher's providers (Core's); and that the segments add up and hand on to the public exit (the replay's).
 
+## Pay-ins, pauses, information requests and observation (7.0.0)
+
+`AMD-025` adds four things to the role. Each operation is one request with one result, idempotent by its
+transaction, and none moves value by itself.
+
+### Pay-ins (`REQ-ORD-44`, `REQ-ORD-45`, `REQ-ORD-46`)
+
+A *pay-in* is a payer paying an order's exact amount into a reserve's outer node. The word is not *deposit*: in this
+contract a deposit is a segment from an inner node to an outer one (the exit).
+
+1. **Instructions.** The operator asks `pay_in_instructions` of the reserve. The reserve answers `issued`, carrying
+   its signed `PayInInstructions` whole, or refuses. The instructions are bound to their id: the order, both ends, the
+   asset, the exact amount, the method, how the reserve checks, the expiry (at least 10 minutes and at most 24 hours
+   after they were made), and the key that signed them. Core shows them to a payer only while at least 10 minutes are
+   left (`instructions_may_be_shown`, `PAY_IN_MIN_SECONDS_LEFT`), and asks for new ones otherwise. Changing any of them after they were shown to the payer means new instructions under a new id, never an
+   edit (`check_one_instructions`). The method's `value` is the receiver's side only, for example an account, a
+   phone and reference, or an address created for these instructions, and never the payer's own details
+   (`REQ-CPL-11`).
+2. **Confirmation.** The reserve's signed `PayInConfirmation` is its own word that the money arrived, tied to the
+   instructions. It names the pay-in's own id, which a withdrawal spends. It reaches Core in a `pay_in_confirmation`
+   result, as the reserve's answer to the operator's question. A confirmation the reserve sends unasked has no path in
+   this contract: that path is owed to Core's change (below), and until it lands Core asks.
+   - The answer `not_confirmed` means *not yet*: it rejects nothing, and carries nothing.
+   - The answer `rejected` gives a reason class: `expired`, with nothing paid and no amount; `paid_after_expiry`, a
+     payment after the instructions expired; `amount_differs`, another amount, short or over; `returned`; or
+     `reversed`, for a pay-in confirmed and then reversed. A late payment and another amount name the `amount` that
+     arrived (`check_pay_in_answer`): they fund nothing by themselves, and Core raises them to the operator, never
+     as not confirmed.
+   - A `confirmed` answer that differs from its instructions is never counted as confirmed, and never lost:
+     `check_confirmed_payment` names how it differs (`PaidLate`, `PaidShort`, `PaidOver`, `AnotherAsset`,
+     `AnotherEnd`, `OtherInstructions`, `OfAnotherReserve`, `AmountUnreadable`), and Core records what arrived and
+     raises it to the operator.
+   - One payment backs one pay-in (`check_one_pay_in`): one pay-in id is one confirmation for good, one instructions
+     id has one pay-in at most, and one public movement, by its transaction and position, backs one pay-in at most,
+     whichever reserves confirm them.
+   - A payer's or an operator's word that someone paid is never a confirmation. It is at most an information answer
+     (below).
+3. **What counts as value** (`REQ-ORD-45`):
+   - A confirmation states its instructions' method and check (`AnotherMethod`, `AnotherCheck`).
+   - It counts only when its best evidence grades at or above the tuple's floor (`REQ-ORD-39`, `BelowTheFloor`).
+   - Whether a reader is needed follows from the node, not from the method: on a public network, which is any node
+     the reserve doesn't declare private, the confirmation names its `public_transaction` with its position, whatever
+     method it states (`PublicPayInWithoutItsTransaction`), and counts only once a reader has seen it. One checked by
+     hand never counts there (`ByHandOnAPublicNode`).
+   - A confirmation checked `by_hand` is graded 4, the reserve's bare word, and never above
+     (`ByHandGradedAboveTheReservesWord`). `check_withdrawal_funding` counts it as grade 4 itself, whatever grade it
+     claims, so it is admitted only where the operator's floor admits grade 4.
+   - Core gives these to `check_withdrawal_funding` as a `FundingContext`: the order it holds for the withdrawal's
+     transaction, whether the node is public, the tuple's floor, and what funds the order (`funded_by`).
+   - A withdrawal names only the funding of its order (`check_withdrawal_funds_its_order`): an order paid in by
+     instructions only a pay-in, so never `account`; an order an arrival opened only that arrival; a withdrawal from
+     the holder's account only the authorisation Core holds for it (`AnotherKindThanItsOrder`,
+     `AnotherArrivalThanItsOrder`, `AnotherAuthorisationThanItsOrder`).
+4. **Can a withdrawal be made.** This is the withdrawal's dry run, as before. Its yes is a hint that Core holds for
+   at most 15 minutes after it was made (`CAN_WITHDRAW_HINT_MAX_SECONDS`). It decides nothing.
+5. **The withdrawal.** From protocol 7.0.0, a live withdrawal names exactly one `funding`, by `kind`: `pay_in` (the
+   confirmed pay-in it spends), `arrival` (the arrival notice's transaction, for an order an arrival opened,
+   `REQ-ORD-13`) or `account` (the authorisation of a withdrawal from the holder's own account, `REQ-AUZ-3`). None is
+   refused, in the schema and in `check_withdrawal_names_its_funding`; two are refused, since each kind is closed.
+   - The reserve checks everything again and takes the funding atomically with the withdrawal.
+   - The same request repeated under its transaction is a safe retry.
+   - A second request under a new transaction naming the same funding, of any kind, whether for a second order or as
+     a retry after a lost answer, is refused (`check_funding_spent_once`: `FundingSpentTwice`).
+   - A pay-in's id is the reserve's per-credit reference (`REQ-ORD-23`), the one an arrival notice of that credit
+     carries as its `transaction`. So one credit is one funding whether a withdrawal names it as a pay-in or as an
+     arrival (`Funding::credit`), and a second withdrawal on it is refused. An account authorisation is no credit, and
+     stands apart.
+   - A lost answer leads to a status query by the transaction (`REQ-ORD-1`), never to a second request.
+   - `check_withdrawal_funding` holds a withdrawal funded by a pay-in to a `confirmed` answer for the pay-in it names.
+     That answer must be of the same reserve, under instructions for the order Core holds for the withdrawal's
+     transaction (`AnotherOrder`), for the same asset, amount and ends, and the pay-in must have arrived before the
+     instructions expired.
+6. **Reversed after it was confirmed.**
+   - Before a withdrawal spent it, nothing is withdrawn and the order is cancelled (`REQ-ORD-40`).
+   - After a withdrawal spent it, the reserve carries the loss (`REQ-ORD-30`).
+
+### Pause (`REQ-CAT-24`)
+
+A provider's signed `Pause` is its own statement, made unasked, and has one of two statuses. Its inbound path is owed
+to Core's change (below): this contract defines the statement and how Core holds it, not its transport.
+
+- **`paused`** gives the reason by class only: `maintenance`, `upstream_unavailable`, `capacity`, `compliance` or
+  `funding`. It may give an `expected_end`, at most 30 days ahead, which is informative only.
+- **`lifted`** names the pause it lifts.
+
+The rules (`check_pause`, `check_lift`, `check_pause_arrival`):
+
+- Only the provider itself makes either statement.
+- Only that provider's own lift of that pause lifts it, and only after the pause was made.
+- An operator's restriction of a provider (`REQ-CAT-1`) is separate, and only the operator lifts it.
+- The shape is closed, with no amount, operation or order, so a pause never moves money or cancels anything, and
+  neither does its lift.
+- Operations already accepted run to their outcome under the pause, an accepted withdrawal included.
+- After a lift, Core checks the provider again before it sends new work.
+- A lifted pause id never pauses again, even when its old pause arrives after the lift (`PausedAgainAfterItsLift`).
+- One pause id is one pause: repeated whole it is a repeat, and other content under it is refused
+  (`RestatedUnderOneId`). The `made_at` that counts is the one of the first statement Core held under the id; a
+  repeat moves nothing.
+
+### Information requests (`REQ-CAT-25`)
+
+Information requests are optional. A provider that asks for information declares the schemas it asks with in
+`declarations.information_schemas`, at most eight. Each one has an `id`, a `version` and an `about` (`order` or
+`holder`).
+
+- **The schema is untrusted.** It must be in a closed subset of JSON Schema
+  (`urn:rutent:provider-role:information-schema`, and `check_information_schema`):
+  - The root is a closed object.
+  - Its properties are bounded strings, integers, booleans, string enumerations, or closed objects, at most three
+    objects deep and 32 properties each.
+  - A string needs a `maxLength` of 1 to 1024. A `pattern` is at most 128 characters, matched by a linear-time
+    matcher: it uses no backreference (`\1`, `\k`, `\g`), lookaround, atomic group, conditional, recursion or
+    subroutine call, or possessive quantifier (`PatternNotLinearTime`). That bar is syntactic; the publishing platform
+    compiles each pattern in that matcher, and the compile refuses what the bar leaves out.
+  - `title`, `description`s and each enumeration's options are shown as plain text only (`TextNotPlain`). They hold
+    no markup, no control character, and no character of general category `Cf` (format) or `Default_Ignorable_Code_Point`
+    in Unicode 16.0.0, the version the crate's written-out table names: the soft hyphen, the bidirectional marks, the
+    zero-width characters, the variation selectors, U+034F, the Hangul fillers and the tag characters among them, any
+    of which could split a host's name (`pay.e`, U+FE0F, `xample`). They hold no link: no `//`, `www.`, scheme such as
+    `mailto:`, `tel:` or `data:`, bare host name, or numeric address followed by a path or a port (`10.0.0.1/x`,
+    `1.2.3.4:80`). A bare host is a dot after a letter or digit, followed by two letters of any script; the dot is
+    `.` or the fullwidth full stop U+FF0E, so `pay.example`, `t.co`, `pay．example` and `pay.пример` are hosts. A whole
+    word, its ASCII punctuation around it taken off, is exempt only if it's on a closed list of abbreviations:
+    `EE.UU`, `p.ej` and `P.ej`. Any other host-shaped abbreviation is refused, `Bs.As` included (`.as` is an ending):
+    write it in full (`Buenos Aires`). Shapes that aren't a host pass (`S.A.`, `a.m.`, `1.5`). A numeric address is four
+    groups of one to three digits joined by `.`, U+3002, U+FF0E or U+FF61, followed by a path or a port, and it starts
+    anywhere but right after an ASCII letter or digit, a fullwidth digit, or a dot that follows a digit, so
+    `请访问10.0.0.1/x` is a host. Combining marks of the
+    general combining blocks (U+0300 to U+036F, U+1AB0 to U+1AFF, U+1DC0 to U+1DFF, U+20D0 to U+20FF, U+FE20 to
+    U+FE2F) are skipped when the rule looks at the character before the dot and the letters after it, so `cafe` +
+    U+0301 + `.com` is a host, while `cafe` + U+0301 + `. Thanks` passes. A numeric address's digits may be fullwidth
+    (U+FF10 to U+FF19), so `１０.0.0.1/x` is a host.
+  - Known limits of that rule. It goes by the text's shape, and it isn't complete. Some cases pass so as not to
+    refuse ordinary text: a host name after U+3002 or U+FF61, the full stops of Chinese and Japanese text, which end
+    sentences followed by ASCII words (`pay。example` passes, as `PSE。ID` must), and a numeric address with no path or
+    port, since it reads as a version number (`10.0.0.1`). Others pass because the rule doesn't model them: an IPv6 address
+    in brackets, a hexadecimal or otherwise non-decimal address (`0x0a.0.0.1/x`), and a host split by a combining
+    mark of a script's own block (such as a Devanagari sign that isn't a letter) rather than of the general blocks.
+    These pass too: `10.0.0.1./x`, `10.0.0.1\x`, `10.0.0.1:/x`, `127.1/x`, `2130706433/x`, `☃.net` and `pay.㏄`.
+    So **whoever shows these texts MUST never turn them into links**: they are shown as plain text only, and the rule
+    is a bar against the plain cases, not a guarantee.
+    The operator's acceptance of each schema catches the rest (`REQ-CAT-25`).
+  - No property asks for card data, a password, a one-time code or a key, by the closed lists
+    `REFUSED_FIELD_WORDS` and `REFUSED_FIELD_PHRASES` (`SensitiveField`). A phrase is matched anywhere in the name with
+    its separators removed, so `client_secret_value` and `card_cvv` are refused, while `shipping_address` and
+    `postcode` pass. The subset has no `format` keyword at all.
+  - `required` names only properties the object has (`RequiredNotAProperty`).
+  - The operator accepts each `id` and `version` for its provider before a request with it is shown to anyone
+    (`check_information_request`'s `accepted`: `SchemaNotAccepted`). The acceptance is bound to the schema's content
+    by a digest Core computes, never the provider (`SchemaDigest`): the lowercase hex SHA-256 of the RFC 8785
+    canonical JSON of the declared entry `{about, id, schema, version}` (`information_schema_content`). A request
+    whose schema no longer digests to the accepted value is refused, whatever the history says
+    (`AcceptedUnderOtherContent`).
+  - No `$ref`, `$id`, `$defs`, `$anchor` or other keyword is allowed, so there is no remote reference and no
+    recursion.
+  - The canonical JSON is at most 8192 bytes.
+  - One `id` and `version` is one schema for good: a later advertisement that changes it under its version is
+    refused (`InformationSchemaChangedUnderItsVersion`). For that to hold across a schema dropped and declared again,
+    Core keeps, for good, the digest of every id and version any advertisement of the provider ever declared, dropped
+    ones included and across the provider's leaving and admission again, and holds each new advertisement against that history
+    (`check_information_schemas_against_history`).
+- **The request.** `InformationRequest` is the provider's own statement, made unasked; its inbound path is owed to
+  Core's change (below). It names its own id, the subject (an order, or a holder by the subject reference
+  this provider knows them under), the schema by `id` and `version`, and an expiry at most 72 hours away. It carries no
+  document of its own: the schema it names, fixed when the request is made, is what it asks
+  (`check_information_request`: `SchemaNotDeclared`, `AboutAnotherKind`). One request id is one request: repeated
+  whole it is a repeat, and other content under it is refused (`check_one_information_request`).
+- **The answer.** The operator's `information_answer` operation hands back the request, its subject and schema at the
+  version the request fixed, who gave it (`holder` or `operator`, `REQ-AUZ-9`), and the document. The document is at
+  most 16384 bytes and must validate against that schema (`check_information_answer`). The result is `received`, or a
+  refusal.
+- **Privacy.**
+  - The document goes to the provider alone.
+  - The document travels inside the operator's signed operation. Core keeps no copy of it, and no plain digest of it
+    or of that operation, in its log, its transport or its receipts: the only digest of that operation is HMAC-SHA-256,
+    under a fresh 32-byte key per request, held outside the log and destroyed on erasure. A plain hash of a document
+    number could be guessed. A retry after a restart asks the holder again.
+  - An answer is never value.
+
+### Observation (`REQ-CAT-26`)
+
+The operator's `observation` is a bounded, read-only look at one outer node, as its provider exposes it.
+
+- **The question.** It names fields from a closed list (`height`, `freshness`, `reference_status`), each once and at
+  most three. It names exactly one known `reference` where it asks `reference_status`, and none otherwise. It is
+  never a free-form query.
+- **The answer.** `observed` carries only the fields asked, for the node asked (`check_observation_answer`). The
+  shape is closed, so no address, credential or amount fits in it.
+- **Its standing.** It is the provider's word about its node, for display and health only. It is never evidence of
+  value, and no decision rests on it.
+- **Core's caps.** At most one observation per provider and node every 30 seconds, at most 120 an hour, each with a
+  10-second timeout.
+
+### Compatibility
+
+7.0.0 and the older versions live together through the versions in force (`REQ-PRT-4`).
+
+- Core keeps speaking 5.0.0 (or 6.0.0) to a module admitted under it until the operator sets that version's cutover.
+- A 5.0.0 withdrawal is read under 5.0.0's rules, so it needs no `funding`
+  (`operation-withdrawal-live-under-protocol-5-read-under-its-own-rules`).
+- The new kinds go only to a module whose `handles` lists them.
+- Nothing installed has to change with this contract, and no release changes.
+
+| Rule | Where | Invalid fixture |
+|---|---|---|
+| A 7.0.0 live withdrawal names exactly one funding | schema (top-level `allOf`, closed `funding` kinds), and Rust (`check_withdrawal_names_its_funding`, the `Funding` type) | `operation-withdrawal-live-under-protocol-7-naming-no-funding`, `operation-withdrawal-naming-two-fundings` |
+| A withdrawal spends a confirmed pay-in of its reserve, its order, asset, amount and ends, paid before the instructions expired | Rust, `check_withdrawal_funding`: `PayInNotConfirmed`, `AnotherAmount`, `AnotherAsset`, `AnotherPayIn`, `OfAnotherReserve`, `ArrivedAfterExpiry`, `AnotherOrder` | `funded-withdrawal-against-an-unconfirmed-pay-in`, `funded-withdrawal-against-a-pay-in-of-another-amount`, `funded-withdrawal-against-a-pay-in-of-another-asset`, `funded-withdrawal-naming-another-pay-in`, `funded-withdrawal-at-another-reserve-than-its-pay-in`, `funded-withdrawal-against-a-pay-in-that-arrived-after-its-instructions-expired`, `funded-withdrawal-for-another-order-than-its-instructions`, `funded-withdrawal-against-a-pay-in-paid-after-it-expired` |
+| A confirmation keeps its instructions' method and check; a public node needs its movement and no hand check; the floor holds | Rust, `check_withdrawal_funding`: `AnotherMethod`, `AnotherCheck`, `PublicPayInWithoutItsTransaction`, `ByHandOnAPublicNode`, `BelowTheFloor` | `funded-withdrawal-against-a-chain-pay-in-confirmed-as-an-account-transfer`, `funded-withdrawal-against-a-hand-checked-pay-in-confirmed-as-automatic`, `funded-withdrawal-on-a-public-node-confirmed-without-its-transaction`, `funded-withdrawal-against-a-hand-checked-pay-in-on-a-public-node`, `funded-withdrawal-against-a-hand-checked-pay-in-below-the-floor` |
+| A by-hand confirmation counts as grade 4 inside the funding check, whatever it claims | Rust, `check_withdrawal_funding`: `BelowTheFloor` | `funded-withdrawal-against-a-hand-checked-pay-in-claiming-grade-1-against-a-floor-of-1` |
+| A withdrawal names only its order's funding: a pay-in, the arrival that opened it, or the holder's authorisation | Rust, `check_withdrawal_funds_its_order` (also run by `check_withdrawal_funding`): `AnotherKindThanItsOrder`, `AnotherArrivalThanItsOrder`, `AnotherAuthorisationThanItsOrder` | `funded-withdrawal-for-an-order-an-arrival-opened` |
+| A `confirmed` answer that differs from its instructions is named by how | Rust, `check_confirmed_payment`: `PaidLate`, `PaidShort`, `PaidOver`, `AnotherAsset`, `AnotherEnd`, `OtherInstructions`, `OfAnotherReserve`, `AmountUnreadable` | the tests `a_confirmed_payment_that_differs_from_its_instructions_is_named_by_how` and, for `AmountUnreadable`, `an_unreadable_amount_on_either_side_is_named_and_never_compared` |
+| One funding is spent once, one credit being one funding as a pay-in or as an arrival; one transaction is one request | Rust, `check_funding_spent_once`: `FundingSpentTwice`, `TransactionReused` | `withdrawals-against-one-funding-spending-a-pay-in-under-two-transactions`, `withdrawals-against-one-funding-spending-an-arrival-under-two-transactions`, `withdrawals-against-one-funding-spending-an-account-authorisation-under-two-transactions`, `withdrawals-against-one-funding-spending-one-credit-as-a-pay-in-and-as-an-arrival`, `withdrawals-against-one-funding-reusing-a-transaction` |
+| One payment backs one pay-in | Rust, `check_one_pay_in`: `RestatedUnderOneId`, `TwoPayInsUnderOneInstructions`, `OneMovementBacksTwoPayIns` | `pay-in-confirmations-pair-restated-with-another-amount-under-one-id`, `pay-in-confirmations-pair-of-two-pay-ins-under-one-instructions`, `pay-in-confirmations-pair-of-one-public-movement-backing-two-pay-ins` |
+| A late, short or over payment names its amount; an expiry with nothing paid names none; not confirmed carries nothing | schema, and Rust (`check_pay_in_answer`: `RejectedWithoutTheAmountPaid`, `ExpiredNamingAnAmount`) | `result-pay-in-confirmation-rejected-as-paid-after-it-expired-without-its-amount`, `result-pay-in-confirmation-rejected-as-another-amount-without-its-amount`, `result-pay-in-confirmation-rejected-as-expired-naming-an-amount`, `result-pay-in-confirmation-not-confirmed-carrying-an-amount` |
+| Instructions are bound to their id, key included | Rust, `check_one_instructions`: `RestatedUnderOneId` | `pay-in-instructions-pair-restated-with-another-amount-under-one-id`, `pay-in-instructions-pair-signed-with-another-key-under-one-id`, `pay-in-instructions-pair-moving-its-expiry-under-one-id` |
+| Instructions expire, in 10 minutes to 24 hours, and name only the receiver's side | schema, and Rust (`ExpiresBeyondItsBound`, `HoldsTooShortToPay`, `OfAnotherProvider`) | `pay-in-instructions-without-its-expiry`, `pay-in-instructions-naming-the-payers-own-account`, `pay-in-instructions-expiring-beyond-24-hours`, `pay-in-instructions-holding-under-10-minutes`, `pay-in-instructions-made-by-another-provider` |
+| A confirmation rests on evidence: graded, by hand at grade 4, a chain pay-in's transaction and position named | schema, and Rust (`ByHandGradedAboveTheReservesWord`, `ChainPayInWithoutItsTransaction`, `ArrivedAfterItWasStated`) | `pay-in-confirmation-without-evidence`, `pay-in-confirmation-checked-by-hand-graded-above-the-reserves-word`, `pay-in-confirmation-on-a-chain-without-its-transaction`, `pay-in-confirmation-on-a-chain-without-its-position`, `pay-in-confirmation-arrived-after-it-was-stated` |
+| A rejection names its class only; a confirmation is its reserve's own | schema; Rust (`NestedMaker`) | `result-pay-in-confirmation-rejected-with-a-bank-detail`, `result-pay-in-confirmation-confirmed-by-another-reserve` |
+| An answer answers its question | Rust, `check_pay_in_answer` | `answered-pay-in-by-instructions-for-another-amount`, `answered-pay-in-confirming-other-instructions` |
+| A pause names its reason class and carries nothing else | schema | `pause-without-its-reason-class`, `pause-naming-an-amount-to-move`, `pause-cancelling-an-operation` |
+| A pause is its provider's, its expected end bounded; only its provider lifts it, after it | Rust, `check_pause`, `check_lift` | `pause-made-by-another-provider`, `pause-expected-end-beyond-30-days`, `paused-and-lifted-by-another-provider`, `paused-and-lifted-before-it-was-paused` |
+| A lifted pause id never pauses again; one pause id is one pause | Rust, `check_pause_arrival`: `PausedAgainAfterItsLift`, `RestatedUnderOneId` | `pauses-in-arrival-order-a-lifted-pause-arriving-again`, `pauses-in-arrival-order-one-pause-id-restated-with-another-reason` |
+| A declared schema is in the closed subset | schema, and Rust (`check_information_schema`) | `advertisement-information-schema-with-a-remote-ref`, `advertisement-information-schema-referring-to-itself`, `advertisement-information-schema-carrying-definitions`, `advertisement-information-schema-four-objects-deep`, `advertisement-information-schema-with-a-pattern-over-128-characters`, `advertisement-information-schema-with-an-unbounded-string`, `advertisement-information-schema-open-at-its-root`, `answered-information-request-with-a-schema-referring-to-a-remote-document`; the Rust rule alone, without the schema: `a_string_field_without_a_bound_is_refused_by_the_rust_rule_alone`, `a_pattern_too_long_is_refused_by_the_rust_rule_alone`, `a_root_that_is_not_a_closed_object_is_refused_by_the_rust_rule_alone` |
+| A declared schema shows plain text, asks for no secret, runs in a linear-time matcher and requires only what it has | Rust, `check_information_schema`: `TextNotPlain`, `SensitiveField`, `PatternNotLinearTime`, `RequiredNotAProperty` | `advertisement-information-schema-with-a-link-in-a-description`, `advertisement-information-schema-with-markup-in-its-title`, `advertisement-information-schema-with-a-link-in-an-option`, `advertisement-information-schema-asking-for-a-card-number`, `advertisement-information-schema-asking-for-a-one-time-code`, `advertisement-information-schema-asking-for-a-password`, `advertisement-information-schema-asking-for-a-private-key`, `advertisement-information-schema-with-a-pattern-using-a-lookahead`, `advertisement-information-schema-with-a-pattern-using-a-backreference`, `advertisement-information-schema-requiring-a-field-it-does-not-have`; for plain text, `plain_text_refuses_bare_hosts_schemes_and_hidden_marks`, one test per range of the hidden characters' table (`a_soft_hyphen_hides_no_host` to `the_tags_and_supplementary_variation_selectors_hide_no_host`), `the_fullwidth_dot_makes_a_host_name_and_the_ideographic_full_stops_do_not`, `a_host_whose_ending_is_not_ascii_is_refused_after_a_latin_dot`, `a_numeric_address_with_a_path_or_a_port_is_a_host`, `a_numeric_address_right_after_chinese_or_japanese_text_is_a_host`, `only_a_closed_list_of_abbreviations_is_exempt_from_the_host_rule`, `a_combining_accent_beside_the_dot_hides_no_host` and `fullwidth_digits_make_a_numeric_address` |
+| A request's schema is one the operator accepted for its provider, under the content it accepted | Rust, `check_information_request`: `SchemaNotAccepted`, `AcceptedUnderOtherContent`; `check_information_schemas_against_history` | `answered-information-request-naming-a-schema-the-operator-has-not-accepted`, `answered-information-request-under-a-schema-dropped-and-redeclared-with-other-fields` |
+| One information request id is one request | Rust, `check_one_information_request`: `RestatedUnderOneId` | the test `one_information_request_id_is_one_request` |
+| At most eight schemas, each at most 8192 bytes, one id and version once and for good | schema (`maxItems`), and Rust (`TooLarge`, `InformationSchemaDeclaredTwice`, `InformationSchemaChangedUnderItsVersion`) | `advertisement-declaring-nine-information-schemas`, `advertisement-information-schema-over-8192-bytes`, `advertisement-declaring-one-information-schema-version-twice`, `successive-advertisements-changing-an-information-schema-under-its-version` |
+| A request names a declared schema and expires within 72 hours; its answer is under that version, in time, and valid against the schema | Rust, `check_information_request`, `check_information_answer`, and the schema itself | `answered-information-request-naming-an-undeclared-schema`, `answered-information-request-expiring-beyond-72-hours`, `answered-information-request-under-another-schema-version`, `answered-information-request-after-it-expired`, `answered-information-request-failing-its-schema` |
+| An answer names its schema's version and is an object | schema | `operation-information-answer-naming-no-schema-version`, `operation-information-answer-with-a-document-that-is-no-object` |
+| An observation is bounded: listed fields, each once, at most three, one reference exactly where asked, no query | schema | `operation-observation-with-a-free-form-query`, `operation-observation-asking-an-unlisted-field`, `operation-observation-asking-a-field-twice`, `operation-observation-asking-every-field-and-more`, `operation-observation-asking-a-references-status-naming-none`, `operation-observation-asking-about-several-references` |
+| Its answer carries no amount, address or credential, only the fields asked, of the node asked | schema; Rust, `check_observation_answer` | `result-observation-carrying-an-amount`, `result-observation-naming-an-address`, `result-observation-naming-a-credential`, `answered-observation-carrying-a-field-not-asked`, `answered-observation-of-another-node` |
+
+What the contract leaves to Core:
+
+- the log entries, and the funding's spent mark taken atomically with the withdrawal;
+- the bounded polling fallback for a late confirmation, and raising a rejected payment with its amount;
+- the observation's rate caps;
+- the information answer's keyed digest, its key store, and asking the holder again after a restart;
+- the operator's accepted schemas per provider, and compiling each pattern in the linear-time matcher at publishing;
+- the inbound path for pauses and information requests, each held against what Core holds (`check_pause_arrival`,
+  and `check_one_pay_in` for confirmations);
+- one credit, one order, across kinds: a credit confirmed as a pay-in never opens an order as an arrival, and the
+  reverse (`REQ-ORD-23`);
+- the `FundingContext` it gives `check_withdrawal_funding`, and running the reader's check on a public pay-in's
+  movement;
+- the digest of every information schema id and version a provider ever declared, dropped ones included, kept for
+  good, across the provider's leaving and admission again too, and the operator's acceptance bound to it (`SchemaDigest`, `check_information_schemas_against_history`);
+- holding each information request against those it holds (`check_one_information_request`);
+- recording what arrived, and raising it, for a `confirmed` answer that differs from its instructions
+  (`check_confirmed_payment`);
+- that the `funded_by` it gives is read from Core's own record of how the order was opened or paid in, never from
+  the withdrawal;
+- that the arrival a withdrawal names opened that order and no other;
+- that the account authorisation a withdrawal names was granted by that order's holder, for that order, and is still
+  in force;
+- that an order paid in by instructions has a confirmed pay-in before any withdrawal for it is signed;
+- the platform's bar of the new kinds in its cross-module call rule, and naming the funding on every live withdrawal
+  Core signs (`components/core-orch/src/segments/sign.rs:64` sends none today), as the first commit of Core's change.
+- the conformance stand-in reserve's refusal of a live withdrawal naming no funding, which is opt-in today
+  (`Reserve::refusing_unfunded_withdrawals`) because Core's `components/core-orch/src/segments/sign.rs:64` signs
+  withdrawals with none and the simulated fleet runs Core against that reserve: Core's first commit makes the refusal
+  the default, with a red test that a simulated order whose withdrawal names no funding is refused.
+
+Core's change carries a test per line above that fails without it.
+
 ## Which rule lives where
 
 A valid advertisement passes the schemas and deserialises into
@@ -498,7 +846,7 @@ class and regime each pick one closed shape, so a field that belongs to another 
 | A judgement question carries a subject reference and a class only | schema | `operation-judgement-question-carrying-personal-data`, `operation-judgement-question-carrying-a-transaction` |
 | A balance answer is yes or no and nothing else, and a balance refusal never says when it lifts | schema | `result-balance-answer-carrying-an-amount`, `result-balance-answer-neither-yes-nor-no`, `result-balance-refusal-saying-when-it-lifts` |
 | A refusal states one of three classes, with a time only when it lifts at one | schema | `result-refusal-without-its-class`, `result-refusal-of-an-unknown-class`, `result-refusal-lifting-at-no-stated-time`, `result-final-refusal-carrying-a-time` |
-| Outcome unknown carries nothing; success and failure carry at least one piece of evidence, each saying whose it is | schema | `result-outcome-unknown-carrying-amounts`, `result-success-without-evidence`, `result-success-with-no-evidence-listed`, `result-failure-without-evidence`, `result-evidence-not-saying-whose-it-is`, `result-evidence-graded-five` |
+| Outcome unknown carries nothing; success and failure carry one to 16 pieces of evidence, each saying whose it is | schema | `result-outcome-unknown-carrying-amounts`, `result-success-without-evidence`, `result-success-with-no-evidence-listed`, `result-failure-without-evidence`, `result-evidence-not-saying-whose-it-is`, `result-evidence-graded-five`, `result-deposit-closing-on-seventeen-pieces-of-evidence`, `pay-in-confirmation-on-seventeen-pieces-of-evidence` |
 | A conversion states its rate; other kinds don't | schema | `result-conversion-success-without-a-rate`, `result-transfer-success-carrying-a-rate` |
 | A reserve's dry-run answer states what voids it and its settlement time | schema | `result-reserve-dry-run-answer-without-what-voids-it` |
 | A quote states its validity, direction, what voids it and its settlement time; an exchange's states its slippage regime, a ramp's has none | schema | `result-dry-run-quote-without-validity`, `result-quote-without-a-direction`, `result-quote-without-what-voids-it`, `result-transfer-quote-without-a-settlement-time`, `result-conversion-quote-without-a-slippage-regime`, `result-transfer-quote-with-a-slippage-regime` |
@@ -507,6 +855,9 @@ class and regime each pick one closed shape, so a field that belongs to another 
 | A judgement answers yes or no, with its validity, and its result names no transaction | schema | `result-judgement-answering-not-known`, `result-judgement-without-validity`, `result-judgement-carrying-a-transaction` |
 | A reversal succeeds with something back and evidence, and never fails | schema | `result-reversal-succeeded-without-evidence`, `result-reversal-succeeded-with-nothing-back`, `result-reversal-failed` |
 | A reversal confirmation speaks only to its credit, never to sufficiency | schema | `result-reversal-confirmation-saying-whether-funds-suffice`, `result-reversal-confirmation-naming-a-balance` |
+| A payer instruction is a `key`, `qr` or `reference`, with a `value` of 1 to 1024 characters and a UTC `valid_until`, and nothing more: never a payer's or payee's own key, name or account (5.0.0) | schema, and Rust (`PayerInstructionKind`, `deny_unknown_fields`, `check_payer_instruction`: `EmptyValue`, `ValueTooLong`, `MalformedValidUntil`) | `result-withdrawal-payer-instruction-of-an-unknown-kind`, `-with-an-empty-value`, `-with-a-value-over-1024-characters`, `-valid-until-a-time-outside-utc`, `-naming-the-payees-account`, `-without-its-validity`, `-written-as-null` |
+| A payer instruction is valid no earlier than its statement was made (5.0.0) | Rust, `check_payer_instruction` (`ValidUntilBeforeMadeAt`) | `result-withdrawal-payer-instruction-valid-until-before-it-was-made` |
+| A payer instruction is a withdrawal's alone, never beside a refusal, and a dry run's sits in its answer (5.0.0) | schema (`not`, `additionalProperties: false`), and Rust (`check_payer_instruction`: `NotAWithdrawal`, `BesideARefusal`, `BesideADryRunAnswer`) | `result-deposit-carrying-a-payer-instruction`, `result-deposit-dry-run-carrying-a-payer-instruction`, `result-transfer-carrying-a-payer-instruction`, `result-withdrawal-refused-carrying-a-payer-instruction`, `result-withdrawal-dry-run-carrying-its-payer-instruction-beside-its-answer` |
 
 ### Rules across statements
 
@@ -585,7 +936,8 @@ Some rules this contract doesn't check, because they need the catalogue (`F-012`
   - The Rust types are checked against `rust_accepts`.
 - It checks that `VERSION` matches this changelog.
 
-Every fixture names `protocol_version` `2.0.1`, the contract's version when the fixtures were last rewritten (it was
+Every fixture names `protocol_version` `2.0.1`, but 7.0.0's (which name `7.0.0`, as the pay-in rule is keyed on
+it, and one `5.0.0`, for a withdrawal read under that version's rules), the contract's version when the fixtures were last rewritten (it was
 `1.0.0` at `C1`, `2.0.0` before the final security review's fix; 2.1.0 added rules and left them as they were),
 except `v3` in
 `statement-envelope-protocol-version-not-major-minor-patch`, which is malformed on purpose (the module-interface

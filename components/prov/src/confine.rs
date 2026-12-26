@@ -7,5 +7,8 @@
 //! `no_new_privs`, the empty read-only root, every capability dropped, Landlock with no rule, the `seccomp`
 //! allow-list and its address space bounded ([`PROVIDER_ADDRESS_SPACE`]). These are re-exports of
 //! [`crate::module::sandbox`]'s items, nothing more: the rest of the module runtime stays out of the host's reach.
+//!
+//! A light-client reader confines itself as [`Role::LightClient`] instead (`T-031-02` part 5): a provider's
+//! confinement, with threads of its own, timed sleeps, and its state directory bound at [`Role::STATE_DIRECTORY`].
 
 pub use crate::module::sandbox::{Limits, PROVIDER_ADDRESS_SPACE, Role, confine, isolated};

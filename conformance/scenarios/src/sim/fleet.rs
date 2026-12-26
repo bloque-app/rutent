@@ -39,7 +39,7 @@ use super::world::SimWorld;
 /// as the role asks. A hold request among them (`T-020-56`): only a reserve whose declaration says it answers them holds
 /// the quote asked, and Core asks no other; and the question of a private node's record (`T-020-58`): only a provider
 /// that serves in the node answers it.
-pub const KINDS: [&str; 11] = [
+pub const KINDS: [&str; 12] = [
     "withdrawal",
     "deposit",
     "transfer",
@@ -51,6 +51,7 @@ pub const KINDS: [&str; 11] = [
     "status_query",
     "hold",
     "inner_segments_query",
+    "hand_on_start",
 ];
 
 /// The clock the admissions are judged at: 2026-11-07T00:00:00Z.
@@ -163,6 +164,19 @@ pub(crate) fn networks_of(spec: &Spec) -> Vec<String> {
     spec.networks()
 }
 
+/// The simulated public networks a provider's tuples need a started reader for: the networks its movements land on
+/// ([`networks_of`]) and each public node its tuples are at, which is read at the network of its own name (`REQ-CAT-22`,
+/// one rule for an inner and an outer end).
+pub(crate) fn listed_of(spec: &Spec) -> Vec<String> {
+    let mut networks = networks_of(spec);
+    for node in spec.public_nodes() {
+        if !networks.contains(&node) {
+            networks.push(node);
+        }
+    }
+    networks
+}
+
 /// The clock every scenario platform's operations run on (`T-013-08`): it stands still, so that whether a quote's or
 /// an operation's call is answered never depends on how long a loaded machine took to start the simulated
 /// providers. Only a scenario that scripts a silent or late provider, which is about a deadline passing, has its
@@ -259,6 +273,19 @@ pub struct Fleet {
     installed: BTreeMap<String, Installed>,
     /// The placeholder-key seeds in use, each with the provider that holds it.
     seeds: BTreeMap<u8, String>,
+}
+
+/// What the platform's record file held at each point of a restart ([`Fleet::restart_platform_carrying`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordCarried {
+    /// What the platform that stopped left, once it was gone.
+    pub closed: Vec<u8>,
+    /// What the platform opened on: `closed`, or the record carried in its place.
+    pub opened: Vec<u8>,
+    /// What the record held once the platform had opened on it.
+    pub after_opening: Vec<u8>,
+    /// What the record held once the deployment's releases were handed to the platform again.
+    pub after_admissions: Vec<u8>,
 }
 
 /// The file the platform's record is kept in, in a directory of its own, removed with the fleet (`T-024-21`).
@@ -408,6 +435,44 @@ impl Fleet {
     ///
     /// If the record can't be opened again or the platform refuses it.
     pub fn restart_platform(&mut self, unclean: bool) {
+        self.restart_platform_with(unclean, None);
+    }
+
+    /// The platform stops, closing whole as a clean restart's does, and opens again on its record, as
+    /// [`Fleet::restart_platform`] does it: with `carried`, the record is first replaced, byte for byte, by `carried`,
+    /// a record another process's platform left when it closed. What the record file held at each point.
+    ///
+    /// Test support, for carrying a platform's record from one revision's run to another's (`conformance/carry/`).
+    ///
+    /// # Panics
+    ///
+    /// As [`Fleet::restart_platform`], and if the record file can't be read or written.
+    pub fn restart_platform_carrying(&mut self, carried: Option<&[u8]>) -> RecordCarried {
+        self.restart_platform_with(false, carried)
+    }
+
+    /// Each release assertion handed to the platform, as it was received, in the order they were handed over.
+    pub fn assertions_received(&self) -> Vec<&[u8]> {
+        self.admissions
+            .iter()
+            .map(|(received, _)| received.as_slice())
+            .collect()
+    }
+
+    /// What the platform's record file holds now, as the running platform has written it.
+    ///
+    /// # Panics
+    ///
+    /// If the record file can't be read.
+    pub fn record_now(&self) -> Vec<u8> {
+        std::fs::read(self.record.path())
+            .unwrap_or_else(|e| panic!("the platform's record reads: {e}"))
+    }
+
+    fn restart_platform_with(&mut self, unclean: bool, carried: Option<&[u8]>) -> RecordCarried {
+        let read = |path: &std::path::Path| {
+            std::fs::read(path).unwrap_or_else(|e| panic!("the platform's record reads: {e}"))
+        };
         let world = std::mem::take(&mut self.platform.world);
         if unclean {
             self.broken.store(true, Ordering::SeqCst);
@@ -426,6 +491,12 @@ impl Fleet {
             )
             .expect("a placeholder platform"),
         ));
+        let closed = read(&self.record.path());
+        if let Some(carried) = carried {
+            std::fs::write(self.record.path(), carried)
+                .unwrap_or_else(|e| panic!("the platform's record is replaced: {e}"));
+        }
+        let opened = read(&self.record.path());
         self.broken = Arc::new(AtomicBool::new(false));
         self.platform = Self::opened(
             &self.context,
@@ -438,10 +509,17 @@ impl Fleet {
             &self.wall_time,
             self.staging,
         );
+        let after_opening = read(&self.record.path());
         for (received, binaries) in self.admissions.clone() {
             let _ = self
                 .platform
                 .admit(&received, &binaries, &mut self.catalogue, ADMITTED_AT);
+        }
+        RecordCarried {
+            closed,
+            opened,
+            after_opening,
+            after_admissions: read(&self.record.path()),
         }
     }
 
@@ -478,12 +556,51 @@ impl Fleet {
         let networks: BTreeSet<String> = self
             .installed
             .values()
-            .flat_map(|one| networks_of(&one.spec))
+            .flat_map(|one| listed_of(&one.spec))
             .collect();
         networks
             .iter()
             .map(|network| super::readers::listing_of(network))
             .collect()
+    }
+
+    /// The installed provider `provider`'s advertisement made again at `made_at`, its statements key replaced by one no
+    /// installed provider holds, and signed with its own advertising key: the provider retiring the key it signed its
+    /// earlier statements with. With it, the provider it was installed as. Nothing is listed or held here; the world
+    /// still signs the provider's answers with its old key.
+    ///
+    /// # Panics
+    ///
+    /// If `provider` isn't installed, or every placeholder seed is in use.
+    pub fn advertisement_with_another_statements_key(
+        &self,
+        provider: &str,
+        made_at: &str,
+    ) -> (Vec<u8>, Spec) {
+        let installed = self
+            .installed
+            .get(provider)
+            .unwrap_or_else(|| panic!("{provider} is installed"));
+        let seed = (0..64u8)
+            .find(|seed| !self.seeds.contains_key(seed))
+            .expect("a placeholder seed no provider holds");
+        let mut statement = InProcess(installed.spec.make(&self.context))
+            .advertisement()
+            .into_statement();
+        statement.made_at = made_at.to_owned();
+        let mut replaced = false;
+        for key in &mut statement.statement.keys {
+            if key.purpose == KeyPurpose::Statements {
+                key.public_key = rutent_conformance::role::placeholder_key(seed);
+                replaced = true;
+            }
+        }
+        assert!(replaced, "{provider} lists a statements key");
+        let bytes = serde_json::to_vec(&statement).expect("an advertisement serialises");
+        (
+            rutent_conformance::signing::signed(&bytes),
+            installed.spec.clone(),
+        )
     }
 
     /// Takes an advertisement into the catalogue, as the operator does: a grant for what it offers, its advertising
@@ -586,6 +703,16 @@ impl Fleet {
             DEPLOYMENT_KEY,
             &serde_json::to_string(&self.context.deployment).expect("a deployment is JSON"),
         );
+        // The holder's register names its session, the suite's: the world names sessions, so a reserve answers in no
+        // other, as the role suite's probe of another session expects (`T-030-16`, the engineer's ruling item 11: only
+        // where the world names none does a reserve take a withdrawal's own session).
+        if spec.role == rutent_conformance::sim::Role::Reserve {
+            self.platform.world.seed_state(
+                &spec.provider,
+                rutent_conformance::sim::SESSIONS_KEY,
+                &serde_json::to_string(&[&self.context.session]).expect("sessions are JSON"),
+            );
+        }
         // A holdout fleet's providers sign under the version it speaks, and take the versions it names as older.
         if self.context.protocol_version != rutent_contracts::provider_role::VERSION {
             self.platform.world.seed_state(
@@ -606,7 +733,7 @@ impl Fleet {
             );
         }
         let networks = networks_of(&spec);
-        for network in &networks {
+        for network in &listed_of(&spec) {
             if self.platform.world.network(network).is_none() {
                 let rules = if network == "polygon" || network == "bsc" {
                     NetworkRules {
@@ -696,6 +823,7 @@ impl Fleet {
                 "destinations": [],
                 "secrets": [],
                 "calls": [],
+                "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
                 "statement_key": public_key(&statements),
             },
         });
@@ -748,7 +876,8 @@ impl Fleet {
             .world
             .record_movement(&rutent_conformance::sim::Movement {
                 network: network.to_owned(),
-                id: segment.to_owned(),
+                // Under the reversal's own transaction, as the failed provider's result names it (`T-031-09`).
+                id: rutent_conformance::sim::movement_id(segment, 0),
                 destination: holder.to_owned(),
                 asset: asset.to_owned(),
                 amount: amount.to_owned(),
@@ -872,7 +1001,7 @@ impl Fleet {
                     "scheme": "https",
                     "host": "audit-sink.example",
                     "port": 443,
-                    "addresses": "public",
+                    "response_cap_bytes": 1048576, "addresses": "public",
                 }));
         }
         let declaration: Declaration =
@@ -949,7 +1078,7 @@ pub fn declaration(
         "scheme": "https",
         "host": rail_host(&spec.provider),
         "port": 443,
-        "addresses": "public",
+        "response_cap_bytes": 1048576, "addresses": "public",
     })];
     let mut chains = Vec::new();
     for network in networks {
@@ -959,7 +1088,7 @@ pub fn declaration(
             "scheme": "https",
             "host": chain_host(network),
             "port": 443,
-            "addresses": "public",
+            "response_cap_bytes": 1048576, "addresses": "public",
         }));
         chains.push(name);
     }
@@ -978,6 +1107,7 @@ pub fn declaration(
             "destinations": destinations,
             "secrets": [CREDENTIAL],
             "calls": [],
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
             "statement_key": statement_key,
         },
     }))
