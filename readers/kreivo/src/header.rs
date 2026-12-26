@@ -93,7 +93,7 @@ fn compact(bytes: &mut &[u8]) -> Option<u64> {
 
 /// The bytes of hexadecimal digits with no prefix.
 pub fn unhex(text: &str) -> Option<Vec<u8>> {
-    if !text.is_ascii() || text.len() % 2 != 0 {
+    if !text.is_ascii() || !text.len().is_multiple_of(2) {
         return None;
     }
     (0..text.len())

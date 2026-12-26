@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::io::Write;
 use std::time::{Duration, Instant};
 
 use common::*;
@@ -23,8 +24,10 @@ fn light(relay_database: &str) -> LightNode {
         .expect("the light client starts")
 }
 
-/// The relay database the client gives, asked until it gives one.
+/// The relay database the client gives, asked until it gives one. How long it took is written past the test
+/// harness's capture, so a slow answer shows in the run's log.
 fn exported(node: &mut LightNode) -> Value {
+    let from = Instant::now();
     let until = Instant::now() + Duration::from_secs(120);
     loop {
         let said = node.relay_database();
@@ -32,6 +35,11 @@ fn exported(node: &mut LightNode) -> Value {
             && let Ok(value) = serde_json::from_str::<Value>(text)
             && value["chain"]["finalized_block_header"].is_string()
         {
+            let _ = writeln!(
+                std::io::stderr(),
+                "a relay database after {:?}",
+                from.elapsed()
+            );
             return value;
         }
         assert!(Instant::now() < until, "no relay database: {said:?}");
