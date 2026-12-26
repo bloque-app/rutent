@@ -129,8 +129,34 @@ pub const READER_HOST_SETTING: &str = "reader-host";
 pub const KEYS: [&str; 4] = ["operator", "receipts", "checkpoints", "notices"];
 /// Seconds between two checkpoints: short, so a test sees one published within seconds.
 pub const CHECKPOINT_EVERY_SECONDS: u64 = 5;
-/// The protocol version the reader host's answers name: the provider role's, which each envelope carries.
-pub const PROTOCOL_VERSION: &str = "5.0.0";
+/// The protocol version the reader host's answers name: the provider role's, which each envelope carries. It is read
+/// from `provider_role::VERSION`'s own line as this crate is built, since it links no crate of rutent's, so the run can't
+/// name a version Core has left behind.
+pub const PROTOCOL_VERSION: &str =
+    declared_version(include_str!("../../../contracts/src/provider_role/mod.rs"));
+
+/// The value `source` declares on its `pub const VERSION` line; the build fails where it has none.
+const fn declared_version(source: &str) -> &str {
+    const DECLARED: &[u8] = b"\npub const VERSION: &str = \"";
+    let bytes = source.as_bytes();
+    let mut at = 0;
+    while at + DECLARED.len() <= bytes.len() {
+        let mut same = 0;
+        while same < DECLARED.len() && bytes[at + same] == DECLARED[same] {
+            same += 1;
+        }
+        if same == DECLARED.len() {
+            let (_, rest) = source.split_at(at + DECLARED.len());
+            let mut end = 0;
+            while rest.as_bytes()[end] != b'"' {
+                end += 1;
+            }
+            return rest.split_at(end).0;
+        }
+        at += 1;
+    }
+    panic!("the source declares no `pub const VERSION`")
+}
 
 /// The callers the run issues a certificate for: the name the harness knows each by, its login, its party and its
 /// role. The operator's login holds the permissions to grant and to revoke a read of the trail and to set the operator's

@@ -1,1 +1,1 @@
-{"deployment":{"name":"rutent-standalone","operator_key":"OPERATOR_KEY"},"memory":{"host_bytes":536870912,"task_bytes":4831838208},"operator_ca_intermediates":["INTERMEDIATE"],"protocol_version":"5.0.0","readers":[]}
+{"deployment":{"name":"rutent-standalone","operator_key":"OPERATOR_KEY"},"memory":{"host_bytes":536870912,"task_bytes":4831838208},"operator_ca_intermediates":["INTERMEDIATE"],"protocol_version":"PROTOCOL_VERSION","readers":[]}

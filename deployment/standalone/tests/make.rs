@@ -1436,6 +1436,11 @@ fn make_without_providers_writes_these_bytes() {
             text(&settings["operator_ca"]["intermediates"][0]),
             "INTERMEDIATE",
         ),
+        // Quoted: the bare version is inside the transport's address too.
+        (
+            format!("\"{}\"", rutent_standalone::make::PROTOCOL_VERSION),
+            "\"PROTOCOL_VERSION\"",
+        ),
         (text(&settings["checkpoints"]["first"]), "FIRST"),
         (
             text(&read_json(&dir, "harness.json")["checker"]["key"]),

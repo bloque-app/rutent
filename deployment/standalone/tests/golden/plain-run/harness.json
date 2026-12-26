@@ -40,7 +40,7 @@
     "name": "rutent-standalone",
     "operator_key": "OPERATOR_KEY"
   },
-  "protocol_version": "5.0.0",
+  "protocol_version": "PROTOCOL_VERSION",
   "publication": "BASE/run/publication",
   "transport": {
     "address": "127.0.0.1:18440",
