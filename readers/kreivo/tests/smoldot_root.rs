@@ -61,8 +61,11 @@ fn finalised(database: &Value) -> Vec<u8> {
 #[test]
 fn the_light_client_reads_back_the_relay_root_it_saved() {
     let mut compiled = light("");
+    assert!(!compiled.took_saved_root());
     let mut database = exported(&mut compiled);
     drop(compiled);
+    // A database it can't read is dropped with no error: the reader must be able to tell.
+    assert!(!light("{\"not\": \"a database\"}").took_saved_root());
 
     // What it writes is saved and passes the load rule, its slot read by the reader's own parser.
     let dir = Dir::new();
@@ -87,6 +90,10 @@ fn the_light_client_reads_back_the_relay_root_it_saved() {
     let mut altered: Value = serde_json::from_str(&loaded).unwrap();
     altered["chain"]["finalized_block_header"] = Value::String(hex(&header));
     let mut resumed = light(&altered.to_string());
+    assert!(
+        resumed.took_saved_root(),
+        "the client says it took the root"
+    );
     database = exported(&mut resumed);
     assert_eq!(finalised(&database), header, "the saved root was not read");
 }

@@ -38,6 +38,11 @@ pub trait Node {
     /// Kreivo's database as smoldot serialises it, to be reduced to its peers and runtime hint and saved
     /// ([`crate::state`]), or why it could not say.
     fn database(&mut self) -> Result<String, String>;
+    /// Whether the relay chain was started from the saved root the node was given. Asked only when it was given one:
+    /// a node that drops a root it can't read must say so, for the compiled checkpoint's age then decides.
+    fn took_saved_root(&self) -> bool {
+        true
+    }
     /// The relay chain's database, with its finalised chain information, which is saved whole, or why it could not
     /// say.
     fn relay_database(&mut self) -> Result<String, String> {

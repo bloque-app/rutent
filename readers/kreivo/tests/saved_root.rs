@@ -35,9 +35,13 @@ fn saved_at(time: i64) -> Dir {
     dir
 }
 
-struct Fake;
+/// A node that took the saved root it was given, or dropped it.
+struct Fake(bool);
 
 impl Node for Fake {
+    fn took_saved_root(&self) -> bool {
+        self.0
+    }
     fn genesis_hash(&mut self) -> Result<String, String> {
         Ok(kreivo_genesis())
     }
@@ -120,6 +124,11 @@ struct Started {
 /// Starts the reader on the state in `dir` at the clock `now`, the host checking seals as `Host("key")` does, and
 /// asks it the network's rules.
 fn start_on(dir: &Dir, now: i64) -> Started {
+    start_taking(dir, now, true)
+}
+
+/// [`start_on`] with a light client that takes the saved root (`takes`) or drops it.
+fn start_taking(dir: &Dir, now: i64, takes: bool) -> Started {
     let (feed, input) = mpsc::channel();
     let sink = Sink::default();
     let resume = Arc::new(Mutex::new(None));
@@ -136,7 +145,7 @@ fn start_on(dir: &Dir, now: i64) -> Started {
                 &settings,
                 move |_, start| {
                     *resume.lock().unwrap() = Some(start.saved.clone());
-                    Ok(Fake)
+                    Ok(Fake(takes))
                 },
             )
         })
@@ -443,6 +452,27 @@ fn the_reader_reports_its_root_and_the_anchors_age() {
         s.log
             .iter()
             .any(|l| l == &format!("relay root: saved; anchor age {} s", 3 * DAY)),
+        "{:?}",
+        s.log
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_saved_root_the_light_client_drops_leaves_the_compiled_checkpoints_age_to_decide() {
+    let at = anchor().at;
+    let dir = saved_at(at + 9 * DAY);
+    // The compiled checkpoint is stale: the reader refuses, never running on it.
+    let s = start_taking(&dir, at + 10 * DAY, false);
+    assert_eq!(s.answer["why"].as_str(), Some("pins_stale"), "{:?}", s.log);
+    // Fresh: it starts, and says it is on the compiled one.
+    let dir = saved_at(at + DAY);
+    let s = start_taking(&dir, at + 2 * DAY, false);
+    assert!(started(&s), "{:?}", s.log);
+    assert!(
+        s.log
+            .iter()
+            .any(|l| l.starts_with("relay root: compiled; ")),
         "{:?}",
         s.log
     );

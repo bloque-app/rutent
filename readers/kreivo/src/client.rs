@@ -84,6 +84,8 @@ pub struct LightNode {
     responses: JsonRpcResponses<HostPlatform>,
     relay: ChainId,
     relay_responses: JsonRpcResponses<HostPlatform>,
+    /// Whether the relay chain was started from the saved database it was given.
+    from_database: bool,
     next: u64,
     /// The instant every call must be answered by, while a bounded read is under way.
     until: Option<std::time::Instant>,
@@ -100,6 +102,7 @@ impl LightNode {
         relay_saved: &str,
         saved: &str,
     ) -> Result<Self, String> {
+        let said = platform.clone();
         let mut client = Client::new(platform);
         let relay = client
             .add_chain(AddChainConfig {
@@ -115,6 +118,8 @@ impl LightNode {
                 statement_protocol_config: None,
             })
             .map_err(|e| format!("the relay chain: {e}"))?;
+        // Read before Kreivo is added: only the relay chain's start is asked about.
+        let from_database = said.started_from_database();
         let kreivo = client
             .add_chain(AddChainConfig {
                 user_data: (),
@@ -131,6 +136,7 @@ impl LightNode {
             .map_err(|e| format!("kreivo: {e}"))?;
         Ok(Self {
             client,
+            from_database,
             chain: kreivo.chain_id,
             responses: kreivo
                 .json_rpc_responses
@@ -287,6 +293,10 @@ pub fn block_through(ask: &mut Ask, hash: &str) -> Result<Block, String> {
 }
 
 impl Node for LightNode {
+    fn took_saved_root(&self) -> bool {
+        self.from_database
+    }
+
     fn genesis_hash(&mut self) -> Result<String, String> {
         genesis_hash_through(&mut |method, params| self.call(method, params))
     }

@@ -18,6 +18,7 @@ use std::io;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -44,6 +45,8 @@ struct Inner {
     client_version: String,
     executor: Arc<smol::Executor<'static>>,
     shutdown: event_listener::Event,
+    /// Set once the light client says it started a chain from a saved database.
+    from_database: AtomicBool,
 }
 
 impl HostPlatform {
@@ -69,7 +72,15 @@ impl HostPlatform {
             client_version,
             executor,
             shutdown,
+            from_database: AtomicBool::new(false),
         }))
+    }
+
+    /// Whether the light client has said that it started a chain from a saved database. smoldot-light drops a database
+    /// it can't decode without an error and starts from the chain spec, and its log line is the only place it says
+    /// which it did.
+    pub fn started_from_database(&self) -> bool {
+        self.0.from_database.load(Ordering::SeqCst)
     }
 }
 
@@ -191,6 +202,12 @@ impl PlatformRef for HostPlatform {
         message: &'a str,
         key_values: impl Iterator<Item = (&'a str, &'a dyn fmt::Display)>,
     ) {
+        // Said once per chain, as the chain is added (`started_from_database`).
+        if message.starts_with("Chain initialization complete for ")
+            && message.contains(" Database starting at: ")
+        {
+            self.0.from_database.store(true, Ordering::SeqCst);
+        }
         // Errors and warnings only: the host's log of this reader is not for a light client's chatter.
         let level = match log_level {
             LogLevel::Error => "error",
