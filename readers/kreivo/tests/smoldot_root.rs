@@ -15,6 +15,7 @@ use rutent_reader_kreivo::platform::HostPlatform;
 use rutent_reader_kreivo::startup::Node;
 use rutent_reader_kreivo::state::{Discard, load};
 use serde_json::Value;
+use smoldot_light::platform::{LogLevel, PlatformRef};
 
 /// The light client on the compiled specs, over a host that never answers: no connection is ever made.
 fn light(relay_database: &str) -> LightNode {
@@ -116,4 +117,61 @@ fn a_root_from_the_light_client_is_refused_after_a_long_stop() {
     // `stale_saved_root_falls_back_to_the_compiled_checkpoint`).
     let pins = rutent_reader_kreivo::pins::parse(rutent_reader_kreivo::pins::PINS).unwrap();
     assert!(rutent_reader_kreivo::pins::check_age(&pins, later).is_err());
+}
+
+/// Whether a platform that was told these lines by the light client takes it that a saved database was used.
+fn taken_after(lines: &[(&str, &str)]) -> bool {
+    let link = Link::new(std::io::sink());
+    let platform = HostPlatform::new(link, "rutent-reader-kreivo".to_owned(), "0.0.0".to_owned());
+    for (target, line) in lines {
+        platform.log(LogLevel::Info, target, line, std::iter::empty());
+    }
+    platform.started_from_database()
+}
+
+/// The start line of the pinned smoldot-light, for a chain started from a saved database.
+const TAKEN: &str = "Chain initialization complete for ksmcc3. Name: \"Kusama\". Genesis hash: \
+                     0xb0a8…dafe. Database starting at: 0x9d6d…cc53 (#36671248)";
+
+// verifies: DEC-28
+#[test]
+fn a_missing_start_line_means_the_saved_root_was_not_taken() {
+    assert!(taken_after(&[("smoldot", TAKEN)]), "the line as it is");
+    assert!(!taken_after(&[]));
+    assert!(!taken_after(&[
+        (
+            "smoldot",
+            "Parachain initialization complete for kreivo. Name: \"Kreivo\"."
+        ),
+        ("sync-service-ksmcc3", "Database starting at: 0x9d6d…cc53"),
+    ]));
+}
+
+// verifies: DEC-28
+#[test]
+fn a_changed_start_line_means_the_saved_root_was_not_taken() {
+    for (target, line) in [
+        ("runtime", TAKEN.to_owned()),
+        (
+            "smoldot",
+            TAKEN.replace("Database starting at", "Chain specification starting at"),
+        ),
+        (
+            "smoldot",
+            TAKEN.replace("Database starting at", "Database loaded at"),
+        ),
+        (
+            "smoldot",
+            TAKEN.replace("Database starting at: ", "starting from Database at "),
+        ),
+        (
+            "smoldot",
+            TAKEN.replace("initialization complete", "initialisation complete"),
+        ),
+        ("smoldot", TAKEN.replace(" (#36671248)", "")),
+        ("smoldot", TAKEN.replace("(#36671248)", "(#none)")),
+        ("smoldot", format!("{TAKEN}, not used")),
+    ] {
+        assert!(!taken_after(&[(target, &line)]), "{target}: {line}");
+    }
 }
