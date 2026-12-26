@@ -3,10 +3,13 @@
 //! The specs are vendored in `specs/` and compiled in. `specs/PINS` names each one's SHA-256, the time its
 //! checkpoint (a `lightSyncState`) was made, and its genesis hash. The reader checks each spec against its pin before
 //! it hands it to the light client, so a spec that was changed without a reviewed change to `PINS` is never used. A
-//! checkpoint of [`KUSAMA_UNBONDING_SECONDS`] (seven days) or more is refused by the check CI runs ([`check_age`]), which is
-//! what makes a bump of the pin a reviewed commit rather than something the reader does by itself.
+//! checkpoint of [`KUSAMA_UNBONDING_SECONDS`] (seven days) or more is refused at start by [`check_age`], unless the
+//! reader has a saved relay root of its own that passes the load rule (`state.rs`), and a release needs one under seven
+//! days. A bump of the pin is a reviewed commit, never something the reader does by itself.
 
 use sha2::{Digest, Sha256};
+
+use crate::header;
 
 /// Kusama's unbonding period, in seconds: seven days. A checkpoint at least this old is one a validator that has since
 /// unbonded could have signed a false chain from (the long-range case), so no checkpoint of that age is trusted.
@@ -16,6 +19,20 @@ pub const KUSAMA_UNBONDING_SECONDS: i64 = 7 * 86_400;
 /// so a checkpoint exactly that old is refused and one a second younger starts. It was thirty days, which let a start
 /// past the unbonding period through.
 pub const MAX_CHECKPOINT_AGE_SECONDS: i64 = KUSAMA_UNBONDING_SECONDS - 1;
+
+/// How long after the compiled relay checkpoint's time a saved relay root is still started from (`state.rs`): 28
+/// days. A seal shows that the host sealed a digest its reader sent, not that the reader was honest, so a compromised
+/// reader could have a false root sealed; this bounds how long such a root can outlive restarts.
+pub const ANCHOR_BOUND_SECONDS: i64 = 28 * 86_400;
+
+/// The oldest the compiled checkpoint may be for a saved root to be used: strictly under [`ANCHOR_BOUND_SECONDS`].
+pub const MAX_ANCHOR_AGE_SECONDS: i64 = ANCHOR_BOUND_SECONDS - 1;
+
+/// The relay chain's slot, in seconds: what turns a block's BABE slot into its time.
+pub const RELAY_SLOT_SECONDS: i64 = 6;
+
+/// The spec file of the relay chain, the one with a checkpoint.
+pub const RELAY_FILE: &str = "kusama-light.json";
 
 /// The pins file, as committed.
 pub const PINS: &str = include_str!("../specs/PINS");
@@ -201,6 +218,39 @@ pub fn rfc3339_seconds(text: &str) -> Option<i64> {
     Some(days * 86_400 + hh * 3_600 + mm * 60 + ss)
 }
 
+/// The compiled relay checkpoint: what a saved relay root is held to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Anchor {
+    /// The relay chain's genesis hash, `0x` and 64 lower-case hex characters.
+    pub genesis_hash: String,
+    /// The checkpoint's block number.
+    pub number: u64,
+    /// The BABE slot of the checkpoint's block.
+    pub slot: u64,
+    /// The checkpoint's time in `specs/PINS`, in seconds since the Unix epoch.
+    pub at: i64,
+}
+
+/// Reads the compiled relay checkpoint.
+pub fn relay_anchor() -> Result<Anchor, PinError> {
+    let pins = parse(PINS)?;
+    let pin = pin_of(&pins, RELAY_FILE)?;
+    let bad = || PinError::Malformed("the relay checkpoint".to_owned());
+    let spec: serde_json::Value = serde_json::from_str(KUSAMA_SPEC).map_err(|_| bad())?;
+    let header = spec["lightSyncState"]["finalizedBlockHeader"]
+        .as_str()
+        .and_then(|h| h.strip_prefix("0x"))
+        .and_then(header::unhex)
+        .and_then(|bytes| header::read(&bytes))
+        .ok_or_else(bad)?;
+    Ok(Anchor {
+        genesis_hash: pin.genesis_hash.clone(),
+        number: header.number,
+        slot: header.slot,
+        at: pin.checkpoint_at.ok_or_else(bad)?,
+    })
+}
+
 /// The pin for `file`.
 pub fn pin_of<'a>(pins: &'a [Pin], file: &str) -> Result<&'a Pin, PinError> {
     pins.iter()
@@ -229,7 +279,8 @@ pub fn verify(pins: &[Pin], file: &str, spec: &str) -> Result<(), PinError> {
 }
 
 /// Fails once a pinned checkpoint is older than [`MAX_CHECKPOINT_AGE_SECONDS`] at `now` (seconds since the Unix
-/// epoch). A spec with no checkpoint has no age. This is the check CI runs, with the clock, against the committed pins.
+/// epoch). A spec with no checkpoint has no age. The reader runs it at start, and CI for a release, against the
+/// committed pins.
 pub fn check_age(pins: &[Pin], now: i64) -> Result<(), PinError> {
     for pin in pins {
         if let Some(at) = pin.checkpoint_at {
@@ -350,10 +401,12 @@ mod tests {
         );
     }
 
-    /// The check CI runs: the committed checkpoint is within the bound on the clock today. It fails on its own once the
-    /// pinned checkpoint ages out, and the fix is a reviewed bump of `specs/`.
+    /// The release gate: the committed checkpoint is within the bound on the clock today. It runs only where CI asks
+    /// for it (a release into `main`), so an aged checkpoint turns no other run red; the fix is a reviewed bump of
+    /// `specs/`.
     // verifies: DEC-28
     #[test]
+    #[ignore = "the release gate: CI runs it for a release"]
     fn the_pinned_checkpoint_is_within_its_bound_today() {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

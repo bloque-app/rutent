@@ -1,9 +1,10 @@
 //! The light client behind [`crate::startup::Node`] (`T-031-02` part 1): `smoldot-light` started on the pinned specs,
 //! with real JSON-RPC limits, asked its start-up questions over JSON-RPC.
 //!
-//! Kreivo is a parachain, so its heads come from the relay chain: the relay chain (Kusama, with its pinned checkpoint)
-//! is added first, with no JSON-RPC endpoint of its own, and Kreivo is added naming it as its only potential relay
-//! chain, so it can never be paired with another chain of the same name.
+//! Kreivo is a parachain, so its heads come from the relay chain: the relay chain (Kusama, with its pinned checkpoint,
+//! or the reader's own saved root) is added first, with a JSON-RPC endpoint of its own for its database alone, and
+//! Kreivo is added naming it as its only potential relay chain, so it can never be paired with another chain of the
+//! same name.
 
 use std::num::NonZero;
 use std::time::Duration;
@@ -29,8 +30,8 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// it waits under the host's 10 s hang limit, far less than an ordinary call.
 pub const DATABASE_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The most bytes of database the reader asks its client for: the peers and the runtime hint are all it keeps, and the
-/// client trims what it gives to fit.
+/// The most bytes of database the reader asks its client for, of each chain: the client trims what it gives to fit,
+/// the runtime code first, and the chain information is small.
 pub const MAX_DATABASE_BYTES: u64 = 4 << 20;
 
 /// A JSON-RPC 2.0 request.
@@ -81,18 +82,22 @@ pub struct LightNode {
     client: Client<HostPlatform, ()>,
     chain: ChainId,
     responses: JsonRpcResponses<HostPlatform>,
+    relay: ChainId,
+    relay_responses: JsonRpcResponses<HostPlatform>,
     next: u64,
     /// The instant every call must be answered by, while a bounded read is under way.
     until: Option<std::time::Instant>,
 }
 
 impl LightNode {
-    /// Starts the light client on the pinned specs. `saved` is the saved peer list and runtime hint (`state.rs`), or
-    /// empty; the client takes it as a start it can't verify, which is why only peers and the hint are ever saved.
+    /// Starts the light client on the pinned specs. `relay_saved` is a saved relay database that passed the load rule
+    /// (`state.rs`), or empty; the client takes it as a root it doesn't check. `saved` is Kreivo's saved peer list and
+    /// runtime hint, or empty.
     pub fn start(
         platform: HostPlatform,
         relay_spec: &str,
         kreivo_spec: &str,
+        relay_saved: &str,
         saved: &str,
     ) -> Result<Self, String> {
         let mut client = Client::new(platform);
@@ -100,9 +105,13 @@ impl LightNode {
             .add_chain(AddChainConfig {
                 user_data: (),
                 specification: relay_spec,
-                database_content: "",
+                database_content: relay_saved,
                 potential_relay_chains: std::iter::empty(),
-                json_rpc: AddChainConfigJsonRpc::Disabled,
+                json_rpc: AddChainConfigJsonRpc::Enabled {
+                    max_pending_requests: NonZero::new(MAX_PENDING_REQUESTS)
+                        .expect("a non-zero limit"),
+                    max_subscriptions: MAX_SUBSCRIPTIONS,
+                },
                 statement_protocol_config: None,
             })
             .map_err(|e| format!("the relay chain: {e}"))?;
@@ -126,6 +135,10 @@ impl LightNode {
             responses: kreivo
                 .json_rpc_responses
                 .ok_or("the client gave no JSON-RPC responses")?,
+            relay: relay.chain_id,
+            relay_responses: relay
+                .json_rpc_responses
+                .ok_or("the client gave no JSON-RPC responses for the relay chain")?,
             next: 0,
             until: None,
         })
@@ -143,6 +156,17 @@ impl LightNode {
         params: Value,
         limit: Duration,
     ) -> Result<Value, String> {
+        self.ask_chain(false, method, params, limit)
+    }
+
+    /// [`call_within`](Self::call_within) of the relay chain's endpoint (`relay`) or Kreivo's.
+    fn ask_chain(
+        &mut self,
+        relay: bool,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<Value, String> {
         // Inside a bounded read no call waits past the bound, and none starts after it.
         let limit = match self.until {
             Some(until) => {
@@ -156,10 +180,14 @@ impl LightNode {
         };
         self.next += 1;
         let id = self.next;
+        let (chain, responses) = if relay {
+            (self.relay, &mut self.relay_responses)
+        } else {
+            (self.chain, &mut self.responses)
+        };
         self.client
-            .json_rpc_request(request(id, method, params), self.chain)
+            .json_rpc_request(request(id, method, params), chain)
             .map_err(|e| format!("{method}: {e}"))?;
-        let responses = &mut self.responses;
         smol::block_on(async {
             let wait = async {
                 while let Some(text) = responses.next().await {
@@ -293,5 +321,18 @@ impl Node for LightNode {
             .as_str()
             .map(str::to_owned)
             .ok_or_else(|| "the database is not a string".to_owned())
+    }
+
+    fn relay_database(&mut self) -> Result<String, String> {
+        let database = self.ask_chain(
+            true,
+            "chainHead_unstable_finalizedDatabase",
+            json!([MAX_DATABASE_BYTES]),
+            DATABASE_TIMEOUT,
+        )?;
+        database
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "the relay database is not a string".to_owned())
     }
 }

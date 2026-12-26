@@ -28,7 +28,7 @@ use crate::link::{Link, Queue, spawn_dispatch};
 use crate::pins::{self, METADATA, PINS};
 use crate::read::{BUDGET, Chain, IDLE_READ_TIME, WINDOW};
 use crate::startup::{self, Expected, Node, Refusal};
-use crate::state::{self, Sealer};
+use crate::state::{self, Rules, Sealer};
 
 /// The longest frame the host may send before the reader's link takes over.
 const MAX_FIRST_FRAME: usize = 1 << 20;
@@ -36,7 +36,7 @@ const MAX_FIRST_FRAME: usize = 1 << 20;
 /// The spec file whose pin names Kreivo's genesis.
 const KREIVO_FILE: &str = "kreivo-light.json";
 
-/// How often the reader saves its peers and runtime hint while it serves.
+/// How often the reader saves its state, and says which relay root it started from, while it serves.
 pub const SAVE_EVERY: Duration = Duration::from_secs(3600);
 
 /// How often the reader reads new finalised blocks while idle: about every block or two (six seconds a block), for the
@@ -81,23 +81,62 @@ impl Sealer for LinkSealer {
     }
 }
 
-/// The saved state in `dir`, as the light client takes it at start: what is there if the host's seal holds and it is of
-/// Kreivo's genesis, else empty (the client then starts from the pinned checkpoint), with the reason logged. It never
-/// trusts a saved state that the host did not seal.
-pub fn saved_state(link: &Arc<Link>, dir: &Path) -> String {
-    let genesis = pins::parse(PINS).ok().and_then(|all| {
-        pins::pin_of(&all, KREIVO_FILE)
-            .ok()
-            .map(|p| p.genesis_hash.clone())
-    });
-    let Some(genesis) = genesis else {
-        return String::new();
+/// Which relay root the light client starts from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Root {
+    /// The checkpoint compiled into the reader.
+    #[default]
+    Compiled,
+    /// The reader's own saved relay state.
+    Saved,
+}
+
+impl Root {
+    /// The root as the log names it.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Root::Compiled => "compiled",
+            Root::Saved => "saved",
+        }
+    }
+}
+
+/// What the light client starts with beyond its specs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Resume {
+    /// The relay chain's saved database, empty when starting from the compiled checkpoint.
+    pub relay: String,
+    /// Kreivo's saved peers and runtime hint, or empty.
+    pub kreivo: String,
+    /// Which root the relay chain starts from.
+    pub root: Root,
+}
+
+/// The saved state in `dir`, as the light client takes it at the clock `now`: what passes the load rule
+/// ([`state::load`]), with a line in the log for whatever does not. It never trusts a saved state that the host did not
+/// seal.
+pub fn saved_state(link: &Arc<Link>, dir: &Path, now: Option<i64>) -> Resume {
+    let Ok(rules) = Rules::pinned(now) else {
+        return Resume::default();
     };
-    match state::load(dir, &genesis, &LinkSealer(link.clone())) {
-        Ok(content) => content,
+    match state::load(dir, &rules, &LinkSealer(link.clone())) {
+        Ok(resumed) => match resumed.relay {
+            Ok(relay) => Resume {
+                relay,
+                kreivo: resumed.kreivo,
+                root: Root::Saved,
+            },
+            Err(discard) => {
+                link.log(format!("saved relay root not used: {}", discard.label()));
+                Resume {
+                    kreivo: resumed.kreivo,
+                    ..Resume::default()
+                }
+            }
+        },
         Err(discard) => {
             link.log(format!("no saved state used: {}", discard.label()));
-            String::new()
+            Resume::default()
         }
     }
 }
@@ -114,6 +153,8 @@ pub struct Start {
     pub identity: NetworkIdentity,
     /// The trust rule the host expects.
     pub trust: TrustRule,
+    /// What the reader saved, as far as it passed the load rule.
+    pub saved: Resume,
 }
 
 fn reason(label: &str) -> Reason {
@@ -140,10 +181,14 @@ fn precheck(start: &Start, now: Option<i64>) -> Result<Expected, (&'static str, 
         "clock_unreadable",
         "the system clock could not be read".to_owned(),
     ))?;
-    pins::check_age(&pins, now).map_err(|e| match e {
-        pins::PinError::ClockBeforeCheckpoint { .. } => ("clock_wrong", e.to_string()),
-        other => ("pins_stale", other.to_string()),
-    })?;
+    // A saved root that passed the load rule stands in for a checkpoint that has aged; without one, the compiled
+    // checkpoint's age decides.
+    if start.saved.root != Root::Saved {
+        pins::check_age(&pins, now).map_err(|e| match e {
+            pins::PinError::ClockBeforeCheckpoint { .. } => ("clock_wrong", e.to_string()),
+            other => ("pins_stale", other.to_string()),
+        })?;
+    }
     if !matches!(start.trust, TrustRule::LightClient(_)) {
         return Err((
             "wrong_trust_rule",
@@ -255,7 +300,7 @@ fn serve_inner<N: Node>(
 ) -> io::Result<()> {
     let first = read_frame(&mut input, MAX_FIRST_FRAME)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "no start frame"))?;
-    let start = match serde_json::from_slice::<ToReader>(&first).map_err(io::Error::other)? {
+    let mut start = match serde_json::from_slice::<ToReader>(&first).map_err(io::Error::other)? {
         ToReader::Start {
             reader,
             network,
@@ -269,6 +314,7 @@ fn serve_inner<N: Node>(
             version,
             identity,
             trust,
+            saved: Resume::default(),
         },
         _ => {
             return Err(io::Error::new(
@@ -283,55 +329,72 @@ fn serve_inner<N: Node>(
     let (questions, asked) = mpsc::channel::<ReaderQuestion>();
     // Read the host from now on: the light client's start-up checks need its frames.
     let reading = spawn_dispatch(link.clone(), input, questions, queue)?;
+    // Read before the precheck: a saved root that passes stands in for an aged checkpoint.
+    if let Some(dir) = settings.state_dir.as_deref() {
+        start.saved = saved_state(&link, dir, settings.now);
+    }
 
     let mut node = None;
     let mut chain = None;
+    // The anchor's age at the start, and when that was: what the log says of the root, and again with each save.
+    let mut anchored: Option<(i64, Instant)> = None;
     let standing = match precheck(&start, settings.now) {
         Err((label, line)) => {
             link.log(line);
             Err(label)
         }
-        Ok(expected) => match boot(link.clone(), &start).map(|up| (up, adjust(expected))) {
-            Err(why) => {
-                link.log(format!("the light client did not start: {why}"));
-                Err("client_failed")
-            }
-            Ok((mut up, expected)) => match startup::check_metadata(&mut up, &expected) {
-                // The layout is built from the bytes that passed the pin, and from nothing else; one that can't be built
-                // is a refusal, like any other check that fails.
-                Ok(metadata) => match Layout::from_metadata(&metadata, &expected.metadata_sha256) {
-                    Err(e) => {
-                        link.log(format!("the pinned metadata can't be decoded: {e}"));
-                        Err("layout_failed")
-                    }
-                    // Without the pinned runtime version no block can be told to be of the runtime the layout reads: a
-                    // refusal, like any other check that fails.
-                    Ok(layout) => match expected.pinned.as_ref().map(|p| p.spec_version) {
-                        None => {
-                            link.log("no pinned runtime version to read blocks of".to_owned());
-                            Err("pins_invalid")
-                        }
-                        Some(spec_version) => {
-                            chain = Some(Chain::new(layout, spec_version, WINDOW, BUDGET));
-                            node = Some(up);
-                            let genesis = GenesisHash::new(expected.genesis_hash.clone())
-                                .expect("a pinned genesis is canonical");
-                            link.send(&FromReader::Checked {
-                                identity: NetworkIdentity::GenesisHash {
-                                    hash: genesis.clone(),
-                                },
-                            })?;
-                            Ok(genesis)
-                        }
-                    },
-                },
-                Err(refusal) => {
-                    let (label, line) = refusal_of(&refusal);
-                    link.log(line);
-                    Err(label)
+        Ok(expected) => {
+            anchored = settings
+                .now
+                .zip(pins::relay_anchor().ok())
+                .map(|(now, anchor)| (now - anchor.at, Instant::now()));
+            report_root(&link, start.saved.root, anchored);
+            match boot(link.clone(), &start).map(|up| (up, adjust(expected))) {
+                Err(why) => {
+                    link.log(format!("the light client did not start: {why}"));
+                    Err("client_failed")
                 }
-            },
-        },
+                Ok((mut up, expected)) => match startup::check_metadata(&mut up, &expected) {
+                    // The layout is built from the bytes that passed the pin, and from nothing else; one that can't be built
+                    // is a refusal, like any other check that fails.
+                    Ok(metadata) => {
+                        match Layout::from_metadata(&metadata, &expected.metadata_sha256) {
+                            Err(e) => {
+                                link.log(format!("the pinned metadata can't be decoded: {e}"));
+                                Err("layout_failed")
+                            }
+                            // Without the pinned runtime version no block can be told to be of the runtime the layout reads: a
+                            // refusal, like any other check that fails.
+                            Ok(layout) => match expected.pinned.as_ref().map(|p| p.spec_version) {
+                                None => {
+                                    link.log(
+                                        "no pinned runtime version to read blocks of".to_owned(),
+                                    );
+                                    Err("pins_invalid")
+                                }
+                                Some(spec_version) => {
+                                    chain = Some(Chain::new(layout, spec_version, WINDOW, BUDGET));
+                                    node = Some(up);
+                                    let genesis = GenesisHash::new(expected.genesis_hash.clone())
+                                        .expect("a pinned genesis is canonical");
+                                    link.send(&FromReader::Checked {
+                                        identity: NetworkIdentity::GenesisHash {
+                                            hash: genesis.clone(),
+                                        },
+                                    })?;
+                                    Ok(genesis)
+                                }
+                            },
+                        }
+                    }
+                    Err(refusal) => {
+                        let (label, line) = refusal_of(&refusal);
+                        link.log(line);
+                        Err(label)
+                    }
+                },
+            }
+        }
     };
 
     let mut next_save = Instant::now() + settings.save_every;
@@ -377,6 +440,9 @@ fn serve_inner<N: Node>(
                     next_refresh = Instant::now() + settings.refresh_every;
                 }
                 if Instant::now() >= next_save {
+                    if standing.is_ok() {
+                        report_root(&link, start.saved.root, anchored);
+                    }
                     save(&link, node.as_mut(), settings, &standing);
                     next_save = Instant::now() + settings.save_every;
                 }
@@ -394,8 +460,16 @@ fn serve_inner<N: Node>(
     Ok(())
 }
 
-/// Saves the peers and runtime hint, sealed by the host, if the reader is checked and has a directory for them. A
-/// failure is logged and is nothing worse than losing the peers for one start.
+/// Says which relay root the reader started from, and how old the compiled checkpoint (the anchor) is now.
+fn report_root(link: &Arc<Link>, root: Root, anchored: Option<(i64, Instant)>) {
+    if let Some((age, since)) = anchored {
+        let age = age.saturating_add(i64::try_from(since.elapsed().as_secs()).unwrap_or(i64::MAX));
+        link.log(format!("relay root: {}; anchor age {age} s", root.label()));
+    }
+}
+
+/// Saves both chains' state, sealed by the host, if the reader is checked and has a directory for it. A failure is
+/// logged and leaves the state saved before, which its own age bounds.
 fn save<N: Node>(
     link: &Arc<Link>,
     node: Option<&mut N>,
@@ -406,14 +480,27 @@ fn save<N: Node>(
     else {
         return;
     };
-    let database = match node.database() {
-        Ok(database) => database,
+    let databases = node
+        .relay_database()
+        .and_then(|relay| node.database().map(|kreivo| (relay, kreivo)));
+    let (relay, kreivo) = match databases {
+        Ok(databases) => databases,
         Err(why) => {
             link.log(format!("the state was not saved: {why}"));
             return;
         }
     };
-    if let Err(e) = state::save(dir, &database, genesis.as_str(), &LinkSealer(link.clone())) {
+    let Ok(anchor) = pins::relay_anchor() else {
+        return;
+    };
+    if let Err(e) = state::save(
+        dir,
+        &relay,
+        &kreivo,
+        &anchor.genesis_hash,
+        genesis.as_str(),
+        &LinkSealer(link.clone()),
+    ) {
         link.log(format!("the state was not saved: {e:?}"));
     }
 }
