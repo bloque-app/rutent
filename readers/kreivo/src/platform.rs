@@ -18,6 +18,7 @@ use std::io;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
@@ -44,6 +45,8 @@ struct Inner {
     client_version: String,
     executor: Arc<smol::Executor<'static>>,
     shutdown: event_listener::Event,
+    /// Set once the light client says it started a chain from a saved database.
+    from_database: AtomicBool,
 }
 
 impl HostPlatform {
@@ -69,7 +72,15 @@ impl HostPlatform {
             client_version,
             executor,
             shutdown,
+            from_database: AtomicBool::new(false),
         }))
+    }
+
+    /// Whether the light client has said that it started a chain from a saved database. smoldot-light drops a database
+    /// it can't decode without an error and starts from the chain spec, and its log line is the only place it says
+    /// which it did.
+    pub fn started_from_database(&self) -> bool {
+        self.0.from_database.load(Ordering::SeqCst)
     }
 }
 
@@ -137,6 +148,26 @@ type Connecting = future::BoxFuture<'static, Result<HostSocket, io::Error>>;
 #[pin_project::pin_project]
 pub struct Stream(#[pin] with_buffers::WithBuffers<Connecting, HostSocket, Instant>);
 
+/// Whether a line of the light client is, whole, the one that says a relay chain was started from a saved database:
+/// `Chain initialization complete for <chain>. Name: <name>. Genesis hash: <hash>. Database starting at: <hash>
+/// (#<number>)`, from `smoldot`. Anything else, a line in other words or another shape included, says nothing, and the
+/// reader then holds the compiled checkpoint to its own age. The tests with the real light client hold the pinned
+/// revision to this line.
+fn says_database_root(target: &str, message: &str) -> bool {
+    target == "smoldot"
+        && message
+            .strip_prefix("Chain initialization complete for ")
+            .and_then(|rest| rest.rsplit_once(". Database starting at: "))
+            .and_then(|(_, root)| root.split_once(" (#"))
+            .is_some_and(|(hash, number)| {
+                hash.starts_with("0x")
+                    && !hash.contains(' ')
+                    && number
+                        .strip_suffix(')')
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            })
+}
+
 impl PlatformRef for HostPlatform {
     type Delay = future::Map<smol::Timer, fn(Instant)>;
     type Instant = Instant;
@@ -191,6 +222,10 @@ impl PlatformRef for HostPlatform {
         message: &'a str,
         key_values: impl Iterator<Item = (&'a str, &'a dyn fmt::Display)>,
     ) {
+        // Said once per chain, as the chain is added (`started_from_database`).
+        if says_database_root(log_target, message) {
+            self.0.from_database.store(true, Ordering::SeqCst);
+        }
         // Errors and warnings only: the host's log of this reader is not for a light client's chatter.
         let level = match log_level {
             LogLevel::Error => "error",

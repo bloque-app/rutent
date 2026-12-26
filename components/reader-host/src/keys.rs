@@ -45,8 +45,9 @@ pub fn resolve_key(
 }
 
 /// What a saved state's seal is made over, before the reader, its network and the state's digest: so a seal made
-/// for one purpose, reader or network is no seal for another (`T-031-02` part 4).
-pub const STATE_SEAL_DOMAIN: &str = "rutent-reader-saved-state-v1";
+/// for one purpose, reader or network is no seal for another (`T-031-02` part 4). Version 2 is the state that holds
+/// the relay chain's finalised chain information: no seal of an earlier format holds for it.
+pub const STATE_SEAL_DOMAIN: &str = "rutent-reader-saved-state-v2";
 
 /// The private half of `reader`'s sealing key, named `key` in its configuration, from `keys`, under the reader's name,
 /// given up at `due`.
@@ -247,6 +248,12 @@ fn decode64(text: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
+    // verifies: DEC-28
+    #[test]
+    fn a_saved_states_seal_is_made_over_the_second_formats_domain() {
+        assert_eq!(super::STATE_SEAL_DOMAIN, "rutent-reader-saved-state-v2");
+    }
+
     use super::{base64url, decode_seed};
 
     // verifies: REQ-MDL-6

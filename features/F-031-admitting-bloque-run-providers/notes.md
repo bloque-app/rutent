@@ -129,11 +129,18 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   and 64 lower-case hex characters. A `log_position` counts every event of the extrinsic, transfers or not. The wiring row, which
   reads and decodes the transfers, refuses a question or a report in any other spelling (unreadable, never "no
   movement") before it asks the matching rules.
-- **The Kreivo reader's saved state** (`T-031-02` part 4, the engineer's ruling). It keeps peers and the runtime hint
-  only, sealed by the host, in its working directory, and trusts no saved finality. It saves every hour while it
-  serves (`serve::SAVE_EVERY`). It does **not** save on a clean shutdown: the host's end of the wire is closed by then
-  and only the host can seal, so that needs a stop frame from the host that leaves the wire open until the reader
-  exits. Until the host has one, a restart loses the peers of at most the last hour.
+- **The Kreivo reader's saved state** (`T-031-02` part 4). It keeps the relay chain's database, with its finalised
+  chain information, and Kreivo's peers and runtime hint only, sealed by the host, in its working directory. A start
+  uses the saved relay root only if its block is under seven days old (and at least the compiled checkpoint's) and the
+  compiled checkpoint, the anchor, is under 28 days old; the anchor bounds how long a root that a compromised reader
+  had sealed can outlive restarts. Otherwise it starts from the compiled checkpoint, under the seven-day rule.
+  smoldot-light drops a database it can't read with no error, so the reader takes it that the saved root was used
+  only on the client's whole start line saying so (`platform.rs`). A missing, changed or unrecognised line means it was
+  not, and the compiled checkpoint's age decides; the tests with the real client hold the pinned revision to that line.
+  A save that gets no answer in time keeps the state saved before. It saves every hour while it serves
+  (`serve::SAVE_EVERY`). It does **not** save on a clean shutdown: the host's end of the wire is closed by then and only
+  the host can seal, so that needs a stop frame from the host that leaves the wire open until the reader exits. Until
+  the host has one, a restart loses at most the last hour.
 - **The Kreivo reader's movement answers** (`T-031-02` part 8). It reads only **finalised** blocks, back from the light
   client's finalised head by parent hashes, and keeps the decoded transfers of the last 200 (`read::WINDOW`, under the 256 blocks of
   state a default full node keeps) by block hash, so a finalised block is decoded once. A question reads at most 50
@@ -250,8 +257,9 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
     reader.
   - The seal is an Ed25519 signature, not a MAC, so no new dependency enters the root lock. It is made with a key of its
     own (`state_seal_key`), refused if it is the statement key.
-  - It is made over `rutent-reader-saved-state-v1`, the reader, its network and the digest. A state saved by one version
-    resumes under the next, since the light client verifies the state's finality from the pinned checkpoint anyway.
+  - It is made over `rutent-reader-saved-state-v2`, the reader, its network and the digest. No seal of the earlier
+    format holds, so a state saved under it is not used. A saved root is trusted as far as the load rule above goes, not
+    because the light client verifies it: it does not.
 - **The jail role (part 5).**
   - The row allows a socket. The role grants none, since the light client's transport is the host's relay (part 6):
     fewer than the row allows, so within it.

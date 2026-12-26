@@ -35,9 +35,19 @@ pub trait Node {
     fn block(&mut self, _hash: &str) -> Result<Block, String> {
         Err("this node does not read blocks".to_owned())
     }
-    /// The client's database as smoldot serialises it, to be reduced to its peers and runtime hint and saved
+    /// Kreivo's database as smoldot serialises it, to be reduced to its peers and runtime hint and saved
     /// ([`crate::state`]), or why it could not say.
     fn database(&mut self) -> Result<String, String>;
+    /// Whether the relay chain was started from the saved root the node was given. Asked only when it was given one.
+    /// A node that doesn't say it was leaves the compiled checkpoint's age to decide, so the default is that it wasn't.
+    fn took_saved_root(&self) -> bool {
+        false
+    }
+    /// The relay chain's database, with its finalised chain information, which is saved whole, or why it could not
+    /// say.
+    fn relay_database(&mut self) -> Result<String, String> {
+        Err("this node has no relay database".to_owned())
+    }
 }
 
 /// A block as the light client gives it.

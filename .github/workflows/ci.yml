@@ -708,6 +708,17 @@ jobs:
         # Its output goes to the evidence table too (as in the single job): `shell: bash` keeps `-o pipefail`.
         shell: bash
         run: cargo test --manifest-path readers/kreivo/Cargo.toml --locked 2>&1 | tee "$RUNNER_TEMP/test-results.txt"
+      # The hard gate on the relay checkpoint's age: a release of the reader, which is a pull request or push into
+      # `main`, needs a compiled checkpoint under seven days old. Nothing else goes red for its age. This job is one
+      # that `ci`, `main`'s required check, needs. A DEC-20 path.
+      - name: The relay checkpoint is under seven days old (release gate)
+        if: github.base_ref == 'main' || github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test --manifest-path readers/kreivo/Cargo.toml --locked --lib -- --ignored --exact \
+            pins::tests::the_pinned_checkpoint_is_within_its_bound_today 2>&1 | tee "$RUNNER_TEMP/checkpoint-age.txt"
+          grep -q '^test result: ok\. 1 passed; 0 failed' "$RUNNER_TEMP/checkpoint-age.txt"
       - name: Keep the results for the evidence table
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
