@@ -53,7 +53,7 @@ fn save_both(dir: &Dir, kreivo: &str) -> Result<(), rutent_reader_kreivo::state:
 
 /// The saved content with `kreivo` as Kreivo's part, sealed with the host's own key.
 fn put(dir: &Dir, kreivo: &str) {
-    let content = json!({"v": 2, "relay": parsed(&relay()), "kreivo": parsed(kreivo)}).to_string();
+    let content = common::envelope(&parsed(&relay()), &parsed(kreivo));
     common::put_sealed(dir, &content, &Host("key"));
 }
 
@@ -122,12 +122,7 @@ fn a_relay_root_whose_header_cannot_be_read_is_not_used() {
     let scratch = Dir::new();
     let mut root = parsed(&relay());
     root["chain"]["finalized_block_header"] = json!("00ff");
-    let content = json!({
-        "v": 2,
-        "relay": root,
-        "kreivo": parsed(&database(GENESIS, "0x01")),
-    })
-    .to_string();
+    let content = common::envelope(&root, &parsed(&database(GENESIS, "0x01")));
     common::put_sealed(&scratch, &content, &Host("key"));
     let resumed = load(&scratch.0, &rules(now()), &Host("key")).unwrap();
     assert_eq!(resumed.relay, Err(Discard::Undecodable));

@@ -305,7 +305,7 @@ fn saved_root_of_another_relay_or_parachain_genesis_falls_back() {
     let other_kreivo: serde_json::Value = serde_json::from_str(&kreivo_db(&other)).unwrap();
     for (relay, kreivo) in [(&other_relay, &good_kreivo), (&good_relay, &other_kreivo)] {
         let dir = Dir::new();
-        let content = serde_json::json!({"v": 2, "relay": relay, "kreivo": kreivo}).to_string();
+        let content = envelope(relay, kreivo);
         put_sealed(&dir, &content, &Host("key"));
         let s = start_on(&dir, now);
         assert_eq!(s.resume.expect("started").root, Root::Compiled);
@@ -560,4 +560,268 @@ fn a_first_save_that_gets_no_export_leaves_the_next_start_on_the_compiled_checkp
     let s = start_on(&dir, at + 8 * DAY);
     assert_eq!(s.answer["why"].as_str(), Some("pins_stale"), "{:?}", s.log);
     assert!(s.resume.is_none());
+}
+
+/// What `load` makes of the whole state in `dir` under `rules`: its root's fate, or why nothing of it is taken.
+fn taken(
+    dir: &Dir,
+    rules: &rutent_reader_kreivo::state::Rules,
+) -> Result<Result<(), &'static str>, &'static str> {
+    load(&dir.0, rules, &Host("key"))
+        .map(|resumed| resumed.relay.map(|_| ()).map_err(|why| why.label()))
+        .map_err(|why| why.label())
+}
+
+// verifies: DEC-28
+#[test]
+fn a_state_saved_under_one_compiled_checkpoint_is_not_used_under_another() {
+    let now = anchor().at + 2 * DAY;
+    let dir = saved_at(now - 60);
+    assert_eq!(taken(&dir, &rules(now)), Ok(Ok(())));
+    // The next release's binary: its own checkpoint, whichever part of it differs.
+    let mut other_genesis = rules(now);
+    other_genesis.anchor.genesis_hash = format!("0x{}", "ab".repeat(32));
+    let mut other_number = rules(now);
+    other_number.anchor.number += 1;
+    let mut other_time = rules(now);
+    other_time.anchor.at += DAY;
+    for later in [other_genesis, other_number, other_time] {
+        assert_eq!(
+            taken(&dir, &later),
+            Err("state_of_another_checkpoint"),
+            "{:?}",
+            later.anchor
+        );
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_saved_state_recording_another_checkpoint_or_none_starts_on_the_compiled_one() {
+    let now = anchor().at + DAY;
+    let saved = saved_at(now - 60);
+    let written: serde_json::Value =
+        serde_json::from_slice(&fs::read(saved.0.join(STATE_FILE)).unwrap()).unwrap();
+    assert_eq!(written["checkpoint"], checkpoint_record());
+    let other = format!("0x{}", "ab".repeat(32));
+    let changed = |field: &str, value: serde_json::Value| {
+        let mut state = written.clone();
+        state["checkpoint"][field] = value;
+        state
+    };
+    let mut none = written.clone();
+    none.as_object_mut().unwrap().remove("checkpoint");
+    for state in [
+        changed("genesis", other.clone().into()),
+        changed("number", (anchor().number - 100_800).into()),
+        changed("hash", other.clone().into()),
+        changed("generated", (anchor().at - WEEK).into()),
+        none,
+    ] {
+        let dir = Dir::new();
+        put_sealed(&dir, &state.to_string(), &Host("key"));
+        let s = start_on(&dir, now);
+        assert!(started(&s), "{:?}", s.log);
+        let resume = s.resume.expect("the light client started");
+        assert_eq!(resume.root, Root::Compiled, "{}", state["checkpoint"]);
+        assert_eq!(resume.relay, "");
+        assert!(
+            s.log
+                .iter()
+                .any(|l| l == "no saved state used: state_of_another_checkpoint"),
+            "{:?}",
+            s.log
+        );
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_number_the_slots_since_the_checkpoint_cannot_have_made_is_refused() {
+    let anchor = anchor();
+    let now = anchor.at + DAY;
+    let slot = slot_at(now - 60).0;
+    // A chain holds at most one block in a slot, so this is the highest number that slot can have.
+    let highest = anchor.number + (slot - anchor.slot);
+    for (number, expected) in [
+        (highest, Ok(())),
+        (highest + 1, Err("saved_root_number_false")),
+        (u64::from(u32::MAX), Err("saved_root_number_false")),
+    ] {
+        let dir = Dir::new();
+        save_in(&dir, &relay_db(&anchor.genesis_hash, number, slot));
+        assert_eq!(taken(&dir, &rules(now)), Ok(expected), "block {number}");
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_recorded_block_number_that_is_not_the_headers_is_refused() {
+    let now = anchor().at + DAY;
+    let relay: serde_json::Value = serde_json::from_str(&relay_db_at(now - 60)).unwrap();
+    let kreivo: serde_json::Value = serde_json::from_str(&kreivo_db(&kreivo_genesis())).unwrap();
+    let mut state: serde_json::Value = serde_json::from_str(&envelope(&relay, &kreivo)).unwrap();
+    state["root_number"] = (anchor().number + 2).into();
+    let dir = Dir::new();
+    put_sealed(&dir, &state.to_string(), &Host("key"));
+    assert_eq!(taken(&dir, &rules(now)), Ok(Err("saved_root_number_false")));
+}
+
+/// A node whose every export takes `cost`, cut short by the bound the reader puts on its calls, as the light client's
+/// are. It notes when the first export began.
+struct Slow {
+    cost: Duration,
+    until: Option<Instant>,
+    began: Arc<Mutex<Option<Instant>>>,
+}
+
+impl Slow {
+    fn wait(&self) -> Result<(), String> {
+        self.began.lock().unwrap().get_or_insert_with(Instant::now);
+        let left = self
+            .until
+            .map(|until| until.saturating_duration_since(Instant::now()));
+        match left {
+            Some(left) if left < self.cost => {
+                std::thread::sleep(left);
+                Err("no answer in time".to_owned())
+            }
+            _ => {
+                std::thread::sleep(self.cost);
+                Ok(())
+            }
+        }
+    }
+}
+
+impl Node for Slow {
+    fn genesis_hash(&mut self) -> Result<String, String> {
+        Ok(kreivo_genesis())
+    }
+    fn metadata(&mut self) -> Result<Vec<u8>, String> {
+        Fake(true).metadata()
+    }
+    fn bound(&mut self, until: Option<Instant>) {
+        self.until = until;
+    }
+    fn database(&mut self) -> Result<String, String> {
+        self.wait().map(|()| kreivo_db(&kreivo_genesis()))
+    }
+    fn relay_database(&mut self) -> Result<String, String> {
+        self.wait().map(|()| relay_db_at(anchor().at + DAY - 60))
+    }
+}
+
+/// A reader serving over `node`, saving `every` so often, its host answering only what the test sends.
+struct Saving {
+    feed: mpsc::Sender<Vec<u8>>,
+    sink: Sink,
+    began: Arc<Mutex<Option<Instant>>>,
+    served: std::thread::JoinHandle<std::io::Result<()>>,
+    dir: Dir,
+}
+
+fn saving(cost: Duration, every: Duration) -> Saving {
+    let dir = Dir::new();
+    let (feed, input) = mpsc::channel();
+    let sink = Sink::default();
+    let began = Arc::new(Mutex::new(None));
+    let settings = Settings {
+        state_dir: Some(dir.0.clone()),
+        save_every: every,
+        ..Settings::new(Some(anchor().at + DAY))
+    };
+    let served = {
+        let (sink, began) = (sink.clone(), began.clone());
+        std::thread::spawn(move || {
+            serve(
+                Feed(input, Cursor::new(Vec::new())),
+                sink,
+                &settings,
+                move |_, _| {
+                    Ok(Slow {
+                        cost,
+                        until: None,
+                        began,
+                    })
+                },
+            )
+        })
+    };
+    feed.send(frame(&ToReader::Start {
+        reader: Id::new("kreivo-reader").unwrap(),
+        network: Id::new("kreivo").unwrap(),
+        version: Version::new("0.1.0").unwrap(),
+        identity: NetworkIdentity::GenesisHash {
+            hash: GenesisHash::new(kreivo_genesis()).unwrap(),
+        },
+        trust: TrustRule::LightClient(NoDetail {}),
+        light_client: None,
+    }))
+    .unwrap();
+    Saving {
+        feed,
+        sink,
+        began,
+        served,
+        dir,
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_saves_two_exports_share_one_time_bound() {
+    // Each export alone is within the 3 s bound; the two together are not.
+    let s = saving(Duration::from_millis(2_500), Duration::from_millis(200));
+    wait_for(&s.sink, "the save to give up", |f| {
+        matches!(f, FromReader::Log { line } if line.starts_with("the state was not saved: "))
+            .then_some(())
+    });
+    let took = s.began.lock().unwrap().expect("an export began").elapsed();
+    assert!(
+        took < Duration::from_millis(3_900),
+        "the save took {took:?}"
+    );
+    assert!(
+        !s.sink
+            .frames()
+            .iter()
+            .any(|f| matches!(f, FromReader::Seal { .. }))
+    );
+    drop(s.feed);
+    s.served.join().unwrap().unwrap();
+    assert_eq!(fs::read_dir(&s.dir.0).unwrap().count(), 0);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_save_the_host_does_not_seal_holds_a_question_no_longer_than_the_saves_bound() {
+    let s = saving(Duration::ZERO, Duration::from_secs(1));
+    wait_for(&s.sink, "a Seal call", |f| {
+        matches!(f, FromReader::Seal { .. }).then_some(())
+    });
+    // The host never answers the call. A question that arrives now waits for the save, and for no more than it.
+    let asked = Instant::now();
+    s.feed
+        .send(frame(&ToReader::Question {
+            question: ReaderQuestion {
+                request: RequestId::from_random([2; 16]).unwrap(),
+                reader: Id::new("kreivo-reader").unwrap(),
+                network: Id::new("kreivo").unwrap(),
+                deadline: Timestamp::new("2026-12-06T12:00:00Z").unwrap(),
+                asked: Asked::NetworkRules(NoDetail {}),
+            },
+        }))
+        .unwrap();
+    wait_for(&s.sink, "an answer", |f| match f {
+        FromReader::Answer { .. } => Some(()),
+        _ => None,
+    });
+    let took = asked.elapsed();
+    assert!(
+        took < Duration::from_millis(4_500),
+        "answered after {took:?}"
+    );
+    drop(s.feed);
+    s.served.join().unwrap().unwrap();
 }

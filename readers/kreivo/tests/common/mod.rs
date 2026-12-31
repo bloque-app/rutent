@@ -7,9 +7,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use rutent_reader_kreivo::pins::{self, Anchor, PINS, sha256_hex};
+use rutent_reader_kreivo::header as block_header;
+use rutent_reader_kreivo::pins::{self, Anchor, KUSAMA_SPEC, PINS, sha256_hex};
 use rutent_reader_kreivo::state::{Rules, Sealer};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// One day, in seconds.
 pub const DAY: i64 = 86_400;
@@ -163,4 +164,43 @@ pub fn put_sealed(dir: &Dir, content: &str, sealer: &Host) {
         sealer.seal(&sha256_hex(content.as_bytes())).unwrap(),
     )
     .unwrap();
+}
+
+/// The compiled checkpoint as a saved state records it: the relay chain's genesis, the block's number and hash, and
+/// the time `specs/PINS` gives it. The hash is worked out here from the spec's own header.
+pub fn checkpoint_record() -> Value {
+    let anchor = anchor();
+    let spec: Value = serde_json::from_str(KUSAMA_SPEC).unwrap();
+    let text = spec["lightSyncState"]["finalizedBlockHeader"]
+        .as_str()
+        .unwrap();
+    let bytes = block_header::unhex(text.trim_start_matches("0x")).unwrap();
+    let hash = blake2_rfc::blake2b::blake2b(32, &[], &bytes);
+    json!({
+        "genesis": anchor.genesis_hash,
+        "number": anchor.number,
+        "hash": format!("0x{}", hex(hash.as_bytes())),
+        "generated": anchor.at,
+    })
+}
+
+/// The number the header of the relay database `relay` gives, or one past the checkpoint if it can't be read.
+fn number_of(relay: &Value) -> u64 {
+    relay["chain"]["finalized_block_header"]
+        .as_str()
+        .and_then(block_header::unhex)
+        .and_then(|bytes| block_header::read(&bytes))
+        .map_or_else(|| anchor().number + 1, |h| h.number)
+}
+
+/// A state file's content, as the reader writes one for the compiled checkpoint.
+pub fn envelope(relay: &Value, kreivo: &Value) -> String {
+    json!({
+        "v": 2,
+        "checkpoint": checkpoint_record(),
+        "root_number": number_of(relay),
+        "relay": relay,
+        "kreivo": kreivo,
+    })
+    .to_string()
 }
