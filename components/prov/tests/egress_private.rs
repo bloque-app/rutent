@@ -456,6 +456,76 @@ fn it_never_reaches_loopback_link_local_or_a_metadata_address_whatever_the_range
     }
 }
 
+/// Every cloud metadata address stays unreached whatever a written range says, whether or not its own range is a
+/// private-use one, and so does each IPv4 one written inside IPv6.
+// verifies: REQ-MDL-7, THR-79
+#[test]
+fn no_cloud_metadata_address_is_reached_whatever_a_written_range_says() {
+    let mut metadata: Vec<String> = [
+        "fd00:ec2::254",
+        "fd00:ec2::23",
+        "fd20:ce::254",
+        "fd00:c1::a9fe:a9fe",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    for address in [
+        "169.254.169.254",
+        "169.254.170.2",
+        "169.254.170.23",
+        "100.100.100.200",
+    ] {
+        let octets = address
+            .parse::<std::net::Ipv4Addr>()
+            .expect("an address")
+            .octets();
+        let high = u16::from_be_bytes([octets[0], octets[1]]);
+        let low = u16::from_be_bytes([octets[2], octets[3]]);
+        metadata.extend([
+            address.to_owned(),
+            format!("::ffff:{address}"),
+            format!("::{address}"),
+            format!("64:ff9b::{high:x}:{low:x}"),
+            format!("64:ff9b:1::{high:x}:{low:x}"),
+            format!("2002:{high:x}:{low:x}::1"),
+        ]);
+    }
+    for address in &metadata {
+        let ip: IpAddr = address.parse().expect("an address");
+        for ranges in [
+            &["0.0.0.0/0", "::/0"][..],
+            &["fc00::/7", "10.0.0.0/8", "::/0", "0.0.0.0/0"],
+        ] {
+            let destination = opened_for(ranges);
+            assert!(!destination.allows(ip), "{address} under {ranges:?}");
+            let resolver = TableResolver::default();
+            resolver.then(BOOK, &[address]);
+            let main = ScriptedConnector::default();
+            let private = Arc::new(ScriptedConnector::default());
+            private.answer(address, ok());
+            assert_eq!(
+                send_to_book(
+                    &reading(PROVIDER, Some(program(1, 2))),
+                    &resolver,
+                    &main,
+                    Some((destination, private.clone())),
+                ),
+                Outcome::Refused(Refusal::AddressNotAllowed),
+                "{address} under {ranges:?}"
+            );
+            assert!(private.dials().is_empty(), "{address}");
+        }
+    }
+    // Their neighbours in the unique local range are still reached.
+    let everything = opened_for(&["::/0"]);
+    for control in ["fd20:ce::253", "fd00:c1::a9fe:a9fd"] {
+        assert!(
+            everything.allows(control.parse().expect("an address")),
+            "{control}"
+        );
+    }
+}
+
 // Rule 5 -------------------------------------------------------------------------------------------------------------
 
 /// The peer is verified for the configured full name, over real TLS: a server certified only for the name a CNAME

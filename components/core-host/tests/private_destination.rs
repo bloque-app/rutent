@@ -4,8 +4,12 @@
 
 mod support;
 
-use rutent_core_host::Settings;
+use rutent_contracts::provider_role::{Deployment as Named, PublicKey, VERSION};
+use rutent_core_host::host::StartRefused;
 use rutent_core_host::platform::private_destination;
+use rutent_core_host::settings::Kind;
+use rutent_core_host::{CoreHost, Settings, platform};
+use rutent_prov::module::types::Envelope;
 use serde_json::{Value, json};
 use support::Deployment;
 
@@ -106,4 +110,93 @@ fn malformed_private_destination_settings_are_refused() {
     let path = deployment.dir.join("settings.json");
     std::fs::write(&path, deployment.settings.to_string()).expect("the settings file");
     assert!(Settings::read(&path).is_err());
+}
+
+/// Starts the host on a fresh deployment whose private destination is a well-formed one changed by `change`: why it
+/// refused to start, or nothing where it started.
+fn start_refusal(change: impl FnOnce(&mut Value)) -> Option<String> {
+    let mut deployment = Deployment::new("private-start");
+    let mut setting = destination(&deployment.dir.join("ca.pem"));
+    change(&mut setting);
+    deployment.settings["platform"]["private_destination"] = setting;
+    match CoreHost::start(&deployment.settings()) {
+        Ok(_) => None,
+        Err(StartRefused::Platform(why)) => Some(why.0),
+        Err(e) => panic!("refused for another reason: {e}"),
+    }
+}
+
+// verifies: REQ-MDL-7, REQ-OPS-4
+#[test]
+fn malformed_private_destination_settings_refuse_the_host_start() {
+    assert_eq!(start_refusal(|_| {}), None, "the control starts");
+    for (field, value) in [
+        ("host", json!("*.private.example")),
+        ("port", json!(0)),
+        ("ranges", json!([])),
+        ("ranges", json!(["10.20.0.1/33"])),
+        ("provider", json!("")),
+    ] {
+        let why = start_refusal(|setting| setting[field] = value.clone());
+        assert!(
+            why.as_deref()
+                .is_some_and(|w| w.contains("the private destination")),
+            "{field} {value}: {why:?}"
+        );
+    }
+}
+
+// verifies: REQ-MDL-7, THR-79, REQ-OPS-4
+#[test]
+fn a_range_covering_a_cloud_metadata_address_refuses_the_host_start() {
+    assert_eq!(
+        start_refusal(|setting| setting["ranges"] = json!(["10.20.0.0/24", "fd12:3456::/32"])),
+        None,
+        "the control starts"
+    );
+    for ranges in [
+        json!(["0.0.0.0/0"]),
+        json!(["::/0"]),
+        json!(["10.20.0.0/24", "fc00::/7"]),
+        json!(["fd00::/8"]),
+        json!(["fd00:ec2::23/128"]),
+        json!(["fd20:ce::/64"]),
+        json!(["fd00:c1::a9fe:a9fe/128"]),
+        json!(["169.254.169.254/32"]),
+        json!(["169.254.170.0/24"]),
+        json!(["100.64.0.0/10"]),
+        json!(["::ffff:169.254.169.254/128"]),
+        json!(["2002:a9fe:a9fe::/48"]),
+    ] {
+        let why = start_refusal(|setting| setting["ranges"] = ranges.clone());
+        assert!(
+            why.as_deref()
+                .is_some_and(|w| w.contains("covers a cloud metadata address")),
+            "{ranges}: {why:?}"
+        );
+    }
+}
+
+// verifies: REQ-MDL-7, THR-79
+#[test]
+fn the_production_world_holds_the_private_destination_the_settings_name() {
+    let mut deployment = Deployment::new("private-world");
+    let envelope = Envelope {
+        deployment: Named {
+            name: "private-world".to_owned(),
+            operator_key: PublicKey::new(deployment.public("operator")).expect("a key"),
+        },
+        protocol_version: VERSION.to_owned(),
+    };
+    let world = |settings: &Settings| {
+        platform::world(&settings.platform, Kind::Development, &envelope).expect("the world")
+    };
+    assert!(world(&deployment.settings()).private().is_none());
+
+    let roots = deployment.dir.join("ca.pem");
+    deployment.settings["platform"]["private_destination"] = destination(&roots);
+    let built = world(&deployment.settings());
+    let opened = built.private().expect("installed in the world");
+    assert_eq!(opened.destination().host().as_str(), "book.private.example");
+    assert_eq!(opened.destination().provider().as_str(), "acme");
 }
