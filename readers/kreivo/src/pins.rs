@@ -22,7 +22,8 @@ pub const MAX_CHECKPOINT_AGE_SECONDS: i64 = KUSAMA_UNBONDING_SECONDS - 1;
 
 /// How long after the compiled relay checkpoint's time a saved relay root is still started from (`state.rs`): 28
 /// days. A seal shows that the host sealed a digest its reader sent, not that the reader was honest, so a compromised
-/// reader could have a false root sealed; this bounds how long such a root can outlive restarts.
+/// reader could have a false root sealed. A saved root lives at most until the next release's checkpoint (the state
+/// records the checkpoint it descends from, and a binary with another one does not use it), and at most these 28 days.
 pub const ANCHOR_BOUND_SECONDS: i64 = 28 * 86_400;
 
 /// The oldest the compiled checkpoint may be for a saved root to be used: strictly under [`ANCHOR_BOUND_SECONDS`].
@@ -225,6 +226,8 @@ pub struct Anchor {
     pub genesis_hash: String,
     /// The checkpoint's block number.
     pub number: u64,
+    /// The checkpoint's block hash, `0x` and 64 lower-case hex characters.
+    pub hash: String,
     /// The BABE slot of the checkpoint's block.
     pub slot: u64,
     /// The checkpoint's time in `specs/PINS`, in seconds since the Unix epoch.
@@ -237,15 +240,18 @@ pub fn relay_anchor() -> Result<Anchor, PinError> {
     let pin = pin_of(&pins, RELAY_FILE)?;
     let bad = || PinError::Malformed("the relay checkpoint".to_owned());
     let spec: serde_json::Value = serde_json::from_str(KUSAMA_SPEC).map_err(|_| bad())?;
-    let header = spec["lightSyncState"]["finalizedBlockHeader"]
+    let bytes = spec["lightSyncState"]["finalizedBlockHeader"]
         .as_str()
         .and_then(|h| h.strip_prefix("0x"))
         .and_then(header::unhex)
-        .and_then(|bytes| header::read(&bytes))
         .ok_or_else(bad)?;
+    let header = header::read(&bytes).ok_or_else(bad)?;
+    let digest = blake2_rfc::blake2b::blake2b(32, &[], &bytes);
+    let hash = digest.as_bytes().iter().map(|b| format!("{b:02x}"));
     Ok(Anchor {
         genesis_hash: pin.genesis_hash.clone(),
         number: header.number,
+        hash: format!("0x{}", hash.collect::<String>()),
         slot: header.slot,
         at: pin.checkpoint_at.ok_or_else(bad)?,
     })

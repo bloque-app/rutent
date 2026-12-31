@@ -23,6 +23,7 @@ use rutent_contracts::reader::{
 };
 use rutent_reader_host::wire::{FromReader, ToReader, read_frame};
 
+use crate::client::DATABASE_TIMEOUT;
 use crate::events::Layout;
 use crate::link::{Link, Queue, spawn_dispatch};
 use crate::pins::{self, METADATA, PINS};
@@ -78,6 +79,25 @@ impl Sealer for LinkSealer {
     }
     fn check(&self, digest: &str, seal: &str) -> bool {
         futures_lite::future::block_on(self.0.check_seal(digest, seal))
+    }
+}
+
+/// [`LinkSealer`] for a save: a seal the host has not given by `until` is given up.
+struct SealBy {
+    link: Arc<Link>,
+    until: Instant,
+}
+
+impl Sealer for SealBy {
+    fn seal(&self, digest: &str) -> Result<String, String> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        futures_lite::future::block_on(futures_lite::future::or(self.link.seal(digest), async {
+            smol::Timer::after(left).await;
+            Err("no seal in time".to_owned())
+        }))
+    }
+    fn check(&self, digest: &str, seal: &str) -> bool {
+        LinkSealer(self.link.clone()).check(digest, seal)
     }
 }
 
@@ -488,7 +508,9 @@ fn report_root(link: &Arc<Link>, root: Root, anchored: Option<(i64, Instant)>) {
 }
 
 /// Saves both chains' state, sealed by the host, if the reader is checked and has a directory for it. A failure is
-/// logged and leaves the state saved before, which its own age bounds.
+/// logged and leaves the state saved before, which its own age bounds. No question is answered meanwhile, so the two
+/// exports and the host's seal share one bound, [`DATABASE_TIMEOUT`]: with an idle refresh before and a question's read
+/// after, a question stays under the host's hang limit.
 fn save<N: Node>(
     link: &Arc<Link>,
     node: Option<&mut N>,
@@ -499,9 +521,12 @@ fn save<N: Node>(
     else {
         return;
     };
+    let until = Instant::now() + DATABASE_TIMEOUT;
+    node.bound(Some(until));
     let databases = node
         .relay_database()
         .and_then(|relay| node.database().map(|kreivo| (relay, kreivo)));
+    node.bound(None);
     let (relay, kreivo) = match databases {
         Ok(databases) => databases,
         Err(why) => {
@@ -518,7 +543,10 @@ fn save<N: Node>(
         &kreivo,
         &anchor.genesis_hash,
         genesis.as_str(),
-        &LinkSealer(link.clone()),
+        &SealBy {
+            link: link.clone(),
+            until,
+        },
     ) {
         link.log(format!("the state was not saved: {e:?}"));
     }

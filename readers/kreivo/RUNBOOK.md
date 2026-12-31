@@ -27,9 +27,11 @@ A start uses one of two roots, and the reader's log says which, with the age of 
 anchor): `relay root: saved; anchor age N s` or `relay root: compiled; anchor age N s`, at the start and again with each
 hourly save.
 
-- **saved**: the relay state the reader itself saved, under the host's seal. It is used only if its block is under seven
-  days old, is at least the compiled checkpoint's, and the compiled checkpoint is under 28 days old. A reader that
-  restarts within these needs no new checkpoint.
+- **saved**: the relay state the reader itself saved, under the host's seal. It is used only if it was saved under the
+  same compiled checkpoint as the reader that starts, its block is under seven days old, is at least the checkpoint's and
+  no higher than the slots since can have made, and the checkpoint is under 28 days old. A reader that restarts within
+  these needs no new checkpoint. A saved root lives at most until the next release's checkpoint, and at most 28 days, so
+  the first start of a release with a new checkpoint is from that checkpoint.
 - **compiled**: the checkpoint in `specs/kusama-light.json`, used only while under seven days old.
 
 A saved root that isn't used is logged with why (`saved relay root not used: ...`, or `no saved state used: ...`).
@@ -46,7 +48,9 @@ A running reader is not re-gated: only a (re)start applies these rules.
 ## After any suspicion about the reader
 
 A seal shows that the host sealed what its reader sent, not that the reader was honest: a compromised reader could have
-had a false root sealed, and it would survive restarts until the age rules drop it. So after **any** suspicion about the
+had a false root sealed. A saved root lives at most until the next release's checkpoint, and at most 28 days; until
+then it survives restarts. The checkpoint a state records is the sealing reader's own word, so a reader that already knew
+a checkpoint not yet deployed could name it. So after **any** suspicion about the
 reader (its process, its binary or its host), **wipe its state directory before it starts again**. That start has no
 saved root, so it needs a compiled checkpoint under seven days old.
 

@@ -7,10 +7,17 @@
 //! root is used only if all of these hold ([`load`]):
 //!
 //! - the host's seal of the file holds, and both chains' genesis hashes are the pinned ones;
+//! - the checkpoint the state records (genesis, block number and hash, generated time) is the one compiled into the
+//!   reader that starts;
 //! - its block is at least the compiled checkpoint's, and its BABE slot is under seven days old and not in the future
 //!   ([`MAX_CHECKPOINT_AGE_SECONDS`]; the age is read from the block's own bytes, never from the file);
-//! - the compiled checkpoint is itself under 28 days old ([`MAX_ANCHOR_AGE_SECONDS`]), which bounds how long a
-//!   falsely sealed root can outlive restarts.
+//! - its number is the one the state records, and no higher than the slots since the checkpoint can have made (a
+//!   chain holds at most one block in a slot);
+//! - the compiled checkpoint is itself under 28 days old ([`MAX_ANCHOR_AGE_SECONDS`]).
+//!
+//! So a saved root lives at most until the next release's checkpoint, and at most 28 days: a binary with another
+//! checkpoint does not use it. That holds for a falsely sealed root too, as far as its reader recorded the checkpoint
+//! it ran with: the record is the sealing reader's own word, and no check here can prove a false chain's numbers.
 //!
 //! Otherwise the light client starts from the compiled checkpoint, which must itself be under seven days old.
 //! Kreivo's own part keeps only the peer list and the runtime hint, never chain information: it follows the relay
@@ -109,6 +116,10 @@ pub enum Discard {
     Undecodable,
     /// Its genesis is not the pinned one.
     OtherGenesis,
+    /// It descends from another compiled checkpoint than this reader's, or records none.
+    OtherCheckpoint,
+    /// The saved relay block's number is not the recorded one, or the slots since the checkpoint can't have made it.
+    FalseNumber,
     /// The saved relay block is older than the compiled checkpoint.
     BehindCheckpoint,
     /// The clock is before the saved relay block, or before the compiled checkpoint.
@@ -129,6 +140,8 @@ impl Discard {
             Discard::SealDoesNotCheck => "seal_does_not_check",
             Discard::Undecodable => "state_undecodable",
             Discard::OtherGenesis => "state_of_another_genesis",
+            Discard::OtherCheckpoint => "state_of_another_checkpoint",
+            Discard::FalseNumber => "saved_root_number_false",
             Discard::BehindCheckpoint => "saved_root_behind_the_checkpoint",
             Discard::AheadOfClock => "saved_root_ahead_of_the_clock",
             Discard::AnchorTooOld => "anchor_too_old",
@@ -173,8 +186,23 @@ fn finalised_header(relay: &Map<String, Value>) -> Option<Header> {
         .and_then(|bytes| header::read(&bytes))
 }
 
-/// The load rule's checks of a relay root whose seal and genesis already hold.
-fn check_root(relay: &Map<String, Value>, rules: &Rules) -> Result<(), Discard> {
+/// A compiled checkpoint as a saved state records it.
+fn record(anchor: &Anchor) -> Value {
+    json!({
+        "genesis": anchor.genesis_hash,
+        "number": anchor.number,
+        "hash": anchor.hash,
+        "generated": anchor.at,
+    })
+}
+
+/// The load rule's checks of a relay root whose seal, genesis and checkpoint already hold, `recorded` being the block
+/// number the state records for it.
+fn check_root(
+    relay: &Map<String, Value>,
+    recorded: Option<u64>,
+    rules: &Rules,
+) -> Result<(), Discard> {
     let block = finalised_header(relay).ok_or(Discard::Undecodable)?;
     let now = rules.now.ok_or(Discard::ClockUnreadable)?;
     let made = i64::try_from(block.slot)
@@ -189,6 +217,10 @@ fn check_root(relay: &Map<String, Value>, rules: &Rules) -> Result<(), Discard> 
         Err(Discard::AnchorTooOld)
     } else if now - made > MAX_CHECKPOINT_AGE_SECONDS {
         Err(Discard::Stale)
+    } else if recorded != Some(block.number)
+        || block.number - rules.anchor.number > block.slot.saturating_sub(rules.anchor.slot)
+    {
+        Err(Discard::FalseNumber)
     } else {
         Ok(())
     }
@@ -207,11 +239,23 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    options.open(path)?.write_all(text.as_bytes())
+    let mut file = options.open(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
 }
 
-/// Writes the relay database `relay` whole, what [`without_finality`] keeps of Kreivo's `kreivo`, and their seal, into
-/// `dir`, each through a file of its own that is written in full before either is renamed into place. A crash between
+/// Makes the renames in `dir` last through a power loss.
+fn sync_directory(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Writes the relay database `relay` whole, what [`without_finality`] keeps of Kreivo's `kreivo`, the compiled
+/// checkpoint they descend from, and their seal, into `dir`, each through a file of its own that is written in full and
+/// synced before either is renamed into place; the directory is synced after. A crash between
 /// the two renames leaves a state beside a seal that isn't its own, which is discarded on resume: one start begins
 /// from the compiled checkpoint, nothing is trusted wrongly.
 pub fn save(
@@ -223,13 +267,22 @@ pub fn save(
     sealer: &impl Sealer,
 ) -> Result<(), SaveError> {
     let relay = of_genesis(relay, relay_genesis).map_err(SaveError::NotSavable)?;
-    if finalised_header(&relay).is_none() {
-        return Err(SaveError::NotSavable(Discard::Undecodable));
-    }
+    let number = finalised_header(&relay)
+        .ok_or(SaveError::NotSavable(Discard::Undecodable))?
+        .number;
+    let anchor =
+        pins::relay_anchor().map_err(|_| SaveError::NotSavable(Discard::OtherCheckpoint))?;
     let kreivo = without_finality(kreivo, kreivo_genesis).map_err(SaveError::NotSavable)?;
     let kreivo: Value =
         serde_json::from_str(&kreivo).map_err(|_| SaveError::NotSavable(Discard::Undecodable))?;
-    let content = json!({ "v": VERSION, "relay": relay, "kreivo": kreivo }).to_string();
+    let content = json!({
+        "v": VERSION,
+        "checkpoint": record(&anchor),
+        "root_number": number,
+        "relay": relay,
+        "kreivo": kreivo,
+    })
+    .to_string();
     let seal = sealer
         .seal(&sha256_hex(content.as_bytes()))
         .map_err(SaveError::NotSealed)?;
@@ -239,6 +292,7 @@ pub fn save(
     for name in [SEAL_FILE, STATE_FILE] {
         fs::rename(dir.join(format!("{name}.tmp")), dir.join(name)).map_err(SaveError::Io)?;
     }
+    sync_directory(dir).map_err(SaveError::Io)?;
     Ok(())
 }
 
@@ -253,8 +307,8 @@ pub enum SaveError {
     Io(io::Error),
 }
 
-/// The saved state in `dir`, if its seal holds and both its genesis hashes are the pinned ones, with the relay root
-/// only if it passes the load rule; or why it is not taken at all.
+/// The saved state in `dir`, if its seal holds, it descends from the compiled checkpoint and both its genesis hashes
+/// are the pinned ones, with the relay root only if it passes the load rule; or why it is not taken at all.
 pub fn load(dir: &Path, rules: &Rules, sealer: &impl Sealer) -> Result<Resumed, Discard> {
     let content = fs::read_to_string(dir.join(STATE_FILE)).map_err(|_| Discard::Missing)?;
     let seal = fs::read_to_string(dir.join(SEAL_FILE)).map_err(|_| Discard::Missing)?;
@@ -264,6 +318,9 @@ pub fn load(dir: &Path, rules: &Rules, sealer: &impl Sealer) -> Result<Resumed, 
     let all: Value = serde_json::from_str(&content).map_err(|_| Discard::Undecodable)?;
     if all.get("v").and_then(Value::as_u64) != Some(VERSION) {
         return Err(Discard::Undecodable);
+    }
+    if all.get("checkpoint") != Some(&record(&rules.anchor)) {
+        return Err(Discard::OtherCheckpoint);
     }
     let part = |name: &str| {
         all.get(name)
@@ -275,6 +332,11 @@ pub fn load(dir: &Path, rules: &Rules, sealer: &impl Sealer) -> Result<Resumed, 
     let relay = of_genesis(&relay_text, &rules.anchor.genesis_hash)?;
     Ok(Resumed {
         kreivo,
-        relay: check_root(&relay, rules).map(|()| relay_text),
+        relay: check_root(
+            &relay,
+            all.get("root_number").and_then(Value::as_u64),
+            rules,
+        )
+        .map(|()| relay_text),
     })
 }

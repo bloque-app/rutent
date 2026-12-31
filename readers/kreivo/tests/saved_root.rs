@@ -825,3 +825,14 @@ fn a_save_the_host_does_not_seal_holds_a_question_no_longer_than_the_saves_bound
     drop(s.feed);
     s.served.join().unwrap().unwrap();
 }
+
+// verifies: DEC-28
+#[test]
+fn an_idle_read_a_save_and_a_questions_read_in_turn_stay_under_the_hosts_hang_limit() {
+    let worst = rutent_reader_kreivo::read::IDLE_READ_TIME
+        + rutent_reader_kreivo::client::DATABASE_TIMEOUT
+        + rutent_reader_kreivo::read::READ_TIME;
+    let limit = rutent_reader_host::config::ReaderLimits::default().hang_after();
+    assert_eq!(worst, Duration::from_secs(8));
+    assert!(worst < limit, "{worst:?} against {limit:?}");
+}

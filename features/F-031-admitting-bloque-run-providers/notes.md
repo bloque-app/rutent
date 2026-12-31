@@ -131,13 +131,15 @@ What the rulings of the milestone reviewer of 2026-12-02 and 2026-12-03 set, and
   movement") before it asks the matching rules.
 - **The Kreivo reader's saved state** (`T-031-02` part 4). It keeps the relay chain's database, with its finalised
   chain information, and Kreivo's peers and runtime hint only, sealed by the host, in its working directory. A start
-  uses the saved relay root only if its block is under seven days old (and at least the compiled checkpoint's) and the
-  compiled checkpoint, the anchor, is under 28 days old; the anchor bounds how long a root that a compromised reader
-  had sealed can outlive restarts. Otherwise it starts from the compiled checkpoint, under the seven-day rule.
+  uses the saved relay root only if the state records the same compiled checkpoint as the reader's (genesis, block
+  number and hash, generated time), its block is under seven days old (and at least the checkpoint's, and no higher than
+  the slots since can have made), and the checkpoint is under 28 days old. A saved root lives at most until the next
+  release's checkpoint, and at most 28 days. The record is the sealing reader's own word. Otherwise it starts from the
+  compiled checkpoint, under the seven-day rule.
   smoldot-light drops a database it can't read with no error, so the reader takes it that the saved root was used
   only on the client's whole start line saying so (`platform.rs`). A missing, changed or unrecognised line means it was
   not, and the compiled checkpoint's age decides; the tests with the real client hold the pinned revision to that line.
-  A save that gets no answer in time keeps the state saved before. It saves every hour while it serves
+  A save (both exports and the host's seal, 3 s together) that gets no answer in time keeps the state saved before. It saves every hour while it serves
   (`serve::SAVE_EVERY`). It does **not** save on a clean shutdown: the host's end of the wire is closed by then and only
   the host can seal, so that needs a stop frame from the host that leaves the wire open until the reader exits. Until
   the host has one, a restart loses at most the last hour.

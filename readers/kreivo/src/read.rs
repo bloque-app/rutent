@@ -43,8 +43,8 @@ pub const BUDGET: u64 = 50;
 
 /// The longest one refresh runs: under the host's hang limit (10 s by default, after which it kills a reader that has
 /// not answered), so a cold first question is answered, from what could be read, and not left to be killed. What was
-/// read is kept for the next question. An idle refresh ([`IDLE_READ_TIME`]) may run just ahead of a question, so the two
-/// together stay under it.
+/// read is kept for the next question. An idle refresh ([`IDLE_READ_TIME`]) and the hourly save
+/// (`client::DATABASE_TIMEOUT`) may run just ahead of a question, so the three together stay under it.
 pub const READ_TIME: Duration = Duration::from_secs(4);
 
 /// The longest an idle refresh (`serve`'s timer) runs: a question that arrives meanwhile waits for it, so it is short.
