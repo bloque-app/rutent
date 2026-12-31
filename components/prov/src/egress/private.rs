@@ -12,7 +12,8 @@
 //!   the same name runs other binaries, so it doesn't inherit it, and neither does a later release of the same
 //!   provider until the operator names its digests.
 //! - **Its own ranges.** Every address the name resolves to must fall inside a range the operator wrote for it, and
-//!   none may be loopback, link-local or a cloud metadata address ([`NEVER_OPENED`]), whatever the range covers. An
+//!   none may be loopback or link-local ([`NEVER_OPENED`]) or a cloud metadata address ([`CLOUD_METADATA`]), whatever
+//!   the range covers; the host's settings refuse a range that covers one of the latter. An
 //!   address in any other special-purpose range stays refused too: only the private-use ranges ([`PRIVATE_USE`]) and
 //!   globally routable addresses can be reached.
 //! - **Its own roots.** The connection is verified only against the roots file the operator names for it
@@ -26,7 +27,7 @@
 //! [`Call::program`]: super::Call::program
 
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::num::NonZeroU16;
 use std::sync::Arc;
 
@@ -38,19 +39,75 @@ use super::connector::Connector;
 use super::layer::{Call, within};
 use super::tls::{Dialer, InvalidRoots, TlsConnector};
 
-/// Never reached through an operator-named private destination, whatever range the operator writes: loopback,
-/// link-local, and the cloud metadata addresses: 169.254.169.254, and in IPv6 the whole `fd00:ec2::/32` block (more
-/// than one address in it serves the instance, credentials included).
+/// Never reached through an operator-named private destination, whatever range the operator writes: loopback and
+/// link-local, beside every cloud metadata address ([`CLOUD_METADATA`]).
 pub const NEVER_OPENED: &[(&str, u8)] = &[
     ("0.0.0.0", 8),
     ("127.0.0.0", 8),
     ("169.254.0.0", 16),
-    ("169.254.169.254", 32),
     ("::", 128),
     ("::1", 128),
     ("fe80::", 10),
-    ("fd00:ec2::", 32),
 ];
+
+/// The cloud metadata addresses, which serve an instance's metadata and its credentials: never reached through an
+/// operator-named private destination, and a range written for one that covers any of them refuses the host's
+/// settings ([`metadata_address_covered_by`]). Each is from its provider's public documentation. Each IPv4 one is
+/// held in its IPv4-in-IPv6 forms too (`metadata_ranges`).
+pub const CLOUD_METADATA: &[(&str, u8)] = &[
+    // Amazon EC2 (and Google, Azure and Oracle), IPv4:
+    // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html
+    ("169.254.169.254", 32),
+    // Amazon ECS task credentials:
+    // https://docs.aws.amazon.com/AmazonECS/latest/developerguide/task-iam-roles.html
+    ("169.254.170.2", 32),
+    // Amazon EKS Pod Identity: https://docs.aws.amazon.com/eks/latest/userguide/pod-id-agent-setup.html
+    ("169.254.170.23", 32),
+    // Amazon in IPv6, `fd00:ec2::254` (the EC2 page above) and `fd00:ec2::23` (the EKS page above) among them: the
+    // whole block, since more than one address in it serves the instance.
+    ("fd00:ec2::", 32),
+    // Google Compute Engine, IPv6:
+    // https://docs.cloud.google.com/compute/docs/metadata/querying-metadata
+    ("fd20:ce::254", 128),
+    // Oracle Cloud, IPv6: https://docs.oracle.com/en-us/iaas/Content/Compute/Tasks/gettingmetadata.htm
+    ("fd00:c1::a9fe:a9fe", 128),
+    // Alibaba Cloud: https://www.alibabacloud.com/help/en/ecs/user-guide/view-instance-metadata
+    ("100.100.100.200", 32),
+];
+
+/// [`CLOUD_METADATA`] as ranges, each IPv4 address with the IPv6 addresses that embed it: IPv4-mapped,
+/// IPv4-compatible, the well-known and local-use NAT64 prefixes, and 6to4.
+fn metadata_ranges() -> impl Iterator<Item = (IpAddr, u8)> {
+    CLOUD_METADATA
+        .iter()
+        .filter_map(|(address, len)| Some((address.parse::<IpAddr>().ok()?, *len)))
+        .flat_map(|(address, len)| {
+            let mut ranges = vec![(address, len)];
+            if let IpAddr::V4(v4) = address {
+                let v4 = u128::from(u32::from(v4));
+                for (embedded, len) in [
+                    ((0xffff_u128 << 32) | v4, 128),
+                    (v4, 128),
+                    ((0x0064_ff9b_u128 << 96) | v4, 128),
+                    ((0x0064_ff9b_0001_u128 << 80) | v4, 128),
+                    ((0x2002_u128 << 112) | (v4 << 80), 48),
+                ] {
+                    ranges.push((IpAddr::V6(Ipv6Addr::from(embedded)), len));
+                }
+            }
+            ranges
+        })
+}
+
+/// A cloud metadata address `block` covers, in whole or in part, if it covers any ([`CLOUD_METADATA`]).
+pub fn metadata_address_covered_by(block: &AddressBlock) -> Option<IpAddr> {
+    let (start, len) = block.parts();
+    metadata_ranges()
+        .find(|(metadata, metadata_len)| {
+            within(start, *metadata, *metadata_len) || within(*metadata, start, len)
+        })
+        .map(|(metadata, _)| metadata)
+}
 
 /// The special-purpose ranges an operator-named private destination may reach, inside the ranges the operator
 /// writes: the private-use ranges (RFC 1918 and the IPv6 unique local range, RFC 4193). Every other special-purpose
@@ -152,8 +209,8 @@ impl PrivateDestination {
             && destination.port == self.port
     }
 
-    /// Whether a connection to it may land on `address`: inside a range written for it, never in [`NEVER_OPENED`],
-    /// and in no special-purpose range other than [`PRIVATE_USE`].
+    /// Whether a connection to it may land on `address`: inside a range written for it, never in [`NEVER_OPENED`] nor
+    /// a cloud metadata address ([`CLOUD_METADATA`]), and in no special-purpose range other than [`PRIVATE_USE`].
     pub fn allows(&self, address: IpAddr) -> bool {
         let inside = |set: &[(&str, u8)]| {
             set.iter().any(|(range, len)| {
@@ -166,7 +223,11 @@ impl PrivateDestination {
             let (ip, len) = block.parts();
             within(address, ip, len)
         });
-        written && !inside(NEVER_OPENED) && (!inside(SPECIAL_PURPOSE) || inside(PRIVATE_USE))
+        let metadata = metadata_ranges().any(|(range, len)| within(address, range, len));
+        written
+            && !inside(NEVER_OPENED)
+            && !metadata
+            && (!inside(SPECIAL_PURPOSE) || inside(PRIVATE_USE))
     }
 }
 

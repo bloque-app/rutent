@@ -35,7 +35,7 @@ use rutent_core_orch::segments::{Answered, Asks, Modules, NotTheOneItPermits, Us
 use rutent_prov::catalogue::Instant;
 use rutent_prov::egress::{
     DirectDialer, MappedDialer, MappedNames, NameMap, OpenedDestination, PrivateDestination,
-    SystemResolver, ThreadedResolver, TlsConnector,
+    SystemResolver, ThreadedResolver, TlsConnector, metadata_address_covered_by,
 };
 use rutent_prov::module::children::Paths;
 use rutent_prov::module::lifecycle::{LifecycleRefusal, SegmentRecord, Staging};
@@ -119,7 +119,8 @@ pub fn egress_roots(settings: &settings::Platform) -> Result<Vec<u8>, PlatformRe
 /// # Errors
 ///
 /// Where the destination's settings are malformed: a provider that isn't an identifier, a host that isn't one exact
-/// name, port 0, no range, or a range that isn't a block.
+/// name, port 0, no range, or a range that isn't a block; or where a range covers a cloud metadata address
+/// (`rutent_prov::egress::CLOUD_METADATA`).
 pub fn private_destination(
     settings: &settings::Platform,
 ) -> Result<Option<OpenedDestination>, PlatformRefused> {
@@ -139,6 +140,11 @@ pub fn private_destination(
             AddressBlock::new(range.clone()).ok_or_else(|| refused("a range is not a block"))
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if let Some(address) = ranges.iter().find_map(metadata_address_covered_by) {
+        return Err(refused(&format!(
+            "a range covers a cloud metadata address, {address}"
+        )));
+    }
     let destination =
         PrivateDestination::new(provider, setting.program.clone(), host, port, ranges)
             .map_err(|e| refused(&e.to_string()))?;

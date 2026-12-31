@@ -407,7 +407,9 @@ pub struct PrivateDestination {
     /// The port.
     pub port: u16,
     /// The address blocks every address the name resolves to must fall inside, `address/prefix length`. Loopback,
-    /// link-local and the cloud metadata addresses are never reached, whatever a block covers.
+    /// link-local and the cloud metadata addresses are never reached, whatever a block covers, and a block that covers
+    /// a cloud metadata address (`rutent_prov::egress::CLOUD_METADATA`), `0.0.0.0/0` and `::/0` among them, refuses
+    /// the host's start.
     pub ranges: Vec<String>,
     /// The PEM file of the certificate authorities its peer must chain to: this destination's alone, trusted for no
     /// other. Missing or empty, the destination doesn't open.
