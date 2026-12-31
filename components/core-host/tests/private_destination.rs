@@ -165,7 +165,8 @@ fn a_range_covering_a_cloud_metadata_address_refuses_the_host_start() {
         json!(["169.254.169.254/32"]),
         json!(["169.254.170.0/24"]),
         json!(["100.64.0.0/10"]),
-        json!(["::ffff:169.254.169.254/128"]),
+        // It covers the IPv4-mapped and IPv4-compatible forms.
+        json!(["::/64"]),
         json!(["2002:a9fe:a9fe::/48"]),
     ] {
         let why = start_refusal(|setting| setting["ranges"] = ranges.clone());
@@ -175,6 +176,18 @@ fn a_range_covering_a_cloud_metadata_address_refuses_the_host_start() {
             "{ranges}: {why:?}"
         );
     }
+}
+
+// An IPv4-mapped address is no block at all, so a range written as one is refused before it is compared.
+// verifies: REQ-MDL-7, THR-79
+#[test]
+fn a_range_written_as_an_ipv4_mapped_address_refuses_the_host_start() {
+    let why = start_refusal(|setting| setting["ranges"] = json!(["::ffff:169.254.169.254/128"]));
+    assert!(
+        why.as_deref()
+            .is_some_and(|w| w.contains("a range is not a block")),
+        "{why:?}"
+    );
 }
 
 // verifies: REQ-MDL-7, THR-79
