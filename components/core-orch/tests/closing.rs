@@ -4925,15 +4925,20 @@ fn into_a_private_rail(grade: u8) -> (Vec<Operation>, Catalogue) {
 }
 
 /// A part's final deposit into a rail declared private closes only on the public movement into the rail, and the
-/// reader adapter asks for that movement only by the transaction the reserve reported: the deposit names one address
-/// alone (the route's destination), so a result that reports none is no question a reader can match by. Its part
-/// waits, with no public record, whatever the network shows; the same deposit reporting its transaction is asked by
+/// reader adapter asks for that movement only by the transaction the reserve reported. The deposit names no
+/// destination address: it is matched at its public source side, by the holding account it leaves and the reported
+/// transaction. A result that reports none leaves one address alone, no question a reader can match by: its part
+/// waits, with no public record, whatever the network shows. The same deposit reporting its transaction is asked by
 /// it and closes on the movement into the rail.
 // verifies: REQ-ORD-33, REQ-ORD-41
 #[test]
 fn final_deposit_into_a_private_rail_closes_only_on_the_transaction_it_reported() {
     for reports in [false, true] {
-        let (route, catalogue) = into_a_private_rail(3);
+        let (route, mut catalogue) = into_a_private_rail(3);
+        catalogue.publish_operator_module("wallet-module").unwrap();
+        catalogue
+            .register_public_holding("polygon", "wallet-module", HOLDING)
+            .unwrap();
         let mut nets = Networks::default();
         nets.moved("co-ach", "tx-w", "ach-9", "polygon-holding", "USDC", "1000");
         nets.moved("polygon", "tx-d", "poly-9", "bank-rail-in", "USDC", "1000");
@@ -4993,9 +4998,21 @@ fn final_deposit_into_a_private_rail_closes_only_on_the_transaction_it_reported(
             .find(|m| m.transaction.as_str() == "tx-d")
             .cloned()
             .expect("the deposit's movement looked for");
-        assert_eq!(matching.to, Some(id("acct-9")), "the route's destination");
-        assert_eq!(matching.from, None, "no address it leaves");
+        assert_eq!(matching.to, None, "no destination into a private rail");
+        assert_eq!(
+            matching.from,
+            Some(id(HOLDING)),
+            "the holding account it leaves"
+        );
         if reports {
+            assert_eq!(
+                matching.reported,
+                Some(rutent_contracts::provider_role::PublicTransaction {
+                    hash: HASH.to_owned(),
+                    log_position: Some(0),
+                }),
+                "the transaction its provider reported"
+            );
             assert!(matching.asked().is_some(), "asked by its transaction");
             let (_, d) = settles(graded);
             assert_eq!(
