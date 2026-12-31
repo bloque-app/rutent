@@ -477,3 +477,87 @@ fn a_saved_root_the_light_client_drops_leaves_the_compiled_checkpoints_age_to_de
         s.log
     );
 }
+
+// verifies: DEC-28
+#[test]
+fn a_torn_saved_state_starts_from_the_compiled_checkpoint_or_refuses() {
+    let at = anchor().at;
+    // Each file cut short in turn, as a write that did not finish would leave it.
+    for name in [STATE_FILE, SEAL_FILE] {
+        let dir = saved_at(at + DAY);
+        let path = dir.0.join(name);
+        let whole = fs::read(&path).unwrap();
+        fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+        let s = start_on(&dir, at + 2 * DAY);
+        assert!(started(&s), "{name}: {:?}", s.log);
+        let resume = s.resume.expect("the light client started");
+        assert_eq!(resume.root, Root::Compiled, "{name}");
+        assert_eq!(resume.relay, "", "{name}");
+        assert!(
+            s.log
+                .iter()
+                .any(|l| l == "no saved state used: seal_does_not_check"),
+            "{name}: {:?}",
+            s.log
+        );
+        // With the compiled checkpoint stale there is nothing to start from: refused.
+        let s = start_on(&dir, at + 8 * DAY);
+        assert_eq!(s.answer["why"].as_str(), Some("pins_stale"), "{name}");
+        assert!(s.resume.is_none(), "{name}");
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_first_save_that_gets_no_export_leaves_the_next_start_on_the_compiled_checkpoint() {
+    let at = anchor().at;
+    let dir = Dir::new();
+    let (feed, input) = mpsc::channel();
+    let sink = Sink::default();
+    let settings = Settings {
+        state_dir: Some(dir.0.clone()),
+        save_every: Duration::from_millis(50),
+        ..Settings::new(Some(at + DAY))
+    };
+    let served = {
+        let sink = sink.clone();
+        std::thread::spawn(move || {
+            // Its export fails, as the light client's does when it has not answered in time.
+            serve(
+                Feed(input, Cursor::new(Vec::new())),
+                sink,
+                &settings,
+                |_, _| Ok(Fake(true)),
+            )
+        })
+    };
+    feed.send(frame(&ToReader::Start {
+        reader: Id::new("kreivo-reader").unwrap(),
+        network: Id::new("kreivo").unwrap(),
+        version: Version::new("0.1.0").unwrap(),
+        identity: NetworkIdentity::GenesisHash {
+            hash: GenesisHash::new(kreivo_genesis()).unwrap(),
+        },
+        trust: TrustRule::LightClient(NoDetail {}),
+        light_client: None,
+    }))
+    .unwrap();
+    wait_for(&sink, "a failed save", |f| {
+        matches!(f, FromReader::Log { line } if line.starts_with("the state was not saved: "))
+            .then_some(())
+    });
+    drop(feed);
+    served.join().unwrap().unwrap();
+    assert_eq!(
+        fs::read_dir(&dir.0).unwrap().count(),
+        0,
+        "nothing was saved"
+    );
+    let s = start_on(&dir, at + 2 * DAY);
+    assert!(started(&s), "{:?}", s.log);
+    assert_eq!(s.resume.expect("started").root, Root::Compiled);
+    // And with the compiled checkpoint stale it refuses.
+    let s = start_on(&dir, at + 8 * DAY);
+    assert_eq!(s.answer["why"].as_str(), Some("pins_stale"), "{:?}", s.log);
+    assert!(s.resume.is_none());
+}
