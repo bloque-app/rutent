@@ -244,6 +244,7 @@ impl OpenedDestination {
 mod tests {
     use super::exact_name;
 
+    // verifies: REQ-MDL-7, THR-79
     #[test]
     fn an_exact_name_has_no_wildcard_no_literal_and_no_trailing_dot() {
         for good in ["ledger.example", "a-b.c1.example", "x.y.z.example"] {
