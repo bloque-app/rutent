@@ -284,3 +284,81 @@ fn a_log_told_to_begin_above_the_head_says_so_and_names_no_range() {
         "read_from_block_not_reached"
     );
 }
+
+/// A node whose head is the one held, and during whose refresh the filler finds its conflict.
+struct Conflicting {
+    head: String,
+    log: Arc<Mutex<Log>>,
+}
+
+impl Node for Conflicting {
+    fn genesis_hash(&mut self) -> Result<String, String> {
+        unreachable!("a refresh does not ask")
+    }
+    fn metadata(&mut self) -> Result<Vec<u8>, String> {
+        unreachable!("a refresh does not ask")
+    }
+    fn database(&mut self) -> Result<String, String> {
+        unreachable!("a refresh does not ask")
+    }
+    fn finalized_head(&mut self) -> Result<String, String> {
+        locked(&self.log).fail(Fault::Conflict(2));
+        Ok(self.head.clone())
+    }
+}
+
+fn account(n: u8) -> Id {
+    Id::new(address::encode(&[n; 32])).unwrap()
+}
+
+/// A `movement_of` with no report, for 5 units of asset 101 between two accounts.
+fn unreported() -> Asked {
+    Asked::MovementOf {
+        transaction: Id::new("core-1").unwrap(),
+        asset: Id::new("101").unwrap(),
+        amount: Amount::new("5").unwrap(),
+        to: Some(account(1)),
+        from: Some(account(2)),
+        reported: None,
+    }
+}
+
+/// Asks [`unreported`] of a reader whose window is full and current, holding `transfers`, while the filler finds its
+/// conflict during the question's refresh.
+fn search_as_the_conflict_is_found(transfers: Vec<Transfer>) {
+    let dir = Dir::new();
+    let mut chain = reader(&dir, &[block(1, Vec::new())]);
+    chain.window = 1;
+    chain.segments = vec![Segment {
+        blocks: BTreeMap::from([(1, (hash_of(1), transfers))]),
+        below: Some(hash_of(0)),
+    }];
+    let mut node = Conflicting {
+        head: hash_of(1),
+        log: chain.shared_log().unwrap(),
+    };
+    let answered = chain.answer(&mut node, &unreported()).unwrap();
+    assert_eq!(label(&answered), Fault::Conflict(2).label().unwrap());
+    assert!(chain.stopped().is_some());
+}
+
+// verifies: DEC-28
+#[test]
+fn a_conflict_found_during_the_refresh_keeps_a_search_from_saying_none() {
+    search_as_the_conflict_is_found(Vec::new());
+}
+
+// verifies: DEC-28
+#[test]
+fn a_conflict_found_during_the_refresh_keeps_a_search_from_tying_a_movement() {
+    search_as_the_conflict_is_found(vec![Transfer {
+        kind: Kind::Transferred,
+        id: movement_id(1, 1, 0).unwrap(),
+        transaction: the_extrinsic(),
+        position: 0,
+        asset: Id::new("101").unwrap(),
+        amount: Amount::new("5").unwrap(),
+        from: Some(account(2)),
+        to: Some(account(1)),
+    }]);
+}

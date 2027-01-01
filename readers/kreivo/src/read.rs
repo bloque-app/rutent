@@ -707,6 +707,10 @@ impl Chain {
             Asked::TransactionRead { .. } => {}
         }
         let refreshed = self.refresh(node);
+        // The filler can find the log in conflict while the refresh runs, and not every answer reads the log after it:
+        // taken here, each answer holds as of a moment after its own refresh. This is the one way a question reaches
+        // the window or the log: the serving loop calls nothing else, and what answers from them below is private.
+        self.take_failure();
         if let Some((label, _)) = self.stopped {
             return Ok(unreadable(label));
         }
