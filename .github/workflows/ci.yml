@@ -886,9 +886,10 @@ jobs:
           RUTENT_REDERIVE_REQUIRED: "1"
 
   # The settings `rutent-standalone make` writes, held by the core host's own `check` on every change: a section the
-  # core host comes to require fails the change that adds it, not the deployment's run after it merges (the
-  # deployment's workflow runs only on pushes). `check` reads the settings and writes nothing; nothing of ours links
-  # the core host's crate (`T-030-01`), so the job runs both binaries.
+  # core host comes to require fails the change that adds it here, whether or not the deployment's workflow runs for
+  # it (that one runs on pull requests, pushes to `main`, `develop` and `m4`, both only on the paths it lists, and by
+  # dispatch). `check` reads the settings and writes nothing; nothing of ours links the core host's crate (`T-030-01`),
+  # so the job runs both binaries.
   deployment-settings:
     if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
     runs-on: ubuntu-latest

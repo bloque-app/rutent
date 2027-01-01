@@ -4,8 +4,8 @@ name: EXP-2 wasm
 # binding's own tests with its isolation probes, and the module-boundary suite. The PolkaVM binding has its own
 # workflow, exp2-pvm.yml. Both run only by a dispatch.
 #
-# A run's id: the `run_id` input of a manual run; else a line `Run-Id: EXP-2-wasm-<yyyymmdd>-<n>` in the run's head
-# commit's message, for a scored run; else `EXP-2-wasm-ci-<run number>`, which is no run of the record's.
+# A run's id: the `run_id` input, for a scored run `EXP-2-wasm-<yyyymmdd>-<n>`; left empty, it is
+# `EXP-2-wasm-ci-<run number>`, which is no run of the record's.
 on:
   workflow_dispatch:
     inputs:
@@ -33,11 +33,9 @@ jobs:
       - name: The run's id and directories
         env:
           INPUT_RUN_ID: ${{ inputs.run_id }}
-          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
-          from_message=$(printf '%s\n' "$HEAD_MESSAGE" | sed -n 's/^Run-Id: *//p' | head -1)
-          run_id="${INPUT_RUN_ID:-${from_message:-EXP-2-wasm-ci-$RUN_NUMBER}}"
+          run_id="${INPUT_RUN_ID:-EXP-2-wasm-ci-$RUN_NUMBER}"
           if ! [[ "$run_id" =~ ^EXP-2-wasm-(ci-[0-9]+|[0-9]{8}-[0-9]+)$ ]]; then
             echo "not a run id of the Wasm binding: $run_id" >&2
             exit 1
