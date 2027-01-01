@@ -901,3 +901,33 @@ fn a_light_client_may_name_history_sources_each_once() {
     );
     assert!(through_rust("answer", &value).is_err(), "Rust");
 }
+
+// verifies: DEC-28
+#[test]
+fn a_transaction_read_names_at_most_256_transfers() {
+    let of = |n: usize| {
+        let mut value = fixture("valid", "answer-of-a-transaction-read-final");
+        let transfers = &mut value["statement"]["answer"]["read"]["transfers"];
+        let one = transfers[0].clone();
+        *transfers = (0..n)
+            .map(|i| {
+                let mut t = one.clone();
+                t["id"] = format!("1200-2-{i}").into();
+                t["position"] = i.into();
+                t
+            })
+            .collect::<Vec<_>>()
+            .into();
+        value
+    };
+    assert!(validator("answer").is_valid(&of(256)));
+    assert!(through_rust("answer", &of(256)).is_ok());
+    assert!(!validator("answer").is_valid(&of(257)), "the schema");
+    let refused = through_rust("answer", &of(257));
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("at most its contract's number of transfers")),
+        "the types: {refused:?}"
+    );
+}

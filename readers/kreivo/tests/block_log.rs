@@ -30,6 +30,7 @@ use rutent_reader_kreivo::client::TIME_KEY;
 use rutent_reader_kreivo::events::Layout;
 use rutent_reader_kreivo::events::transaction_hash;
 use rutent_reader_kreivo::filler::{EVENTS_KEY, UPGRADE_KEY};
+use rutent_reader_kreivo::movement::{Kind, Transfer, movement_id};
 use rutent_reader_kreivo::pins;
 use rutent_reader_kreivo::read::Chain as Window;
 use rutent_reader_kreivo::serve::{Previous, Settings, serve, serve_with_previous};
@@ -2077,6 +2078,58 @@ fn an_extrinsic_with_no_outcome_event_is_not_said_to_have_succeeded() {
     let mut window = window_over(&dir, 10, |block| block.extrinsics[0].class = Class::Unseen);
     let answered = window.answer(&mut chain, &read_of(signed(4))).unwrap();
     assert_eq!(label(&answered), "outcome_unseen");
+}
+
+// verifies: DEC-28
+#[test]
+fn a_failed_transaction_is_not_final_while_blocks_are_missing() {
+    // The gap may hide the same hash having succeeded.
+    for (gap_long, said) in [
+        (Duration::from_secs(3600), "history_unavailable"),
+        (Duration::ZERO, "history_gap_long"),
+    ] {
+        let (dir, mut chain) = (Dir::new(), chain_at(500));
+        let window = window_over(&dir, 10, |block| {
+            if block.number == 4 {
+                block.extrinsics[0].error = Some(vec![0]);
+            }
+        });
+        let mut window = window.with_gap_long(gap_long);
+        let answered = window.answer(&mut chain, &read_of(signed(4))).unwrap();
+        assert_eq!(label(&answered), said);
+        // One that succeeded is final, gap or not.
+        let answered = window.answer(&mut chain, &read_of(signed(5))).unwrap();
+        assert_eq!(finally(&answered).0, 5);
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transaction_with_more_transfers_than_an_answer_names_is_too_many_transfers() {
+    let (dir, mut chain) = (Dir::new(), chain_at(10));
+    let mut window = window_over(&dir, 10, |block| {
+        let transfers = match block.number {
+            4 => 256,
+            5 => 257,
+            _ => return,
+        };
+        block.transfers = (0..transfers)
+            .map(|event| Transfer {
+                kind: Kind::Transferred,
+                id: movement_id(block.number, 1, event).unwrap(),
+                transaction: block.extrinsics[0].hash.clone(),
+                position: event,
+                asset: Id::new("101").unwrap(),
+                amount: Amount::new("1").unwrap(),
+                from: Some(who(1)),
+                to: Some(who(2)),
+            })
+            .collect();
+    });
+    let answered = window.answer(&mut chain, &read_of(signed(4))).unwrap();
+    assert_eq!(finally(&answered).4.len(), 256);
+    let answered = window.answer(&mut chain, &read_of(signed(5))).unwrap();
+    assert_eq!(label(&answered), "too_many_transfers");
 }
 
 // verifies: DEC-28
