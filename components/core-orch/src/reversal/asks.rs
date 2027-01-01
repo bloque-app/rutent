@@ -426,7 +426,8 @@ impl Reversals {
                         about,
                     ) {
                         Ok(entry) => state.answer_step = Some(Step::new(entry)),
-                        Err(ReversalError::Unrecordable) => {}
+                        // Nothing can be kept of it: it is no answer, and the effect isn't done.
+                        Err(ReversalError::Unrecordable) => state.answer = None,
                         Err(other) => return Err(other),
                     }
                 }
