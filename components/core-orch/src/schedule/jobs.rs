@@ -1161,11 +1161,11 @@ pub enum NotConfirmed {
     NotLent,
     /// The confirmer is the segment's own provider, or acts for its publisher: a provider doesn't confirm its own word.
     ConfirmerIsProvider,
-    /// The report rests on a refusal and the move's provider has answered settled since ([`ANSWERED_SINCE`]).
+    /// The report is `failed` and the move's own provider has answered settled ([`ANSWERED_SINCE`]).
     ProviderAnsweredSince(&'static str),
 }
 
-/// Why a failed resting on a refusal isn't confirmed once the provider has answered settled.
+/// Why a `failed` report isn't confirmed while the provider's settled answer is kept.
 pub const ANSWERED_SINCE: &str = "its provider has since answered: decline this report";
 
 /// The report a confirmation names (`AC-6`): what the confirmer read in it.
@@ -1202,11 +1202,15 @@ pub fn confirm_reported_outcome(
     let actors = ports.actors();
     // A provider doesn't confirm its own word.
     not_the_provider(ports, order, segment, confirmer, &actors)?;
-    // A failed resting on a refusal is confirmed only while the provider has said nothing since.
+    // No failed is confirmed while the segment's own provider says it settled, whatever the report rests on. A failed
+    // naming the settled answer itself is no report Core made, and is refused as such below.
     if report.outcome == Resolved::Failed {
         let judged = judged_kept(ports, order, segment);
-        if rests_on_a_refusal(&judged, report.evidence)
-            && judged.iter().any(|late| late.says == Says::Settled)
+        let settled = |late: &Answer| late.says == Says::Settled;
+        if judged.iter().any(settled)
+            && !judged
+                .iter()
+                .any(|late| settled(late) && late.receipt == *report.evidence)
         {
             return Err(NotConfirmed::ProviderAnsweredSince(ANSWERED_SINCE));
         }
