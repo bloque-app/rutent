@@ -273,7 +273,11 @@ again on every redirect. A destination declaration carries what those checks nee
   request was sent;
 - `addresses`, what the connected address may be:
   - `"public"`: any globally routable address the host resolves to at call time, never a loopback, private,
-    link-local or other special-purpose one;
+    link-local or other special-purpose one. The one exception is the host operator's own, never a declaration's: the
+    host's settings may name one exact host and port, for one release, that reaches private-use and globally routable
+    addresses inside the ranges written there, and none of the listed metadata and platform addresses
+    (`CLOUD_METADATA` in the egress layer). For that destination the written ranges stand in place of what the
+    declaration says, `"public"` or pinned blocks;
   - or a non-empty list of address blocks the connection is pinned to. Each block is globally routable: one that
     overlaps a special-purpose range is invalid, such as `0.0.0.0/0`, `::/0` or the cloud metadata address
     `169.254.169.254/32`. This is checked in Rust (`SpecialPurposeAddressBlock`), against `SPECIAL_PURPOSE`, which

@@ -11,6 +11,7 @@ pub mod program;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
+use std::num::NonZeroU16;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -25,7 +26,7 @@ use rutent_conformance::signing::{
 };
 use rutent_contracts::module_interface::{
     AdmissionArtefact, BinaryFormat, BinaryPart, Declaration, Digest, DigestAlgorithm, DigestValue,
-    Identifier, Parts, RELEASE_ASSERTION_SHAPE, ReleaseAssertion, RouteReference,
+    Host, Identifier, Parts, RELEASE_ASSERTION_SHAPE, ReleaseAssertion, RouteReference,
 };
 use rutent_contracts::provider_role::{
     Advertisement, Operation, Signature, SignatureScheme, Statement,
@@ -33,6 +34,7 @@ use rutent_contracts::provider_role::{
 use rutent_prov::catalogue::{
     Bond, Catalogue, Category, Grant, GrantTerms, Instant, ReversalCapacity, tuples_of,
 };
+use rutent_prov::egress::{ConnectError, Connector, Dial, Egress, NameResolver, OpenedDestination};
 use rutent_prov::module::children::Paths;
 use rutent_prov::module::limits::Bounds;
 use rutent_prov::module::platform::{Platform, World};
@@ -182,6 +184,30 @@ pub struct TestWorld {
     clock: Option<Instant>,
     /// The providers whose statement key the store can't give: the key store is down for them.
     keys_down: BTreeSet<String>,
+    /// The operator-named private destination the world's egress layer holds, if a test opens one.
+    private: Option<OpenedDestination>,
+}
+
+/// Names resolved to the addresses their endpoints are served at, for a world with a private destination.
+struct Addresses(HashMap<String, IpAddr>);
+
+impl NameResolver for Addresses {
+    fn resolve(&self, host: &Host, _port: NonZeroU16) -> Vec<IpAddr> {
+        self.0.get(host.as_str()).copied().into_iter().collect()
+    }
+}
+
+/// The public connector of a world with a private destination: it connects to nothing.
+struct NoPublic;
+
+impl Connector for NoPublic {
+    fn exchange(
+        &self,
+        _: &Dial<'_>,
+        _: &rutent_prov::egress::Request,
+    ) -> Result<rutent_prov::egress::Response, ConnectError> {
+        Err(ConnectError::Unreachable)
+    }
 }
 
 /// The test world's clock until a test sets it: 2026-11-07T00:00:00Z.
@@ -201,6 +227,12 @@ pub struct ReceivedRequest {
 }
 
 impl TestWorld {
+    /// Makes `opened` the private destination of the world's egress layer, replacing any it had. Calls then go
+    /// through that layer alone: names resolve to the addresses served, and nothing public connects.
+    pub fn open_private_destination(&mut self, opened: OpenedDestination) {
+        self.private = Some(opened);
+    }
+
     /// Takes down the store holding `provider`'s secret `name`: a lookup of it is refused as `store_unavailable`.
     pub fn make_store_unavailable(&mut self, provider: &str, name: &str) {
         self.unavailable
@@ -306,8 +338,18 @@ impl World for TestWorld {
             port: endpoint.port,
         });
         let before = log.len();
-        let outcome =
-            rutent_prov::module::platform::send_through_egress(self, call, endpoint, request, log);
+        let outcome = match self.private.clone() {
+            Some(opened) => {
+                let served = self.endpoints.iter();
+                let addresses = Addresses(served.map(|(e, (a, _))| (e.host.clone(), *a)).collect());
+                Egress::new(addresses, NoPublic)
+                    .with_private(opened)
+                    .send(call, endpoint, request, log)
+            }
+            None => rutent_prov::module::platform::send_through_egress(
+                self, call, endpoint, request, log,
+            ),
+        };
         if dropped {
             log.truncate(before);
         }
