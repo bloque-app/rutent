@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
-use parity_scale_codec::{Compact, Encode};
+use parity_scale_codec::{Compact, Decode, Encode};
 use rutent_contracts::provider_role::{NoDetail, PublicTransaction};
 use rutent_contracts::reader::{
     Answered, Asked, GenesisHash, LightClientSources, NetworkIdentity, ReaderAnswer,
@@ -25,11 +25,13 @@ use rutent_reader_host::wire::{FromReader, HistoryResult, ToReader, read_frame, 
 use rutent_reader_kreivo::blocklog::{Class, Extrinsic, ExtrinsicKind, Log, Logged, Mark, RETAIN};
 use rutent_reader_kreivo::events::Layout;
 use rutent_reader_kreivo::events::transaction_hash;
+use rutent_reader_kreivo::filler::{EVENTS_KEY, UPGRADE_KEY};
 use rutent_reader_kreivo::pins;
 use rutent_reader_kreivo::read::Chain as Window;
 use rutent_reader_kreivo::serve::{Previous, Settings, serve, serve_with_previous};
 use rutent_reader_kreivo::startup::{Block, Node};
 use rutent_reader_kreivo::state::{STATE_FILE, Sealer};
+use smoldot::trie::proof_decode::{Config, decode_and_verify_proof};
 
 const METADATA: &[u8] = include_bytes!("fixtures/kreivo-metadata-41816076.scale");
 
@@ -1555,62 +1557,166 @@ fn the_served_reader_decodes_a_block_of_the_previous_runtime_with_its_pinned_lay
     transfer_before_an_upgrade(Some(STAND_IN));
 }
 
-/// The block Kreivo applied spec_version 136 in: it ran 134, and reports 136.
+/// Kreivo block 40163713 applied spec_version 136: spec_version 134 ran it, and its state reports 136. Block 40163714
+/// is the first one 136 ran. The fixtures are their `chain_getBlock` and `state_getReadProof` answers.
 const UPGRADE_BLOCK: u64 = 40_163_713;
 
-/// The blocks 40163712 to 40163714: a JSON list of `{ number, hash, parent_hash, spec_version, events, extrinsics }`,
-/// `spec_version` that of the code in the block's state, `events` and `extrinsics` hex, both left out of 40163712.
-const UPGRADE_BLOCKS: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/kreivo-upgrade-40163713.json"
-);
+fn bytes(value: &serde_json::Value) -> Vec<u8> {
+    let digits = value.as_str().unwrap().strip_prefix("0x").unwrap();
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
+        .collect()
+}
 
-fn upgrade_blocks() -> Vec<Real> {
-    let bytes = |value: &serde_json::Value| {
-        let digits = value.as_str().unwrap().strip_prefix("0x").unwrap();
-        (0..digits.len())
-            .step_by(2)
-            .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
-            .collect::<Vec<u8>>()
+/// A real block of the upgrade: as the light client would give it, with the events its proof holds under its header's
+/// state root, and the runtime its `LastRuntimeUpgrade` says ran it.
+fn real_block(number: u64) -> (Real, u32) {
+    let file = |what: &str| -> serde_json::Value {
+        let path = format!(
+            "{}/tests/fixtures/kreivo-upgrade-40163713/{what}-{number}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     };
-    let text = std::fs::read_to_string(UPGRADE_BLOCKS).expect("the upgrade's blocks");
-    let blocks: serde_json::Value = serde_json::from_str(&text).unwrap();
-    blocks
+    let (block, proof) = (file("block"), file("proof"));
+    let header = &block["result"]["block"]["header"];
+    let root: [u8; 32] = bytes(&header["stateRoot"]).try_into().unwrap();
+    let nodes: Vec<Vec<u8>> = proof["result"]["proof"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|b| Real {
-            hash: b["hash"].as_str().unwrap().to_owned(),
-            spec_version: u32::try_from(b["spec_version"].as_u64().unwrap()).unwrap(),
-            block: b["events"].is_string().then(|| Block {
-                number: b["number"].as_u64().unwrap(),
-                parent: b["parent_hash"].as_str().unwrap().to_owned(),
-                extrinsics: b["extrinsics"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .map(bytes)
-                    .collect(),
-                events: bytes(&b["events"]),
-            }),
-        })
-        .collect()
+        .map(bytes)
+        .collect();
+    let proven = decode_and_verify_proof(Config {
+        proof: nodes.encode(),
+    })
+    .unwrap();
+    let value = |key: &str| {
+        let key = bytes(&serde_json::json!(key));
+        proven.storage_value(&root, &key).unwrap().unwrap().0
+    };
+    let ran = Compact::<u32>::decode(&mut &value(UPGRADE_KEY)[..])
+        .unwrap()
+        .0;
+    let real = Real {
+        hash: proof["result"]["at"].as_str().unwrap().to_owned(),
+        spec_version: pinned_spec(),
+        block: Some(Block {
+            number,
+            parent: header["parentHash"].as_str().unwrap().to_owned(),
+            extrinsics: block["result"]["block"]["extrinsics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(bytes)
+                .collect(),
+            events: value(EVENTS_KEY).to_vec(),
+        }),
+    };
+    (real, ran)
+}
+
+/// The chain up to `head`: the upgrade's blocks, above their parent, of which only the hash and the runtime are known.
+fn upgrade_chain(head: u64) -> Chain {
+    let blocks: Vec<Real> = (UPGRADE_BLOCK..=head).map(|n| real_block(n).0).collect();
+    let parent = Real {
+        hash: blocks[0].block.as_ref().unwrap().parent.clone(),
+        spec_version: PREVIOUS_SPEC,
+        block: None,
+    };
+    let chain = chain_at(0);
+    chain.0.lock().unwrap().real = std::iter::once(parent).chain(blocks).collect();
+    chain
+}
+
+fn previous_layout() -> Layout {
+    let pin = pins::parse_metadata(Previous::COMPILED.pin).unwrap();
+    Layout::from_metadata(Previous::COMPILED.metadata, &pin.sha256).unwrap()
+}
+
+fn current_layout() -> Layout {
+    let pin = pins::parse_metadata(pins::METADATA).unwrap();
+    Layout::from_metadata(METADATA, &pin.sha256).unwrap()
 }
 
 // verifies: DEC-28
 #[test]
-#[ignore = "the spec_version 134 metadata (specs/previous-metadata.scale, specs/METADATA.previous) and the upgrade's blocks (tests/fixtures/kreivo-upgrade-40163713.json) are not in yet"]
-fn the_served_reader_decodes_the_real_upgrade_block_and_its_child() {
-    let (dir, chain) = (Dir::new(), chain_at(0));
-    chain.0.lock().unwrap().real = upgrade_blocks();
-    let mut reader = Reader::start_with(&dir, &chain, saves_often);
+fn the_upgrades_blocks_were_run_by_134_and_136_and_134_cannot_decode_the_second() {
+    let [(first, ran_first), (second, ran_second)] =
+        [UPGRADE_BLOCK, UPGRADE_BLOCK + 1].map(real_block);
+    assert_eq!([ran_first, ran_second], [PREVIOUS_SPEC, pinned_spec()]);
+    let decode = |layout: Layout, real: &Real| {
+        let block = real.block.as_ref().unwrap();
+        layout.decode(block.number, &block.events, &block.extrinsics)
+    };
+    // The upgrade's block reads the same under both layouts, so that it decodes says nothing of the layout chosen.
+    assert_eq!(
+        decode(previous_layout(), &first).unwrap(),
+        decode(current_layout(), &first).unwrap()
+    );
+    assert!(decode(previous_layout(), &second).is_err());
+}
+
+/// What a reader served over the upgrade's blocks up to `head`, with the previous layout `previous`, kept of them and
+/// said of the layout it chose.
+fn read_upgrade(head: u64, previous: Option<Previous<'static>>) -> (Vec<u64>, Vec<String>) {
+    let (dir, chain) = (Dir::new(), upgrade_chain(head));
+    let mut reader = Reader::start_pinning(
+        &dir,
+        &chain,
+        None,
+        TrustRule::LightClient(Default::default()),
+        previous,
+        saves_often,
+    );
     reader.read(1);
+    let said = reader
+        .log
+        .iter()
+        .filter(|l| l.contains("applied a runtime upgrade"))
+        .cloned()
+        .collect();
     reader.stop();
     let log = Log::open(&dir.0).unwrap();
-    // The upgrade's block is read only with the layout of 134, its child with that of 136.
-    for number in [UPGRADE_BLOCK, UPGRADE_BLOCK + 1] {
-        assert!(log.block(number).unwrap().is_some(), "block {number}");
-    }
+    let kept = (UPGRADE_BLOCK..=head)
+        .filter(|&n| log.block(n).unwrap().is_some())
+        .collect();
+    (kept, said)
+}
+
+/// No previous layout pinned.
+const NONE_PINNED: Previous<'static> = Previous {
+    pin: "",
+    metadata: &[],
+};
+
+// verifies: DEC-28
+#[test]
+fn the_served_reader_decodes_the_real_upgrade_block_with_the_layout_of_134() {
+    let (kept, said) = read_upgrade(UPGRADE_BLOCK, None);
+    assert_eq!(kept, [UPGRADE_BLOCK]);
+    assert_eq!(
+        said,
+        [
+            "block 40163713 applied a runtime upgrade: decoded with the layout of spec_version 134, which ran it"
+        ]
+    );
+    // It is the layout of 134 that reads it: without one it is not read.
+    assert_eq!(
+        read_upgrade(UPGRADE_BLOCK, Some(NONE_PINNED)).0,
+        Vec::<u64>::new()
+    );
+}
+
+// verifies: DEC-28
+#[test]
+#[ignore = "the reader does not yet take an event after the inherents, as block 40163714's migration step is"]
+fn the_served_reader_decodes_the_child_of_the_upgrade_block_with_the_layout_of_136() {
+    let (kept, said) = read_upgrade(UPGRADE_BLOCK + 1, None);
+    assert_eq!(kept, [UPGRADE_BLOCK, UPGRADE_BLOCK + 1]);
+    // Only the upgrade's block is decoded with another layout than the pinned one.
+    assert_eq!(said.len(), 1, "{said:?}");
 }
 
 // verifies: DEC-28
