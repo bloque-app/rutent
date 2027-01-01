@@ -142,9 +142,11 @@ all unreadable.
   may be deleted with the reader stopped: they are only progress.
 - **Alerting.** Core's `rutent_reader_last_unreadable_reason{network,reason}` carries the reason of the last unreadable
   answer. A host is not given a history source without an alert rule on `history_gap_long`.
-- **Limits.** The host's egress layer takes no answer over 512 KiB, so a block whose body is larger is not filled, and
-  stays unread. A block of a runtime the reader has no layout of is not read, and the blocks above it in the same gap
-  wait on it.
+- **Limits.** The host's egress layer takes no answer over 512 KiB, so a block whose body is larger is not filled and
+  stays unread: a question about it is answered `history_unavailable`, and the gap stays open. The same goes for a block
+  whose body is not the header's, or that the reader can't decode. The blocks around it are read, since its header
+  proves its parent, and it is asked for again, later and later up to every 10 minutes. A block whose state proof is not
+  given is different: the block below it needs that proof, so the reading does not go past it.
 - **Going back to an earlier reader version.** It starts from the same `state.json` and leaves the log files alone.
   Remove `read_from_block`, `history_in_flight`, `history_calls_per_window` and the trust rule's `history` from the
   host's settings first: an earlier version refuses a setting it doesn't know. It also sets aside a log file that

@@ -12,7 +12,7 @@
 //! A block of runtime upgrade is decoded with the runtime that ran it (its `LastRuntimeUpgrade`), and its record holds
 //! the runtime of the code after it (the child's).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -79,6 +79,16 @@ struct Read {
     after: u32,
 }
 
+/// A block that couldn't be filled. Its header is proven, and so is its parent, so the reading goes on below it; it is
+/// asked for again later.
+struct Skipped {
+    header: Header,
+    /// The runtime that ran it.
+    upgrade: u32,
+    failed: u32,
+    until: Instant,
+}
+
 /// Why a step could not go on.
 enum Failure {
     /// The source gave nothing that holds up: another is tried, and after all of them, later.
@@ -104,6 +114,8 @@ pub struct Filler {
     backoff: HashMap<u64, (u32, Instant)>,
     /// The headers and runtimes of blocks at the edges of what was read.
     known: HashMap<u64, (Header, Option<u32>)>,
+    /// The blocks that couldn't be filled, by number.
+    skipped: BTreeMap<u64, Skipped>,
     /// The proof of the lowest block pass 2 has not taken yet.
     lookahead: Option<(String, Proven)>,
     gap: Option<GapFile>,
@@ -126,6 +138,7 @@ impl Filler {
             notes: Vec::new(),
             backoff: HashMap::new(),
             known: HashMap::new(),
+            skipped: BTreeMap::new(),
             lookahead: None,
             gap: None,
         }
@@ -143,16 +156,33 @@ impl Filler {
             if let Some(fault) = log.failed() {
                 return Step::Stopped(fault.clone());
             }
-            let frontiers = log.frontiers();
-            let ready = frontiers
+            // Where there is work below: below a joined block, and below one that couldn't be filled.
+            let mut tops = log.frontiers();
+            let floor = log.floor().unwrap_or(0);
+            tops.extend(
+                self.skipped
+                    .keys()
+                    .copied()
+                    .filter(|&n| n > floor && !log.is_joined(n - 1)),
+            );
+            tops.sort_unstable();
+            tops.dedup();
+            let ready = tops
                 .iter()
                 .rev()
-                .find(|n| self.backoff.get(n).is_none_or(|(_, until)| *until <= now))
+                .find(|n| {
+                    self.backoff.get(n).is_none_or(|(_, until)| *until <= now)
+                        && !self.pending(n.saturating_sub(1), now)
+                })
                 .copied();
-            let waiting = frontiers
+            let waiting = tops
                 .iter()
-                .filter_map(|n| self.backoff.get(n))
-                .map(|(_, until)| until.saturating_duration_since(now))
+                .filter_map(|n| {
+                    let backed = self.backoff.get(n).map(|(_, until)| *until);
+                    let skipped = self.skipped.get(&n.saturating_sub(1)).map(|s| s.until);
+                    backed.max(skipped)
+                })
+                .map(|until| until.saturating_duration_since(now))
                 .min();
             (ready, waiting)
         };
@@ -191,11 +221,8 @@ impl Filler {
                 };
                 self.lookahead = None;
                 let failed = self.backoff.get(&top).map_or(0, |(n, _)| *n) + 1;
-                let mut until = now;
-                if let Some(over) = (failed as usize).checked_sub(sources) {
-                    until += BACKOFF.saturating_mul(1 << over.min(8)).min(BACKOFF_MAX);
-                }
-                self.backoff.insert(top, (failed, until));
+                self.backoff
+                    .insert(top, (failed, retry_at(now, failed, sources)));
                 self.notes
                     .push(format!("history below block {top} not read: {why}"));
                 Step::Progress
@@ -203,7 +230,12 @@ impl Filler {
         }
     }
 
-    /// Reads below block `top`, which is joined and whose block below is not.
+    /// Whether block `number` couldn't be filled and is not to be asked for yet.
+    fn pending(&self, number: u64, now: Instant) -> bool {
+        self.skipped.get(&number).is_some_and(|s| s.until > now)
+    }
+
+    /// Reads below block `top`, which is joined, or couldn't be filled, and whose block below is not joined.
     fn below(
         &mut self,
         log: &Mutex<Log>,
@@ -247,9 +279,14 @@ impl Filler {
         now: Instant,
         number: u64,
     ) -> Result<Header, Failure> {
-        let hash = lock(log)
-            .hash_of(number)
-            .ok_or_else(|| Failure::Unreadable(format!("block {number} is not held")))?;
+        let held = lock(log).hash_of(number);
+        if held.is_none()
+            && let Some(skipped) = self.skipped.get(&number)
+        {
+            return Ok(skipped.header.clone());
+        }
+        let hash =
+            held.ok_or_else(|| Failure::Unreadable(format!("block {number} is not held")))?;
         if let Some((header, _)) = self.known.get(&number)
             && header.hash == hash
         {
@@ -278,6 +315,11 @@ impl Filler {
         now: Instant,
         header: &Header,
     ) -> Result<u32, Failure> {
+        if let Some(skipped) = self.skipped.get(&header.number)
+            && skipped.header.hash == header.hash
+        {
+            return Ok(skipped.upgrade);
+        }
         if let Some((known, Some(upgrade))) = self.known.get(&header.number)
             && known.hash == header.hash
         {
@@ -409,26 +451,65 @@ impl Filler {
             .map(|(block, _)| body_call(&block.header.hash))
             .collect();
         let mut bodies = self.ask(archive, now, &calls).into_iter();
+        let mut distrust = false;
         for (block, needed) in read.iter().zip(needed) {
-            let body = match needed {
-                true => Some(
-                    bodies
-                        .next()
-                        .unwrap_or_else(|| Err("no reply".to_owned()))
-                        .and_then(|v| checked_body(&v, &block.header.extrinsics_root))
-                        .map_err(source)?,
-                ),
-                false => None,
+            let body = needed.then(|| {
+                bodies
+                    .next()
+                    .unwrap_or_else(|| Err("no reply".to_owned()))
+                    .and_then(|v| checked_body(&v, &block.header.extrinsics_root))
+                    .map_err(source)
+            });
+            let number = block.header.number;
+            let (why, sources) = match self.take_one(log, archive, now, block, body) {
+                Ok(()) => {
+                    self.skipped.remove(&number);
+                    continue;
+                }
+                Err(Failure::Source(why)) => {
+                    distrust = true;
+                    (why, archive.sources().max(1))
+                }
+                Err(Failure::Unreadable(why)) => (why, 1),
+                Err(fault) => return Err(fault),
             };
-            let kept = self.decode(block, body.as_deref().unwrap_or(&[]), body.is_some())?;
-            let appended = lock(log).append(&kept);
-            match appended {
-                Ok(()) => {}
-                Err(Fault::Conflict(_)) => self.differs(log, archive, now, block, body)?,
-                Err(fault) => return Err(fault.into()),
-            }
+            let failed = self.skipped.get(&number).map_or(0, |s| s.failed) + 1;
+            self.skipped.insert(
+                number,
+                Skipped {
+                    header: block.header.clone(),
+                    upgrade: block.proven.upgrade,
+                    failed,
+                    until: retry_at(now, failed, sources),
+                },
+            );
+            self.notes.push(format!(
+                "history: block {number} not filled, the reading goes on below it: {why}"
+            ));
+        }
+        if distrust {
+            archive.distrust();
         }
         Ok(())
+    }
+
+    /// Takes one block into the log, with its body where it needs one.
+    fn take_one(
+        &mut self,
+        log: &Mutex<Log>,
+        archive: &mut dyn Archive,
+        now: Instant,
+        block: &Read,
+        body: Option<Result<Vec<Vec<u8>>, Failure>>,
+    ) -> Result<(), Failure> {
+        let body = body.transpose()?;
+        let kept = self.decode(block, body.as_deref().unwrap_or(&[]), body.is_some())?;
+        let appended = lock(log).append(&kept);
+        match appended {
+            Ok(()) => Ok(()),
+            Err(Fault::Conflict(_)) => self.differs(log, archive, now, block, body),
+            Err(fault) => Err(fault.into()),
+        }
     }
 
     /// A block that reads another way than its record: never a conflict before its body is read, and at the block of a
@@ -586,7 +667,7 @@ impl Filler {
             entries[1..]
                 .iter()
                 .rev()
-                .skip_while(|e| log.is_joined(e.number))
+                .skip_while(|e| log.is_joined(e.number) || self.pending(e.number, now))
                 .take(self.pacer.limit())
                 .cloned()
                 .collect()
@@ -665,6 +746,15 @@ impl Filler {
             gap_done(&mut self.gap)?;
         }
         Ok(())
+    }
+}
+
+/// When what failed `failed` times in a row is tried again: at once while there is another source to try, then later and
+/// later.
+fn retry_at(now: Instant, failed: u32, sources: usize) -> Instant {
+    match (failed as usize).checked_sub(sources) {
+        Some(over) => now + BACKOFF.saturating_mul(1 << over.min(8)).min(BACKOFF_MAX),
+        None => now,
     }
 }
 

@@ -529,9 +529,10 @@ fn pass_two_refuses_a_body_or_a_proof_that_does_not_match_the_roots_pass_one_kep
             }
         }));
         rig.run(&mut archive, 30);
-        // Block 3's record holds the runtime its child ran: it waits on block 4's proof, not on its body.
+        // A block with no body is left out alone. Block 3's record holds the runtime its child ran: it waits on block
+        // 4's proof.
         let read: &[u64] = if method == "chain_getBlock" {
-            &[1, 2, 3, 6]
+            &[1, 2, 3, 5, 6]
         } else {
             &[1, 2, 6]
         };
