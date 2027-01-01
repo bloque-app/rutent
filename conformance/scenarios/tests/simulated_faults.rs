@@ -4776,6 +4776,8 @@ fn confirmed_with_the_key_retired(restarted: bool, refused: bool) {
         core.late_delivery(&order, &deposit, &failed).expect("kept");
         (core, order, deposit)
     };
+    // Retired later than anything kept was made.
+    core.clock.advance(10);
     core.retire_statements_key(OUT_UNTRACKED).expect("listed");
     if restarted {
         core = reopened_untracked(core);
@@ -4836,6 +4838,8 @@ fn a_success_with_the_key_retired_blocks(restarted: bool) {
     listed(&core, &bob, true);
     let by_in = by_maker(&mut core, &order, &deposit, IN);
     settled_arrives(&mut core, &order, &deposit);
+    // Retired later than anything kept was made.
+    core.clock.advance(10);
     core.retire_statements_key(OUT_UNTRACKED).expect("listed");
     if restarted {
         core = reopened_untracked(core);
