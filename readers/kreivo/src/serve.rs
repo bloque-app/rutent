@@ -86,7 +86,7 @@ impl Previous<'_> {
                 pin.spec_version
             ));
         }
-        if usize::try_from(pin.length) != Ok(self.metadata.len()) {
+        if pin.length != self.metadata.len() {
             return Err("not the pinned length".to_owned());
         }
         let layout =
