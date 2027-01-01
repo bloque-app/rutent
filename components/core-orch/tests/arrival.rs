@@ -77,6 +77,8 @@ struct Reserve {
     verifications: Vec<Value>,
     /// The maker its answers to them name, where another provider's than the reserve's: a relay's copy.
     speaks_as: Option<&'static str>,
+    /// The shape its answers to them are under, where not a result's.
+    answers_as: Option<&'static str>,
     /// What the reserve's book holds for the holder's account, where a test keeps one: its answers to balance
     /// verifications follow it, and a question that moves value (a withdrawal or a transfer that isn't a dry run)
     /// debits it, so a Core that moved the holder's funds would be read here. `None` keeps no book, and every verification
@@ -92,6 +94,7 @@ impl Reserve {
             silent: false,
             verifications: Vec::new(),
             speaks_as: None,
+            answers_as: None,
             book: None,
         }
     }
@@ -166,7 +169,8 @@ impl Providers for Reserve {
             },
         });
         let maker = self.speaks_as.unwrap_or(provider.as_str());
-        let answer = envelope(&deployment(), RESULT_SHAPE, maker, now, body);
+        let shape = self.answers_as.unwrap_or(RESULT_SHAPE);
+        let answer = envelope(&deployment(), shape, maker, now, body);
         Some(sign(answer, &statements_key(maker, 1)))
     }
 }
@@ -5725,4 +5729,62 @@ fn a_notice_of_the_advertisements_shape_reaches_no_log() {
             if s.what.statement.as_str() == rutent_contracts::provider_role::ADVERTISEMENT_SHAPE)),
         "no entry of the shape"
     );
+}
+
+/// A reserve's answer that can never be recorded is no answer: the deposit waits, nothing is said of its funds, and
+/// the next report of the notice asks again.
+// verifies: REQ-CAT-3, REQ-ORD-23, INV-4
+#[test]
+fn an_answer_that_can_never_be_recorded_is_dropped_and_the_reserve_asked_again() {
+    let mut env = crate::env();
+    let mut providers = Reserve::new(&env);
+    let order = explicit_order(&mut env, &mut providers);
+    let mut arrivals = Arrivals::new();
+    let mut open = Open(vec![open_order(&order)]);
+    let report = report(1000, 0);
+    providers.answers_as = Some(rutent_contracts::provider_role::ADVERTISEMENT_SHAPE);
+    let first = arrive(&mut env, &mut providers, &mut arrivals, &mut open, &report);
+    assert!(matches!(first, Ok(Arrived::Waiting { .. })), "{first:?}");
+    providers.answers_as = None;
+    let again = arrive(&mut env, &mut providers, &mut arrivals, &mut open, &report);
+    assert!(matches!(again, Ok(Arrived::Held { .. })), "{again:?}");
+    assert_eq!(providers.verifications.len(), 2, "asked again");
+    assert_admitted(&env);
+}
+
+/// An answer the log refuses for good is dropped too, and the reserve asked again.
+// verifies: REQ-CAT-3, INV-4
+#[test]
+fn an_answer_the_log_refuses_for_good_is_dropped_and_the_reserve_asked_again() {
+    let mut env = crate::env();
+    let mut providers = Reserve::new(&env);
+    let order = explicit_order(&mut env, &mut providers);
+    let mut arrivals = Arrivals::new();
+    let mut open = Open(vec![open_order(&order)]);
+    let report = report(1000, 0);
+    env.book.borrow_mut().refuse_answer_of = Some(RESERVE);
+    let first = arrive(&mut env, &mut providers, &mut arrivals, &mut open, &report);
+    assert!(matches!(first, Ok(Arrived::Waiting { .. })), "{first:?}");
+    let again = arrive(&mut env, &mut providers, &mut arrivals, &mut open, &report);
+    assert!(matches!(again, Ok(Arrived::Held { .. })), "{again:?}");
+    assert_eq!(providers.verifications.len(), 2, "asked again");
+}
+
+/// While the store can't keep the answer now, it is held and recorded on the next call, asked once.
+// verifies: REQ-CAT-3, REQ-MDL-8
+#[test]
+fn an_answer_the_store_cannot_keep_now_is_held_and_recorded_later() {
+    let mut env = crate::env();
+    let mut providers = Reserve::new(&env);
+    let order = explicit_order(&mut env, &mut providers);
+    let mut arrivals = Arrivals::new();
+    let mut open = Open(vec![open_order(&order)]);
+    let report = report(1000, 0);
+    // The notice and the question are kept; the answer isn't.
+    env.store.borrow_mut().fail_after = Some(2);
+    assert!(arrive(&mut env, &mut providers, &mut arrivals, &mut open, &report).is_err());
+    let again = arrive(&mut env, &mut providers, &mut arrivals, &mut open, &report);
+    assert!(matches!(again, Ok(Arrived::Held { .. })), "{again:?}");
+    assert_eq!(providers.verifications.len(), 1, "asked once");
+    assert_admitted(&env);
 }

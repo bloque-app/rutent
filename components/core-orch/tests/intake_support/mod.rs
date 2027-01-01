@@ -70,6 +70,10 @@ pub struct Book {
     /// Whether the next stated entry appended on orchestration's handle fails, once, with nothing appended
     /// (`T-020-04`). Off unless a test sets it.
     pub fail_stated_next: bool,
+    /// The provider whose next statement about an order the log refuses for good: that one every time it is
+    /// appended, and no other.
+    pub refuse_answer_of: Option<&'static str>,
+    refused_for_good: Option<Entry>,
 }
 
 fn log_receipt(index: usize) -> Receipt {
@@ -159,6 +163,22 @@ impl Log for General {
         if call.is_none() && book.fail_stated_next {
             book.fail_stated_next = false;
             return Err(AppendFailure::Unavailable);
+        }
+        if let Entry::Stated(stated) = entry.entry()
+            && let rutent_contracts::core_internal::Attribution::Unverified { claimed_by } =
+                &stated.attribution
+        {
+            let first = book.refused_for_good.is_none()
+                && book.refuse_answer_of == Some(claimed_by.acts.as_str())
+                && stated.about.as_ref().is_some_and(|a| a.order.is_some());
+            if first {
+                book.refused_for_good = Some(entry.entry().clone());
+            }
+            if book.refused_for_good.as_ref() == Some(entry.entry()) {
+                return Err(AppendFailure::Refused(
+                    rutent_contracts::core_internal::Violation("refused for good"),
+                ));
+            }
         }
         if call.is_some() && book.fail_next == call {
             book.fail_next = None;
@@ -663,6 +683,8 @@ impl Env {
             lose_next: None,
             refuse_next: None,
             fail_stated_next: false,
+            refuse_answer_of: None,
+            refused_for_good: None,
         }));
         let actors = Rc::new(RefCell::new(ActorRegister::default()));
         actors.borrow_mut().list(&customer());
