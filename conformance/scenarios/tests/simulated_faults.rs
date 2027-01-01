@@ -5715,11 +5715,10 @@ fn no_report_rests_on_an_entry_the_log_took_unverified() {
     assert_ne!(report.statement, earlier, "on the entry stated again");
 }
 
-/// A `failed` resting on the provider's statement is confirmed on no other statement of the provider's party,
-/// whichever entry holds it.
+/// The provider's `failed` signed again is the statement the report rests on, and bears nothing out beside itself.
 // verifies: REQ-AUZ-4, INV-4
 #[test]
-fn a_failed_is_not_confirmed_on_another_statement_of_the_reports_own_party() {
+fn a_failed_is_not_confirmed_on_the_providers_failed_signed_again() {
     use rutent_core_orch::stuck::Resolved;
     let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
     let bob = desk("desk-b", "bob");
@@ -5730,7 +5729,7 @@ fn a_failed_is_not_confirmed_on_another_statement_of_the_reports_own_party() {
         "{:?}",
         confirm.confirm_naming(&bob, confirm.version, &failed)
     );
-    assert!(answered.contains("ReportersOwnParty"), "{answered}");
+    assert!(answered.contains("NoEvidence"), "{answered}");
     assert!(
         confirm.core.is_unknown(&order, &deposit),
         "nothing closes it"
