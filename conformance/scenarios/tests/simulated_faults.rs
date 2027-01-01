@@ -5434,3 +5434,95 @@ fn a_done_naming_a_statement_not_kept_says_it_is_not_kept() {
     assert!(answered.contains("ReportStatementNotKept"), "{answered}");
     assert!(core.is_unknown(&order, &deposit), "nothing closes it");
 }
+
+/// A deposit reported failed, and its provider's `succeeded` handed in by the confirmation while the log takes no
+/// result: the confirmation's order, and what confirms `failed` on another maker's statement.
+fn succeeded_handed_in_while_the_log_takes_none() -> (Reported, Vec<u8>) {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    confirm
+        .core
+        .refuse_log_appends(rutent_contracts::provider_role::RESULT_SHAPE, 3);
+    assert!(
+        confirm
+            .confirm_naming(&bob, confirm.version, &good)
+            .is_err(),
+        "the log took nothing"
+    );
+    confirm.core.clock.advance(10);
+    (confirm, by_in)
+}
+
+/// No `failed` of the move is confirmed on `by_in`, and it stays unknown.
+fn failed_stays_unconfirmed(confirm: &mut Reported, by_in: &[u8]) {
+    let bob = desk("desk-b", "bob");
+    let answered = confirm.confirm_naming(&bob, confirm.version, by_in);
+    assert!(answered.is_err(), "{answered:?}");
+    assert!(
+        confirm.core.is_unknown(&confirm.order, &confirm.ramp),
+        "nothing closes it"
+    );
+}
+
+/// The control: written late with its key still listed, the `succeeded` holds the `failed`.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_success_written_late_holds_a_failed() {
+    let (mut confirm, by_in) = succeeded_handed_in_while_the_log_takes_none();
+    confirm.core.tick();
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+}
+
+/// Core verified it when it arrived: a key retired before the log took it changes nothing of that while Core runs.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_success_core_verified_holds_a_failed_though_the_log_took_it_after_its_key_was_retired() {
+    let (mut confirm, by_in) = succeeded_handed_in_while_the_log_takes_none();
+    confirm
+        .core
+        .retire_statements_key(OUT_UNTRACKED)
+        .expect("listed");
+    confirm.core.clock.advance(10);
+    confirm.core.tick();
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+}
+
+/// A signed copy of the `succeeded` under another shape, and the result itself where `then_the_result`; Core restarts.
+fn under_another_shape(then_the_result: bool) {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let mut word: serde_json::Value = serde_json::from_slice(&good).expect("JSON");
+    word["shape"] = rutent_contracts::provider_role::OPERATION_SHAPE.into();
+    rutent_conformance::signing::sign_value(&mut word, &statements_key(OUT_UNTRACKED));
+    let other = serde_json::to_vec(&word).unwrap();
+    core.late_delivery(&order, &deposit, &other).expect("kept");
+    if then_the_result {
+        core.late_delivery(&order, &deposit, &good).expect("kept");
+    }
+    core = reopened_untracked(core);
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+}
+
+// verifies: REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_copy_under_another_shape_hides_no_result_across_a_restart() {
+    under_another_shape(true);
+}
+
+/// A result kept under another shape, as a status answer may carry one, stands after a restart as before it.
+// verifies: REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_result_kept_under_another_shape_is_read_back_after_a_restart() {
+    under_another_shape(false);
+}
