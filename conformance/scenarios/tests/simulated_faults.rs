@@ -6188,10 +6188,13 @@ fn advertisements_on_the_log(
     (stated, accepted)
 }
 
-/// The status answer under the advertisement's shape, signed again by the provider asked.
+/// The status answer whose result is under the advertisement's shape, both signed again by the provider asked.
 fn advertisement_shaped_answer(world: &rutent_scenarios::sim::SimWorld, bytes: Vec<u8>) -> Vec<u8> {
     let mut answer: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
-    answer["shape"] = rutent_contracts::provider_role::ADVERTISEMENT_SHAPE.into();
+    let nested = &mut answer["statement"]["outcome"]["result"];
+    assert!(nested.is_object(), "{answer}");
+    nested["shape"] = rutent_contracts::provider_role::ADVERTISEMENT_SHAPE.into();
+    assert!(world.sign_as(QUICK, nested));
     assert!(world.sign_as(QUICK, &mut answer));
     serde_json::to_vec(&answer).expect("JSON")
 }

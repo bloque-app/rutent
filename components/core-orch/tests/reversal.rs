@@ -4994,3 +4994,28 @@ fn status_question_refused_for_a_segment_on_a_revoked_release_never_marks_it_fai
         "the question failed, not the segment"
     );
 }
+
+/// A late answer under the advertisement's shape, signed by the provider, is refused and nothing of it reaches the log.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_reversals_answer_of_the_advertisements_shape_reaches_no_log() {
+    let mut world = exchange_failed();
+    let mark = world.log.len();
+    let (order, part, s2) = (id(ORDER), id(PART), id("p1-s2"));
+    let tx = world.segments.sent(&order, &s2).unwrap().0.clone();
+    let late = result(
+        EXCHANGE,
+        "conversion",
+        tx.as_str(),
+        json!({ "status": "succeeded", "amount_in": EXCHANGED, "amount_out": "249250500", "rate": "2.5",
+            "fee": { "asset": "COP", "amount": "0" }, "evidence": piece(EXCHANGE) }),
+    );
+    let mut word: serde_json::Value = serde_json::from_slice(&late).unwrap();
+    word["shape"] = rutent_contracts::provider_role::ADVERTISEMENT_SHAPE.into();
+    snapshot_support::sign_value(&mut word, &snapshot_support::statements_key(EXCHANGE, 1));
+    let word = serde_json::to_vec(&word).unwrap();
+    let told =
+        world.with(|r, p, _| r.later(p, at(&order, &part, &s2), &word, &presenter_of(&word)));
+    assert_eq!(told, Err(ReversalError::Unrecordable));
+    assert_eq!(world.log.len(), mark, "nothing of it is appended");
+}
