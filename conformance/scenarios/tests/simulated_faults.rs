@@ -4787,6 +4787,40 @@ fn a_kept_result_that_no_longer_verifies_still_stands_against_a_failed() {
     );
 }
 
+/// A result kept that a Core that reopens can't read back still stands against a `failed`.
+// verifies: REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_kept_result_that_cannot_be_read_back_still_stands_against_a_failed() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    settled_arrives(&mut core, &order, &deposit);
+    core.reversals_reopened_reading(&mut |_, bytes| {
+        let word: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        (word["statement"]["outcome"]["status"] != "succeeded").then_some(bytes)
+    });
+    let contradicted = {
+        core.clock.advance(10);
+        contradicted_of(&core.tick())
+    };
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    let answered = format!(
+        "{:?}",
+        confirm.confirm_naming(&bob, confirm.version, &by_in)
+    );
+    assert!(
+        answered.contains("Core can no longer verify or read back"),
+        "{answered}"
+    );
+    assert_eq!(contradicted, [deposit.clone()]);
+    assert!(
+        confirm.core.is_unknown(&order, &deposit),
+        "nothing closes it"
+    );
+}
+
 /// A first confirmation naming the provider's `succeeded` is refused; a second, on another maker's statement, is then
 /// refused too, and the same statement named again is not kept twice.
 fn second_confirmation_after_the_success_was_named(restarted: bool) {

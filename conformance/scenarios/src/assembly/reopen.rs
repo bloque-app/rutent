@@ -202,6 +202,21 @@ impl Core {
         self.intake.payer_instructions_held(&mut self.segments);
     }
 
+    /// The reversals rebuilt from the log as a Core that reopened would rebuild them were the evidence store to answer
+    /// each kept statement as `read` makes of its bytes (a test hook): they replace Core's own.
+    pub fn reversals_reopened_reading(&mut self, read: &mut ReadBack<'_>) {
+        let history = self.log.borrow().view();
+        let mut reading = Reading {
+            signed: &self.signer.records,
+            entries: &history,
+            kept: &mut self.kept,
+        };
+        self.life.reversals = rutent_core_orch::reversal::Reversals::reopened(&history, &mut |c| {
+            let bytes = reading.kept(c)?;
+            read(c, bytes)
+        });
+    }
+
     /// The value in flight a Core that reopened would hold were none of its decision records readable (a control for
     /// the ceilings' failing closed, `T-020-46`): each segment handed over held at the value its signed operation
     /// states. Core's own state is not changed.
