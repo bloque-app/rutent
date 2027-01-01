@@ -347,3 +347,36 @@ fn a_transfer_at_the_index_after_the_extrinsics_belongs_to_none_of_them() {
     assert_eq!(got[0].transaction, transaction_hash(&body[1]));
     assert_eq!(got[0].amount.as_str(), "7");
 }
+
+// verifies: DEC-28
+#[test]
+fn a_body_missing_its_last_extrinsic_refuses_the_block() {
+    // `System.ExtrinsicSuccess`, normal, paying its fee; and `System.ExtrinsicFailed`, with no more to say.
+    let succeeded = [
+        vec![0, 0],
+        Compact(1u64).encode(),
+        Compact(1u64).encode(),
+        vec![0, 0],
+    ]
+    .concat();
+    let failed = [
+        vec![0, 1, 0],
+        Compact(1u64).encode(),
+        Compact(1u64).encode(),
+        vec![0, 0],
+    ]
+    .concat();
+    for outcome in [succeeded.clone(), failed] {
+        let block = events(&[
+            record(Some(0), succeeded.clone()),
+            record(Some(1), transferred(100, 1, 2, 7)),
+            record(Some(1), outcome),
+        ]);
+        assert_eq!(
+            layout().transfers(1, &block, &extrinsics(1)),
+            Err(Error::Events(
+                "the outcome of an extrinsic the block does not have".to_owned()
+            ))
+        );
+    }
+}

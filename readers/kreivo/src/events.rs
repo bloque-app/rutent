@@ -238,8 +238,18 @@ impl Layout {
             let extrinsic = first_u128(&phase.values)
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or_else(|| bad("an extrinsic phase without its index".to_owned()))?;
-            // The index equal to the number of extrinsics is what comes after them all: no extrinsic's.
+            // The index equal to the number of extrinsics is what comes after them all: no extrinsic's. Every extrinsic
+            // leaves an outcome and what comes after them none, so an outcome there says the body is short of one.
             if extrinsic as usize == extrinsics.len() {
+                let outcome = field(record, "event").is_some_and(|event| {
+                    is_system_event(event, "ExtrinsicSuccess")
+                        || is_system_event(event, "ExtrinsicFailed")
+                });
+                if outcome {
+                    return Err(bad(
+                        "the outcome of an extrinsic the block does not have".to_owned()
+                    ));
+                }
                 continue;
             }
             let slot = seen_in_extrinsic
