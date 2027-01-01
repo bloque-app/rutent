@@ -6262,6 +6262,66 @@ fn while_the_log_is_down_neither_the_pending_result_nor_the_advertisement_goes_i
     assert_eq!(advertisements_on_the_log(&core, OUT_UNTRACKED), before);
 }
 
+/// A waiting statement the log refuses for good holds back neither the ones after it nor the new advertisement.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_pending_statement_the_log_refuses_for_good_does_not_stop_the_others_or_the_retirement() {
+    use rutent_contracts::provider_role::{ADVERTISEMENT_SHAPE, RESULT_SHAPE};
+    let (mut core, order, deposit, _) = unknown_at(3);
+    let first = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    core.refuse_log_appends(RESULT_SHAPE, 3);
+    assert!(core.late_delivery(&order, &deposit, &first).is_err());
+    core.clock.advance(10);
+    let second = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |o| {
+        tenfold(o, "amount_out", true)
+    });
+    core.refuse_log_appends(RESULT_SHAPE, 3);
+    assert!(core.late_delivery(&order, &deposit, &second).is_err());
+    core.clock.advance(10);
+    let mark = core.log().entries().len();
+    core.refuse_statement_for_good(RESULT_SHAPE);
+    core.retire_statements_key(OUT_UNTRACKED).expect("listed");
+    let shapes: Vec<String> = core.log().entries()[mark..]
+        .iter()
+        .filter_map(|(_, e)| match e {
+            rutent_contracts::core_internal::Entry::Stated(s)
+                if [RESULT_SHAPE, ADVERTISEMENT_SHAPE].contains(&s.what.statement.as_str()) =>
+            {
+                Some(s.what.statement.as_str().to_owned())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shapes, [RESULT_SHAPE, ADVERTISEMENT_SHAPE]);
+}
+
+/// The one the log refused for good never went in, so under the retired key it verifies no more, and closes nothing.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_pending_statement_refused_for_good_no_longer_verifies_once_its_key_is_retired() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    core.refuse_log_appends(rutent_contracts::provider_role::RESULT_SHAPE, 3);
+    assert!(core.late_delivery(&order, &deposit, &good).is_err());
+    core.clock.advance(10);
+    core.refuse_statement_for_good(rutent_contracts::provider_role::RESULT_SHAPE);
+    core.retire_statements_key(OUT_UNTRACKED).expect("listed");
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    let answered = format!(
+        "{:?}",
+        confirm.confirm_naming(&bob, confirm.version, &by_in)
+    );
+    assert!(answered.contains("no longer verify"), "{answered}");
+    assert!(
+        confirm.core.is_unknown(&order, &deposit),
+        "nothing closes it"
+    );
+}
+
 /// Statements waiting for the log go into it in the order Core received them, before the new advertisement.
 // verifies: REQ-AUD-2, INV-4
 #[test]

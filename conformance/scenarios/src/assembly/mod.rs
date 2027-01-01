@@ -820,6 +820,26 @@ struct Carried {
     confirm: Option<bool>,
 }
 
+/// The general handle, refusing one statement for good ([`Core::refuse_statement_for_good`]).
+struct Refusing<'a> {
+    log: &'a mut GeneralHandle<CoreLog>,
+    of: &'a mut Option<(&'static str, Option<Entry>)>,
+}
+
+impl Log for Refusing<'_> {
+    fn append(&mut self, entry: &GeneralEntry) -> Result<Receipt, AppendFailure> {
+        if let (Some((shape, refused)), Entry::Stated(stated)) = (self.of.as_mut(), entry.entry())
+            && stated.what.statement.as_str() == *shape
+            && refused.get_or_insert_with(|| entry.entry().clone()) == entry.entry()
+        {
+            return Err(AppendFailure::Refused(
+                rutent_contracts::core_internal::Violation("refused for good"),
+            ));
+        }
+        self.log.append(entry)
+    }
+}
+
 /// Core, put together.
 pub struct Core {
     /// Core's one clock.
@@ -830,6 +850,9 @@ pub struct Core {
     restarts: usize,
     log: Rc<RefCell<CoreLog>>,
     general: GeneralHandle<CoreLog>,
+    /// The statement the log refuses for good ([`Core::refuse_statement_for_good`]): its shape, and, once one was
+    /// offered, that entry.
+    refused_for_good: Option<(&'static str, Option<Entry>)>,
     bound: BoundStore<LogDisk, LogsRead>,
     keeper: Keeper,
     policy: PolicySide,
@@ -1433,6 +1456,7 @@ impl Core {
         let wire = charges::Wire::refusing_while(disk.operator_unreachable_flag());
         let mut core = Core {
             general: GeneralHandle(Rc::clone(&log)),
+            refused_for_good: None,
             log,
             clock,
             disk,
@@ -2516,11 +2540,15 @@ impl Core {
                 rutent_core_orch::pending::write(Some(maker), segments, reversals, mover, log)
                     .map(drop)
             };
+        let mut general = Refusing {
+            log: &mut self.general,
+            of: &mut self.refused_for_good,
+        };
         let advertised = advertise(
             bytes,
             &mut self.catalogue,
             &mut Advertising {
-                log: &mut self.general,
+                log: &mut general,
                 history: &history,
                 evidence: &mut self.keeper,
                 received_at,
@@ -2541,6 +2569,12 @@ impl Core {
         // The deployment's defaults the join sets (a floor on each tuple, the public nodes listed) gave way to the
         // operator's settings in Core's own join (the review of #356's round 2, M1).
         Ok(advertised)
+    }
+
+    /// From now on, the log refuses for good the first statement of `shape` offered it while an advertisement is
+    /// received: that entry every time it is appended, and no other.
+    pub fn refuse_statement_for_good(&mut self, shape: &'static str) {
+        self.refused_for_good = Some((shape, None));
     }
 
     /// The installed provider `provider` retires the key it signed its statements with: its advertisement, made again
