@@ -3945,11 +3945,34 @@ fn a_repeat_refused_for_good_leaves_a_move_that_went_out_unknown() {
 // verifies: REQ-ORD-1
 #[test]
 fn a_repeat_that_answers_failed_is_reported_failed() {
-    let (mut core, order, deposit) = carried_out_again(nothing_moved(), Behaviour::act(Act::Fail));
+    let (core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(
+        core,
+        &order,
+        &deposit,
+        &report,
+        rutent_core_orch::stuck::Resolved::Failed,
+    );
+    confirm
+        .confirm_as(&bob)
+        .expect("the report is the failed one");
+    admitted(&confirm.core);
+}
+
+/// The deposit whose provider did nothing, said it couldn't tell, and answers the repeat `failed`: reported failed.
+fn reported_failed_by_its_repeat() -> (Core, Id, Id, rutent_core_orch::schedule::Reported) {
+    let (mut core, order, deposit) = left_unknown_by_its_word();
+    core.set_status_cadence(OUT_UNTRACKED, 10);
+    let round = asked_after(&mut core, 10, Some(Behaviour::act(Act::Fail)));
+    assert_eq!(round.late.len(), 1, "{:?}", round.late);
+    core.set_status_cadence(OUT_UNTRACKED, u64::MAX);
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, 1);
     let report = reported_once(&mut core, &deposit);
     assert_eq!(report.warning, None, "{report:?}");
     assert!(core.is_unknown(&order, &deposit), "reported, not confirmed");
-    admitted(&core);
+    (core, order, deposit, report)
 }
 
 /// Core restarts between the repeat's refusal and any grading of it: the kept answer is judged as before, and the move
@@ -4263,4 +4286,58 @@ fn a_segments_report_is_declined_by_another_permitted_actor_naming_it() {
     );
     assert!(core.is_unknown(&order, &deposit), "nothing is settled");
     admitted(&core);
+}
+
+/// No `failed` is confirmed while a `settled` of the move's own provider is kept, whatever the report rests on: it is
+/// declined, and the `settled` is then reported by itself.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_failed_report_is_not_confirmed_while_the_provider_says_it_settled() {
+    use rutent_core_orch::stuck::{Moved, Resolved};
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let settled = settled_arrives(&mut core, &order, &deposit);
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    let refusal = confirm.confirm_as(&bob).expect_err("refused");
+    refused(
+        &refusal,
+        "its provider has since answered: decline this report",
+    );
+    let mut core = confirm.core;
+    assert!(core.is_unknown(&order, &deposit), "nothing closes it");
+    core.registers()
+        .permit(&bob, rutent_core_authz::roles::Permission::DeclineOutcome);
+    let other = by_maker(&mut core, &order, &deposit, IN);
+    let declined = core
+        .decline_reported_outcome(
+            &order,
+            &deposit,
+            &bob,
+            rutent_core_orch::schedule::ReportNamed {
+                outcome: Resolved::Failed,
+                version: confirm.version,
+                evidence: &report.statement,
+            },
+            &other,
+        )
+        .expect("fed");
+    assert!(
+        matches!(declined, Ok(Moved::Declined { .. })),
+        "{declined:?}"
+    );
+    core.clock.advance(10);
+    let mut taken: Vec<_> = core
+        .tick()
+        .reported
+        .into_iter()
+        .filter(|r| r.taken.is_ok())
+        .collect();
+    assert_eq!(taken.len(), 1, "{taken:?}");
+    let done = taken.remove(0);
+    assert_eq!(
+        done.statement, settled,
+        "the settled answer is reported by itself"
+    );
+    assert!(core.is_unknown(&order, &deposit), "until it is confirmed");
 }
