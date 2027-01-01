@@ -970,9 +970,7 @@ impl Jobs<'_> {
     ) -> Option<(Result<Receipt, String>, GradingOutcome)> {
         let started = self.ports.intake().started(&one.order).cloned()?;
         let placed = started.placed(&one.segment)?;
-        if self.ports.stuck().is_stuck(&one.order, &placed.part) {
-            return None;
-        }
+        let stuck = self.ports.stuck().is_stuck(&one.order, &placed.part);
         self.ports
             .segments()
             .unknown_move(&one.order, &one.segment)?;
@@ -983,6 +981,19 @@ impl Jobs<'_> {
             .into_iter()
             .find(|(_, kept)| *kept == Some(answer))
             .map(|(bytes, _)| bytes.to_vec())?;
+        // A stuck part's move settles by this path never. What its new answer carries for the payer is handed on here,
+        // as it arrives, and never again: the report job only reads.
+        if stuck {
+            let actors = self.ports.actors();
+            let history = self.ports.history();
+            let entry = record_entry(&history, &started.record);
+            let live = started.live(&one.order, &placed, &actors, entry.as_ref());
+            self.ports.with_segments(&mut |segments, parts| {
+                segments.late_payer_instruction(parts, &live, &one.segment, &bytes);
+            });
+            self.ports.fed();
+            return None;
+        }
         // A provider that also said failed settles nothing with no second actor: the move waits for the stuck path.
         let failed = read_kept(self.ports, &one.order, &one.segment)
             .iter()
@@ -1044,7 +1055,34 @@ impl Jobs<'_> {
         let Some(moved) = self.ports.segments().unknown_move(&one.order, &one.segment) else {
             return Vec::new();
         };
-        let judged = judged_kept(self.ports, &one.order, &one.segment);
+        let mut words = read_kept(self.ports, &one.order, &one.segment);
+        // A statement kept with no entry yet is written, once, so the report can name it.
+        if words.iter().any(|word| word.receipt.is_none()) {
+            let actors = self.ports.actors();
+            let entry = {
+                let history = self.ports.history();
+                record_entry(&history, &started.record)
+            };
+            let live = started.live(&one.order, &placed, &actors, entry.as_ref());
+            self.ports.with_segments(&mut |segments, parts| {
+                for word in words.iter_mut().filter(|word| word.receipt.is_none()) {
+                    word.receipt = segments
+                        .late_held(parts, &live, &one.segment, &word.bytes, None)
+                        .ok()
+                        .map(|late| late.receipt);
+                }
+            });
+        }
+        let judged: Vec<Answer> = words
+            .into_iter()
+            .filter_map(|word| {
+                Some(Answer {
+                    receipt: word.receipt?,
+                    says: word.says,
+                    refused: word.refused,
+                })
+            })
+            .collect();
         // The provider's answer is reported ahead of any refusal, whichever was kept first: a move has one report at
         // a time, standing until declined.
         let answered = judged
@@ -1106,9 +1144,19 @@ impl Jobs<'_> {
     }
 }
 
-/// Every statement kept of the move of `segment` of `order` left unknown, judged as it is now, in the order kept. Read
-/// from the statements kept, which a restarted Core holds from its start, never from what a pass took since.
-fn judged_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<Answer> {
+/// One statement kept of a move, as it is judged now.
+struct KeptSays {
+    bytes: Vec<u8>,
+    says: Says,
+    /// A final refusal.
+    refused: bool,
+    receipt: Option<Receipt>,
+}
+
+/// What every statement kept of the move of `segment` of `order` left unknown says, in the order kept, with nothing of
+/// any taken ([`Segments::says_of`]): taking one again would hand the payer what an old one carried. Read from the
+/// statements kept, which a restarted Core holds from its start, never from what a pass took since.
+fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
     let Some(started) = ports.intake().started(order).cloned() else {
         return Vec::new();
     };
@@ -1128,52 +1176,6 @@ fn judged_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<Answer> {
         let history = ports.history();
         record_entry(&history, &started.record)
     };
-    let mut judged = Vec::new();
-    for (bytes, receipt) in kept {
-        let live = started.live(order, &placed, &actors, entry.as_ref());
-        let mut late = None;
-        ports.with_segments(&mut |segments, parts| {
-            late = Some(match &receipt {
-                Some(kept) => segments.late_kept(parts, &live, segment, &bytes, kept),
-                None => segments.late_statement(parts, &live, segment, &bytes),
-            });
-        });
-        if let Some(Ok(late)) = late {
-            judged.push(late);
-        }
-    }
-    judged
-}
-
-/// One statement kept of a move, as it is judged now.
-struct KeptSays {
-    says: Says,
-    /// A final refusal.
-    refused: bool,
-    receipt: Option<Receipt>,
-}
-
-/// What every statement kept of the move of `segment` of `order` left unknown says, in the order kept, with nothing of
-/// any taken ([`Segments::says_of`]): [`judged_kept`] takes each again, which hands the payer what an old one carried.
-fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
-    let Some(started) = ports.intake().started(order).cloned() else {
-        return Vec::new();
-    };
-    let Some(placed) = started.placed(segment) else {
-        return Vec::new();
-    };
-    let kept: Vec<(Vec<u8>, Option<Receipt>)> = ports
-        .reversals()
-        .kept_statement_receipts(order, segment)
-        .into_iter()
-        .map(|(bytes, receipt)| (bytes.to_vec(), receipt.cloned()))
-        .collect();
-    let actors = ports.actors();
-    // The view ends with this block, as in `judged_kept`.
-    let entry = {
-        let history = ports.history();
-        record_entry(&history, &started.record)
-    };
     let live = started.live(order, &placed, &actors, entry.as_ref());
     let mut words = Vec::new();
     ports.with_segments(&mut |segments, parts| {
@@ -1182,6 +1184,7 @@ fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
             .filter_map(|(bytes, receipt)| {
                 let (says, refused) = segments.says_of(parts, &live, segment, bytes)?;
                 Some(KeptSays {
+                    bytes: bytes.clone(),
                     says,
                     refused,
                     receipt: receipt.clone(),
@@ -1292,6 +1295,19 @@ pub fn confirm_reported_outcome(
         record_entry(&history, &started.record)
     };
     let live = started.live(order, &placed, &actors, entry.as_ref());
+    // A done is graded on the statement its report names: held here, as a restarted Core holds none yet.
+    if report.outcome == Resolved::Done {
+        let named = read_kept(ports, order, segment)
+            .into_iter()
+            .find(|word| word.receipt.as_ref() == Some(report.evidence));
+        if let Some(word) = named {
+            ports.with_segments(&mut |segments, parts| {
+                // One that can't be held grades as no evidence, which the mover refuses below.
+                let _ =
+                    segments.late_held(parts, &live, segment, &word.bytes, Some(report.evidence));
+            });
+        }
+    }
     let stated = taken_as_stated(ports, &live, segment, other)?;
     let history = ports.history();
     let confirming = ConfirmingSegment {
