@@ -4007,3 +4007,209 @@ fn another_actor_still_closes_a_really_refused_move_as_failed() {
     assert!(!confirm.core.is_unknown(&order, &deposit), "closed");
     admitted(&confirm.core);
 }
+
+/// A refusal lifting at `lifts_at`.
+fn refused_until(lifts_at: &str) -> Behaviour {
+    Behaviour {
+        lifts_at: Some(lifts_at.to_owned()),
+        ..Behaviour::act(Act::RefuseLifting)
+    }
+}
+
+/// One tick `seconds` on, the deposit's provider answering as `next` says where it is asked: a script waits until it
+/// is consumed, so one is given only where the provider is to be asked.
+fn asked_after(
+    core: &mut Core,
+    seconds: u64,
+    next: Option<Behaviour>,
+) -> rutent_core_orch::schedule::Round {
+    if let Some(next) = next {
+        core.world().script_for(OUT_UNTRACKED, "deposit", next);
+    }
+    core.clock.advance(seconds);
+    core.tick()
+}
+
+/// The late settled answer `round` kept is reported done past the order's time, and another actor confirms it.
+fn settled_is_reported_and_confirmed(mut core: Core, order: Id, deposit: Id) {
+    core.set_status_cadence(OUT_UNTRACKED, u64::MAX);
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, 1);
+    let report = reported_once(&mut core, &deposit);
+    assert_eq!(report.warning, None, "{report:?}");
+    confirmed_done(to_confirm(
+        core,
+        &order,
+        &deposit,
+        &report,
+        rutent_core_orch::stuck::Resolved::Done,
+    ));
+}
+
+/// An `unknown` of a provider that can't tell what became of the operation, and did nothing about it now.
+fn untold() -> Behaviour {
+    Behaviour {
+        untold: true,
+        ..Behaviour::default()
+    }
+}
+
+/// The deposit left unknown by its provider's own signed `unknown`, which decides nothing.
+fn left_unknown_by_its_word() -> (Core, Id, Id) {
+    let (mut core, session) = core_with("AC-5", &[IN, EXCHANGE, QUICK, OUT_UNTRACKED]);
+    core.world().script_for(OUT_UNTRACKED, "deposit", untold());
+    let (order, ran) = run(&mut core, across_untracked("req-refused-repeat", &session));
+    let segments = segments_of(&ran);
+    assert!(
+        matches!(segments[3].outcome, SegmentOutcome::Unknown(_)),
+        "{segments:?}"
+    );
+    let deposit = segments[3].segment.clone();
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, u64::MAX);
+    (core, order, deposit)
+}
+
+/// An `unknown` decides nothing: the provider is asked again, by Core's repeat alone, until it answers; the same
+/// `unknown` again is kept once; the `settled` then is reported and confirmed.
+// verifies: REQ-ORD-1, AC-5
+#[test]
+fn an_unknown_answer_does_not_end_the_repeats() {
+    let (mut core, order, deposit) = left_unknown_by_its_word();
+    core.set_status_cadence(OUT_UNTRACKED, 10);
+    let round = asked_after(&mut core, 10, Some(untold()));
+    assert_eq!(round.late.len(), 1, "asked again: {:?}", round.late);
+    let before = entries(&core).len();
+    let round = asked_after(&mut core, 20, Some(untold()));
+    assert_eq!(round.late.len(), 1, "and again: {:?}", round.late);
+    let added: Vec<_> = entries(&core)[before..]
+        .iter()
+        .map(|v| format!("{:?}", v.what))
+        .collect();
+    assert!(
+        added.iter().all(|what| ["Decide", "Effect", "Result"]
+            .iter()
+            .any(|k| what.starts_with(k))),
+        "the same answer is no new statement: {added:#?}"
+    );
+    assert_eq!(added.len(), 3, "{added:#?}");
+    let round = asked_after(&mut core, 20, Some(Behaviour::default()));
+    assert_eq!(round.late.len(), 1, "{:?}", round.late);
+    let round = asked_after(&mut core, 20, None);
+    assert!(
+        round.late.is_empty(),
+        "a settled answer ends the repeats: {:?} after {} repeats",
+        round.late,
+        repeats(&core)
+    );
+    settled_is_reported_and_confirmed(core, order, deposit);
+}
+
+/// A refusal that lifts at a known time is asked again at that time and not before, across a restart.
+// verifies: REQ-ORD-1, NFR-6
+#[test]
+fn a_lifting_refusal_is_asked_again_at_its_time_and_not_before_across_a_restart() {
+    let (mut core, session) = core_with("AC-5", &[IN, EXCHANGE, QUICK, OUT_UNTRACKED]);
+    core.world()
+        .script_for(OUT_UNTRACKED, "deposit", ran_unanswered());
+    let (order, ran) = run(&mut core, across_untracked("req-refused-repeat", &session));
+    let deposit = segments_of(&ran)[3].segment.clone();
+    // About an hour after the scenario's start.
+    let lifts = "2026-11-09T02:00:00Z";
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, u64::MAX);
+    core.set_status_cadence(OUT_UNTRACKED, 10);
+    let round = asked_after(&mut core, 10, Some(refused_until(lifts)));
+    assert_eq!(round.late.len(), 1, "{:?}", round.late);
+    let given = execution_support::given(&[IN, EXCHANGE, QUICK, OUT_UNTRACKED]);
+    let mut core = Scenario::new("execution", "AC-5", given).restart(core, 1, &mut Reference);
+    for _ in 0..3 {
+        let round = asked_after(&mut core, 100, None);
+        assert!(
+            round.late.is_empty(),
+            "nothing before its time {:?}",
+            round.late
+        );
+    }
+    let round = asked_after(&mut core, 3_600, Some(Behaviour::default()));
+    assert_eq!(round.late.len(), 1, "asked at its time: {:?}", round.late);
+    settled_is_reported_and_confirmed(core, order, deposit);
+}
+
+/// A refusal naming a far time doesn't switch off the questions: it is asked again after 24 hours. Its `lifts_at`
+/// alone changed, the refusal again is no second statement kept.
+// verifies: REQ-ORD-1
+#[test]
+fn a_refusal_lifting_far_off_is_asked_again_after_a_day() {
+    let (mut core, order, deposit) =
+        carried_out_again(ran_unanswered(), refused_until("2099-01-01T00:00:00Z"));
+    core.set_status_cadence(OUT_UNTRACKED, 10);
+    let kept = kept_of(&mut core, &order, &deposit);
+    let round = asked_after(&mut core, 23 * 3_600, None);
+    assert!(round.late.is_empty(), "not yet");
+    let again = refused_until("2099-02-01T00:00:00Z");
+    let round = asked_after(&mut core, 3_600, Some(again));
+    assert_eq!(round.late.len(), 1, "asked after a day: {:?}", round.late);
+    assert_eq!(kept_of(&mut core, &order, &deposit), kept, "kept once");
+}
+
+/// How many statements Core keeps of the segment's move.
+fn kept_of(core: &mut Core, order: &Id, segment: &Id) -> usize {
+    use rutent_core_orch::schedule::Ports as _;
+    core.ports()
+        .reversals()
+        .kept_statement_receipts(order, segment)
+        .len()
+}
+
+/// An answer held as late that Core hasn't said it kept is not replaced: the repeat waits until it has.
+// verifies: NFR-6, AC-5
+#[test]
+fn a_late_answer_not_yet_kept_is_not_replaced() {
+    use rutent_core_orch::schedule::Ports as _;
+    let (mut core, order, deposit) = left_unknown_by_its_word();
+    core.world().script_for(OUT_UNTRACKED, "deposit", untold());
+    let transaction = core
+        .ports()
+        .segments()
+        .sent(&order, &deposit)
+        .expect("sent")
+        .0
+        .as_str()
+        .to_owned();
+    let asked = std::collections::BTreeSet::from([transaction.clone()]);
+    core.fleet_mut()
+        .platform
+        .repeat_operation(OUT_UNTRACKED, &transaction);
+    let held = core.fleet_mut().platform.late_answers(&asked);
+    assert_eq!(held.len(), 1, "the repeat's answer, held");
+    let received = core.operations_received(OUT_UNTRACKED);
+    core.world()
+        .script_for(OUT_UNTRACKED, "deposit", Behaviour::default());
+    core.fleet_mut()
+        .platform
+        .repeat_operation(OUT_UNTRACKED, &transaction);
+    assert_eq!(
+        core.operations_received(OUT_UNTRACKED),
+        received,
+        "it waits"
+    );
+    assert_eq!(core.fleet_mut().platform.late_answers(&asked), held);
+    assert!(core.fleet_mut().platform.late_kept(&transaction));
+    core.fleet_mut()
+        .platform
+        .repeat_operation(OUT_UNTRACKED, &transaction);
+    assert_eq!(core.operations_received(OUT_UNTRACKED), received + 1);
+}
+
+/// A final refusal decides: it isn't asked again.
+// verifies: REQ-ORD-1, INV-8
+#[test]
+fn a_final_refusal_is_not_asked_again() {
+    let (mut core, _, _) = carried_out_again(ran_unanswered(), Behaviour::act(Act::Refuse));
+    core.set_status_cadence(OUT_UNTRACKED, 10);
+    let round = asked_after(&mut core, 100_000, None);
+    assert!(round.late.is_empty(), "{:?}", round.late);
+    let sent = repeats(&core);
+    assert!(
+        sent > 1,
+        "Core still tries, and the platform runs nothing: {sent}"
+    );
+}

@@ -776,6 +776,14 @@ pub struct Behaviour {
     /// or its answer, is signed with it in, as any. Written only when set.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub payer_instruction: Option<rutent_contracts::provider_role::PayerInstruction>,
+    /// With [`Act::RefuseLifting`]: the time the refusal says it lifts, in place of the stand-ins' own. Written only
+    /// when set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifts_at: Option<String>,
+    /// Says outcome unknown and does nothing, its books untouched: a provider that can't tell what became of the
+    /// operation, asked again. Written only when set.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub untold: bool,
 }
 
 impl Behaviour {
@@ -1073,7 +1081,25 @@ impl Simulated {
             Act::Refuse | Act::RefuseLifting | Act::RefuseWaitingOnThePerson
         );
         if refusing {
-            let body = refusal_to(&operation.statement, behaviour.act_class());
+            let mut body =
+                serde_json::to_value(refusal_to(&operation.statement, behaviour.act_class()))
+                    .expect("a result serialises");
+            if let (Act::RefuseLifting, Some(lifts_at)) = (behaviour.act, &behaviour.lifts_at) {
+                body["outcome"]["refusal"]["lifts_at"] = lifts_at.as_str().into();
+            }
+            return Answer {
+                body: serde_json::to_vec(&body).expect("a result serialises"),
+                entry: None,
+                movements: Vec::new(),
+            };
+        }
+        if behaviour.untold {
+            let mut body = serde_json::to_value(refusal_to(
+                &operation.statement,
+                crate::role::stand_in::RefusalClass::Final,
+            ))
+            .expect("a result serialises");
+            body["outcome"] = serde_json::json!({ "status": "unknown" });
             return Answer {
                 body: serde_json::to_vec(&body).expect("a result serialises"),
                 entry: None,
