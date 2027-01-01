@@ -2501,6 +2501,24 @@ impl Segments {
         })
     }
 
+    /// Whether nothing waits for the move of `segment` of `part` of `order` any more: its outcome isn't unknown, the
+    /// part has ended and it owes no reversal.
+    pub(crate) fn nothing_waits(&self, order: &Id, part: &Id, segment: &Id) -> bool {
+        self.unknown_move(order, segment).is_none()
+            && self.ended(order, part)
+            && !self.orders.get(order.as_str()).is_some_and(|t| {
+                t.order
+                    .parts
+                    .iter()
+                    .filter(|p| p.part_id.as_str() == part.as_str())
+                    .flat_map(|p| &p.segments)
+                    .any(|s| {
+                        Id::new(s.segment_id.as_str())
+                            .is_some_and(|s| self.reversal_owed(order, &s))
+                    })
+            })
+    }
+
     /// Marks `part` of `order` resolved: its stuck resolution moved all its value, so a settlement recorded for it
     /// later takes no rest hold, though the state machine still reads it stuck (`T-020-11`).
     pub(crate) fn mark_resolved(&mut self, order: &Id, part: &Id) {

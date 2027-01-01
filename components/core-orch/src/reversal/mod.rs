@@ -2532,7 +2532,10 @@ impl Reversals {
             }
         };
         self.note_verified_here(parts, &at_key, index, &transaction, &provider);
-        if let Some(receipt) = self.restate(parts, &at_key, index)? {
+        // Once nothing waits for the move, what arrives is kept and not stated again.
+        if !parts.segments.nothing_waits(at.order, at.part, at.segment)
+            && let Some(receipt) = self.restate(parts, &at_key, index)?
+        {
             return Ok(receipt);
         }
         let (_, step) = self

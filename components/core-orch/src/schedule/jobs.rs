@@ -1196,7 +1196,7 @@ struct KeptSays {
 /// ([`Segments::word_of`]), with nothing of any taken: taking one again would hand the payer what an old one carried.
 /// Read from the statements kept, which a restarted Core holds from its start, never from what a pass took since. One
 /// that can't be read back, or doesn't verify now, stands against a `failed` where the log says it verified when it was
-/// kept.
+/// kept, or Core verified it while running.
 fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
     let Some(started) = ports.intake().started(order).cloned() else {
         return Vec::new();
