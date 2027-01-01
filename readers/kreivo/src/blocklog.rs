@@ -141,6 +141,8 @@ pub struct Extrinsic {
 pub struct Snapshot {
     /// Where the extrinsic of the hash is in the joined blocks, two entries at most.
     pub included: Vec<(Logged, Extrinsic)>,
+    /// The transfers of the transaction of that hash in the joined blocks that hold it; `None` if none does.
+    pub transfers: Option<Vec<Transfer>>,
     /// The block the log begins at.
     pub floor: Option<u64>,
     /// The highest block held.
@@ -1039,7 +1041,7 @@ impl Log {
     }
 
     /// The transfers of the transaction `hash` in the joined blocks that hold it: `None` if none does.
-    pub fn transaction(&self, hash: &str) -> Result<Option<Vec<Transfer>>, Fault> {
+    fn transaction(&self, hash: &str) -> Result<Option<Vec<Transfer>>, Fault> {
         let Some(wanted) = unhex(hash) else {
             return Ok(None);
         };
@@ -1065,6 +1067,7 @@ impl Log {
     pub fn snapshot(&self, hash: &str) -> Result<Snapshot, Fault> {
         Ok(Snapshot {
             included: self.included(hash)?,
+            transfers: self.transaction(hash)?,
             floor: self.floor(),
             highest: self.highest(),
             has_gap: self.has_gap(),

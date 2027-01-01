@@ -711,7 +711,12 @@ impl Chain {
             return Ok(unreadable(label));
         }
         refreshed.map_err(|why| format!("the finalised blocks could not be read: {why}"))?;
-        Ok(match asked {
+        Ok(self.answer_refreshed(asked))
+    }
+
+    /// The answer to `asked`, a question whose spelling passed, from what the reader holds now.
+    fn answer_refreshed(&mut self, asked: &Asked) -> Answered {
+        match asked {
             Asked::MovementStatus { movement } => self.status(movement),
             Asked::MovementOf {
                 asset,
@@ -721,18 +726,26 @@ impl Chain {
                 reported,
                 ..
             } => {
+                // For a report: whether a block that should be held is not, as of when it was looked for.
+                let mut missing = false;
                 let transfers = match reported {
                     // A report is answered from every block held that has its transaction, however old.
-                    Some(r) => match match self.of_transaction(&r.hash) {
-                        Ok(held) => held,
-                        Err(why) => return Ok(unreadable(why)),
-                    } {
-                        Some(transfers) => transfers,
-                        // No block held has it. Where blocks are missing, it may be in one of them; where none is, it is
-                        // not in what the reader holds.
-                        None if self.has_gap() => return Ok(unreadable(self.history_label())),
-                        None => return Ok(unreadable("report_not_in_window")),
-                    },
+                    Some(r) => {
+                        let held = match self.of_transaction(&r.hash) {
+                            Ok((held, lacking)) => {
+                                missing = lacking;
+                                held
+                            }
+                            Err(why) => return unreadable(why),
+                        };
+                        match held {
+                            Some(transfers) => transfers,
+                            // No block held has it. Where blocks are missing, it may be in one of them; where none is,
+                            // it is not in what the reader holds.
+                            None if missing => return unreadable(self.history_label()),
+                            None => return unreadable("report_not_in_window"),
+                        }
+                    }
                     None => self.transfers(),
                 };
                 let answered = movement_of(
@@ -765,7 +778,7 @@ impl Chain {
             }
             Asked::NetworkRules(_) => unreadable("not_a_movement_question"),
             Asked::TransactionRead { hash, .. } => self.read_of(hash.as_str()),
-        })
+        }
     }
 
     /// What the transaction `hash` did, from the log's record of its block. A hash two extrinsics have is never read;
@@ -797,27 +810,30 @@ impl Chain {
         Answered::TransactionRead { read }
     }
 
-    /// Whether a block that should be held is not: the head is not reached, or there is a gap below it.
-    fn has_gap(&self) -> bool {
-        self.window_gap() || self.on_log(|log| log.has_gap()).unwrap_or(false)
-    }
-
     /// Whether the window itself says a block is not held: the head is not reached, or there is a gap below it.
     fn window_gap(&self) -> bool {
         !self.is_current() || self.segments.len() > 1
     }
 
-    /// The transfers of the transaction `hash` in the blocks held, in the log or the window; `None` if no block held
-    /// has it. `Err` is the label where the log couldn't be read: nothing is said then.
-    fn of_transaction(&mut self, hash: &str) -> Result<Option<Vec<Transfer>>, &'static str> {
-        match self.on_log(|log| log.transaction(hash)) {
-            Some(Ok(Some(transfers))) => return Ok(Some(transfers)),
+    /// The transfers of the transaction `hash` in the blocks held, in the log or the window, `None` if no block held
+    /// has it; and whether a block that should be held is not, both as of one taking of the log. `Err` is the label
+    /// where the log couldn't be read: nothing is said then.
+    fn of_transaction(
+        &mut self,
+        hash: &str,
+    ) -> Result<(Option<Vec<Transfer>>, bool), &'static str> {
+        let seen = match self.on_log(|log| log.snapshot(hash)) {
+            Some(Ok(seen)) => Some(seen),
             Some(Err(fault)) => return Err(self.unread(&fault)),
-            _ => {}
+            None => None,
+        };
+        let missing = self.window_gap() || seen.as_ref().is_some_and(|seen| seen.has_gap);
+        if let Some(transfers) = seen.and_then(|seen| seen.transfers) {
+            return Ok((Some(transfers), missing));
         }
         let mut transfers = self.transfers();
         transfers.retain(|t| t.transaction == hash);
-        Ok((!transfers.is_empty()).then_some(transfers))
+        Ok(((!transfers.is_empty()).then_some(transfers), missing))
     }
 
     /// Takes a fault met while answering, and gives the label to answer with.

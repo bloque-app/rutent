@@ -4,6 +4,9 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use rutent_contracts::provider_role::PublicTransaction;
+use rutent_contracts::router_api::Amount;
+
 use super::*;
 use crate::blocklog::{Class, ExtrinsicKind, RETAIN};
 use crate::pins;
@@ -123,4 +126,35 @@ fn a_failed_transaction_is_not_final_while_the_block_that_has_it_again_is_filled
         "history_unavailable"
     );
     assert_eq!(label(&chain.read_of(&the_extrinsic())), "hash_not_unique");
+}
+
+fn who() -> Id {
+    Id::new("somebody").unwrap()
+}
+
+/// A `movement_of` that reports the extrinsic: 5 units of asset 101 to [`who`].
+fn report() -> Asked {
+    Asked::MovementOf {
+        transaction: Id::new("core-1").unwrap(),
+        asset: Id::new("101").unwrap(),
+        amount: Amount::new("5").unwrap(),
+        to: Some(who()),
+        from: None,
+        reported: Some(PublicTransaction {
+            hash: the_extrinsic(),
+            log_position: None,
+        }),
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_report_filled_while_answering_is_not_said_to_be_outside_what_is_held() {
+    let dir = Dir::new();
+    let mut chain = reader(&dir, &[block(1, Vec::new()), block(3, Vec::new())]);
+    filled_meanwhile(&chain, block(2, included(false)));
+    assert_eq!(
+        label(&chain.answer_refreshed(&report())),
+        "history_unavailable"
+    );
 }
