@@ -2,8 +2,7 @@
 //!
 //! The log attributes a statement when it takes it, by the keys listed then. So a statement still waiting for the log
 //! goes in before a change that retires a key: an advertisement that drops it, a release revoked or accepted again with
-//! another key, a protocol cutover. A release declared exploited is the exception: its statements go in after the
-//! declaration, unverified.
+//! another key, a protocol cutover.
 
 use rutent_contracts::core_internal::calls::{AppendFailure, GeneralEntry, Log};
 use rutent_contracts::core_internal::{Attribution, Entry, Receipt, Violation};
