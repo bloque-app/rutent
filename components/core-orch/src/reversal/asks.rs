@@ -114,7 +114,7 @@ pub(super) struct Resolving {
     answer: Option<Vec<u8>>,
     refused: bool,
     result: Option<Step>,
-    answer_step: Option<Step>,
+    pub(super) answer_step: Option<Step>,
 }
 
 /// The next step Core's run takes on a reversal its failed provider carries.

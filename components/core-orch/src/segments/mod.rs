@@ -143,8 +143,8 @@ pub use drain::Uncarried;
 /// What a stuck resolution's mover reuses of the segments' own writing: the drains it hands the log, its signed
 /// operation and the stated entry of a statement kept (`T-020-16`).
 pub(crate) use drain::{Raw as Drained, entries as drain_entries};
-pub(crate) use journal::stated_entry;
 pub use journal::{APPEND_TRIES, Unappended};
+pub(crate) use journal::{append_general, stated_entry};
 /// What a segment that keeps its asset hands on, as the judge counts it: the quote shown reads it too (`T-020-07`).
 pub(crate) use judge::handed_on;
 pub use judge::{Began, Counted, NotCounted, Quoted, Units, begun, judge};
@@ -1325,6 +1325,21 @@ enum Taking {
 }
 
 impl Segments {
+    /// The statements its segments built that the log has not taken ([`crate::pending`]).
+    pub(crate) fn unwritten(&mut self) -> impl Iterator<Item = crate::pending::Unwritten<'_>> {
+        self.flights.values_mut().flat_map(|flight| {
+            let steps = flight
+                .steps
+                .values_mut()
+                .map(|step| (&step.entry, &mut step.receipt));
+            let late = flight.late.values_mut().filter_map(|kept| {
+                let receipt = &mut kept.receipt;
+                kept.entry.as_ref().map(|entry| (entry, receipt))
+            });
+            steps.chain(late)
+        })
+    }
+
     /// Nothing handed over yet.
     pub fn new() -> Self {
         Self::default()

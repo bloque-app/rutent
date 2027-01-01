@@ -2508,6 +2508,14 @@ impl Core {
             }
         };
         let received_at = self.clock.timestamp();
+        let segments = &mut self.segments;
+        let reversals = &mut self.life.reversals;
+        let mover = &mut self.mover;
+        let mut pending =
+            |maker: &str, log: &mut dyn rutent_contracts::core_internal::calls::Log| {
+                rutent_core_orch::pending::write(Some(maker), segments, reversals, mover, log)
+                    .map(drop)
+            };
         let advertised = advertise(
             bytes,
             &mut self.catalogue,
@@ -2518,6 +2526,7 @@ impl Core {
                 received_at,
                 accepted: &accepted,
                 joined: &mut joined,
+                pending: &mut pending,
             },
         )
         .map_err(|e| AssemblyError::Listing(format!("the advertisement: {e:?}")))?;

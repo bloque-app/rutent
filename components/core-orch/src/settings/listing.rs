@@ -274,6 +274,9 @@ pub struct Advertising<'a> {
     pub accepted: &'a dyn Fn(&str) -> Option<Digest>,
     /// What the deployment sets on its catalogue once an advertisement, its bytes, is joined.
     pub joined: &'a mut dyn FnMut(&mut Catalogue, &[u8]),
+    /// Writes the maker's statements still waiting for the log ([`crate::pending::write`]), before the advertisement
+    /// can retire a key they are signed with.
+    pub pending: &'a mut dyn FnMut(&str, &mut dyn Log) -> Result<(), AppendFailure>,
 }
 
 /// How an advertisement Core received came out.
@@ -312,6 +315,9 @@ pub fn advertise(
 ) -> Result<Advertised, AdvertiseRefused> {
     let statement: Statement<Advertisement> =
         serde_json::from_slice(bytes).map_err(|_| AdvertiseRefused::Unreadable)?;
+    // Neither goes in while the log can't take what is already waiting.
+    (advertising.pending)(statement.maker.as_str(), advertising.log)
+        .map_err(AdvertiseRefused::Append)?;
     let kept = advertising
         .evidence
         .keep(bytes)
@@ -514,6 +520,7 @@ mod tests {
                 terms: &|_, _, _| None,
                 tuple_id: &|_, _| Id::new("tuple").expect("an id"),
                 joined: &mut |_, _| {},
+                pending: &mut |_, _| Ok(()),
                 lifecycle_held: false,
             },
         );
@@ -555,6 +562,7 @@ mod tests {
                     terms: &|_, _, _| None,
                     tuple_id: &|_, _| Id::new("tuple").expect("an id"),
                     joined: &mut |_, _| {},
+                    pending: &mut |_, _| Ok(()),
                     lifecycle_held: held,
                 },
             )

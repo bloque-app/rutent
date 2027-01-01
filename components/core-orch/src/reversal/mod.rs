@@ -668,6 +668,39 @@ pub struct Reversals {
 }
 
 impl Reversals {
+    /// The statements it built that the log has not taken ([`crate::pending`]).
+    pub(crate) fn unwritten(&mut self) -> impl Iterator<Item = crate::pending::Unwritten<'_>> {
+        let later = self.later.values_mut().flatten().map(|(_, step)| step);
+        let held = self.reversals.values_mut().flat_map(|reversal| {
+            reversal
+                .reports
+                .iter_mut()
+                .chain(reversal.showings.iter_mut())
+                .map(|(_, step)| step)
+                .chain(
+                    reversal
+                        .question
+                        .as_mut()
+                        .and_then(|q| q.answer_step.as_mut()),
+                )
+                .chain(
+                    reversal
+                        .asking
+                        .as_mut()
+                        .and_then(|a| a.answer_step.as_mut()),
+                )
+                .chain(
+                    reversal
+                        .resolving
+                        .as_mut()
+                        .and_then(|r| r.answer_step.as_mut()),
+                )
+        });
+        later
+            .chain(held)
+            .map(|step| (&step.entry, &mut step.receipt))
+    }
+
     /// Nothing owed yet.
     pub fn new() -> Self {
         Self::default()

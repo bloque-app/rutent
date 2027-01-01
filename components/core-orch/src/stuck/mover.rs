@@ -226,6 +226,13 @@ pub struct HandOnRefusal {
 }
 
 impl Mover {
+    /// The statements it built that the log has not taken ([`crate::pending`]).
+    pub(crate) fn unwritten(&mut self) -> impl Iterator<Item = crate::pending::Unwritten<'_>> {
+        self.statements
+            .values_mut()
+            .map(|step| (&step.entry, &mut step.receipt))
+    }
+
     /// The refusals not yet handed on, oldest first; the list is emptied.
     pub fn take_refusals(&self) -> Vec<HandOnRefusal> {
         self.refused
