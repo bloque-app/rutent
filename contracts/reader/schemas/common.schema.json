@@ -160,11 +160,12 @@
               "const": "light_client"
             },
             "history": {
-              "description": "Archive endpoints of blocks older than the light client's peers serve. Each is named once and on a host of its own, which the Rust types check for hosts; nothing one says is believed until the reader proves it.",
+              "description": "Archive endpoints of blocks older than the light client's peers serve, https only. Each is named once and on a host of its own, which the Rust types check for hosts; nothing one says is believed until the reader proves it.",
               "type": "array",
               "uniqueItems": true,
               "items": {
-                "$ref": "#/$defs/rpc_endpoint"
+                "$ref": "#/$defs/rpc_endpoint",
+                "pattern": "^https://"
               }
             }
           }

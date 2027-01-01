@@ -296,7 +296,7 @@ pub enum TrustRule {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LightClientSources {
-    /// Archive endpoints of old blocks, each once, each on a host of its own. None: the reader has no history source.
+    /// Archive endpoints of old blocks, `https` only, each once, each on a host of its own. None: the reader has no history source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<RpcEndpoint>,
 }
@@ -324,6 +324,12 @@ impl TrustRule {
                 .any(|(i, e)| history[..i].iter().any(|o| o.host() == e.host()))
         {
             broke("a light client names each history source once")?;
+        }
+        // A history call is an HTTP request, which a `wss` endpoint never answers.
+        if let TrustRule::LightClient(LightClientSources { history }) = self
+            && history.iter().any(|e| !e.as_str().starts_with("https://"))
+        {
+            broke("a light client's history sources are https")?;
         }
         if let TrustRule::RpcPool { endpoints, quorum } = self {
             if *quorum < LEAST_QUORUM {

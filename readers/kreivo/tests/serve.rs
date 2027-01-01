@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{
-    Asked, GenesisHash, NetworkIdentity, ReaderQuestion, RequestId, TrustRule,
+    Asked, GenesisHash, LightClientSources, NetworkIdentity, ReaderQuestion, RequestId,
+    RpcEndpoint, TrustRule,
 };
 use rutent_contracts::router_api::{Id, Timestamp, Version};
 use rutent_reader_host::wire::{FromReader, ToReader, write_frame};
@@ -328,6 +329,26 @@ fn the_reader_refuses_at_seven_days_and_starts_one_second_under() {
             );
         }
     }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_start_naming_a_wss_history_source_is_refused() {
+    let trust = TrustRule::LightClient(LightClientSources {
+        history: vec![RpcEndpoint::new("wss://archive.kreivo.example").unwrap()],
+    });
+    let sink = Sink::default();
+    let refused = serve(
+        Cursor::new(frames(&[start(&pinned_genesis(), trust)])),
+        sink,
+        &Settings::new(Some(now())),
+        |_, _| -> Result<Fake, String> { panic!("no client") },
+    )
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("history sources are https"),
+        "{refused}"
+    );
 }
 
 // verifies: DEC-28

@@ -848,6 +848,17 @@ fn a_light_client_may_name_history_sources_each_once() {
     );
     assert!(!validator("answer").is_valid(&value), "the schema");
     assert!(through_rust("answer", &value).is_err(), "Rust");
+    // A history source is https only: its calls are HTTP requests.
+    history(
+        &mut value,
+        serde_json::json!(["wss://archive.kreivo.example"]),
+    );
+    assert!(!validator("answer").is_valid(&value), "the schema");
+    assert!(
+        through_rust("answer", &value)
+            .is_err_and(|why| why.to_string().contains("history sources are https")),
+        "Rust"
+    );
     // Two spellings of one host are one source.
     history(
         &mut value,

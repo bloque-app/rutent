@@ -133,7 +133,7 @@ answers were all unreadable.
   is not answered.
 - **`read_from_block`** (the host's `light_client` setting) names the block an empty log begins at; with a log that
   holds blocks it is not used. The blocks from it to the first read are a gap, filled only from a history source.
-- **Filling from history sources.** A `light_client` trust rule may name `history`, archive endpoints of the network.
+- **Filling from history sources.** A `light_client` trust rule may name `history`, archive endpoints of the network, `https` only.
   The reader asks them, through the host, for the blocks it lacks or has not re-read, and believes none of it until it
   has checked each header's hash, each body against its header and each block's events against its state root. An
   endpoint is no quorum. The light client rule's `history_in_flight` (1 where not given, at most 8) bounds the requests
