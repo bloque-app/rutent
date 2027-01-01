@@ -2967,21 +2967,13 @@ fn confirmed_so_far(r: &Reported) -> (usize, bool, usize, usize) {
     )
 }
 
-/// The provider's own settled answer, sent again with a confirmation of its done report, across Core's reopenings
-/// through the log's and the evidence store's files. Core takes a kept answer again only on a tick after it reopens:
-///
-/// 1. Reopened, before any tick: the confirmation is not taken as resting on the report's own evidence. The bytes are
-///    stated as a new entry, another statement of the report's own maker, and it is refused (`ReportersOwnParty`).
-///    Nothing settles.
-/// 2. One tick later, a second try is refused the same way, with no further stated entry: the tick doesn't put the
-///    kept answer in place of the entry the first try stated.
-/// 3. Reopened again, and one tick: the kept answer is taken again, and the confirmation is carried out once, at grade
-///    1 into the registered holding account, on the report's own evidence. A further try is refused, and nothing
-///    settles twice.
+/// The provider's own settled answer, sent again with a confirmation of its done report, after Core reopens through the
+/// log's and the evidence store's files and before any tick: the confirmation holds the statement its report names
+/// itself, so it is carried out on the report's own evidence, at grade 1 into the registered holding account, with no
+/// new stated entry. A further try is refused, and nothing settles twice.
 // verifies: REQ-AUZ-4, INV-4
 #[test]
-fn own_statement_confirmation_before_the_kept_answer_is_taken_again_is_refused_until_a_reopen_and_a_tick()
- {
+fn own_statement_confirmation_after_a_reopen_needs_no_tick_and_confirms_once() {
     let dir = files_dir("own-statement-sequence");
     let mut r = reported_done_by(PROOF);
     movement_made_public(&mut r.core, PROOF, &r.order, &r.ramp);
@@ -2994,36 +2986,8 @@ fn own_statement_confirmation_before_the_kept_answer_is_taken_again_is_refused_u
         .kept_result(&r.order, &r.ramp)
         .expect("the provider's own answer, kept");
 
-    // 1. Reopened, before any tick.
-    r.core = reopened_through_files(r.core, &dir.join("first"));
-    listed(&r.core, &bob, true);
-    let stated = stated_entries(&r.core);
-    refused(
-        &r.confirm_naming(&bob, r.version, &own).unwrap_err(),
-        "ReportersOwnParty",
-    );
-    assert_eq!(
-        stated_entries(&r.core),
-        stated + 1,
-        "the bytes sent were stated as a new entry"
-    );
-    assert_eq!(confirmed_so_far(&r), before, "nothing settled");
-
-    // 2. One tick, then a second try.
-    r.core.clock.advance(10);
-    r.core.tick();
-    let stated = stated_entries(&r.core);
-    refused(
-        &r.confirm_naming(&bob, r.version, &own).unwrap_err(),
-        "ReportersOwnParty",
-    );
-    assert_eq!(stated_entries(&r.core), stated, "no further stated entry");
-    assert_eq!(confirmed_so_far(&r), before, "nothing settled");
-
-    // 3. Reopened again, one tick, then the confirmation.
-    r.core = reopened_through_files(r.core, &dir.join("second"));
-    r.core.clock.advance(10);
-    r.core.tick();
+    // Reopened, before any tick: no job has to take the kept answer again first.
+    r.core = reopened_through_files(r.core, &dir.join("reopened"));
     assert!(r.core.is_unknown(&r.order, &r.ramp), "the report stands");
     listed(&r.core, &bob, true);
     let (stated, entries_before) = (stated_entries(&r.core), entries(&r.core).len());
