@@ -842,7 +842,7 @@ impl Jobs<'_> {
     /// cadence (`due`), the provider declares a repeat safe and no status query to ask where it stands by, and policy
     /// permits it: a decided effect, as the original move was (`REQ-AUZ-1`, `T-020-63`). Which segments were tried, whether
     /// or not the platform had an answer: a refusal by policy waits its cadence as an answer does, and a failure to record
-    /// it is tried again next tick.
+    /// it is tried again next tick, as is one the platform would not run now, of which nothing is written.
     fn repeat_unknown(
         &mut self,
         order: &Id,
@@ -880,7 +880,7 @@ impl Jobs<'_> {
                     },
                 );
             });
-            if outcome != Repeated::Failed {
+            if !matches!(outcome, Repeated::Failed | Repeated::NotNow) {
                 tried.push(unknown);
             }
         }

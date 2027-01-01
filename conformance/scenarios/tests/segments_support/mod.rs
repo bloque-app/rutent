@@ -2786,6 +2786,10 @@ impl Modules for Sharing<'_, '_> {
         )
     }
 
+    fn would_repeat(&mut self, provider: &Id, transaction: &Id) -> bool {
+        Modules::would_repeat(&mut *self.watched.borrow_mut(), provider, transaction)
+    }
+
     fn recorded_answer(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
         Modules::recorded_answer(
             &mut *self.watched.borrow_mut(),

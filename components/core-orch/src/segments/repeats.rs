@@ -34,6 +34,8 @@ pub struct RepeatOf<'a> {
 /// How a repeat came out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Repeated {
+    /// The platform would not run it now: nothing was asked of policy and nothing recorded.
+    NotNow,
     /// Policy refused it: nothing was handed over and nothing recorded but policy's own refusal.
     Denied,
     /// It couldn't be done now: an entry the log couldn't take, no time to stamp it with. Nothing was handed over, or
@@ -44,10 +46,17 @@ pub enum Repeated {
 }
 
 impl Segments {
-    /// One repeat: decided, recorded as an effect, handed over, and its result recorded. Nothing is handed over before its
+    /// One repeat, where the platform would run it now ([`Modules::would_repeat`], else nothing is written):
+    /// decided, recorded as an effect, handed over, and its result recorded. Nothing is handed over before its
     /// effect is in the log (`INV-7`), and a result is recorded for each effect, `failed` where the clock can't be read
     /// after it (`REQ-AUD-1`).
     pub fn carry_again(&mut self, parts: &mut Parts<'_>, repeat: &RepeatOf<'_>) -> Repeated {
+        if !parts
+            .modules
+            .would_repeat(repeat.provider, repeat.transaction)
+        {
+            return Repeated::NotNow;
+        }
         let action = Action::RepeatOperation {
             order: repeat.order.clone(),
             segment: repeat.segment.clone(),

@@ -138,6 +138,14 @@ pub trait Modules {
         Answered::Refused(PlatformRefusal::NotHandled)
     }
 
+    /// Whether [`Modules::repeat_operation`] would run the module for `transaction` now, asked before a repeat is
+    /// decided: it runs nothing and writes nothing. The default answers no, as its default repeat handles none; the
+    /// production platform answers it ([`Platform::would_repeat`]).
+    fn would_repeat(&mut self, provider: &Id, transaction: &Id) -> bool {
+        let _ = (provider, transaction);
+        false
+    }
+
     /// Hands over the answer the platform recorded for `provider`'s operation of `transaction`, as `effect` (the permitted
     /// `read_recorded_answer`) lets (`INV-8`, `NFR-6`, `T-020-61` item 10): where Core recorded the move's effect and lost
     /// its answer in a stop, at a provider that declares neither a status query nor a safe repeat. Nothing is handed
@@ -705,6 +713,10 @@ impl<W: World> Modules for Platform<W> {
                 Handled::Refused(refusal) => Answered::Refused(refusal),
             }
         })
+    }
+
+    fn would_repeat(&mut self, provider: &Id, transaction: &Id) -> bool {
+        Platform::would_repeat(self, provider.as_str(), transaction.as_str())
     }
 
     fn recorded_answer(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
