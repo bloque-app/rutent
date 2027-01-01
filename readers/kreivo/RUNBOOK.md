@@ -138,15 +138,20 @@ all unreadable.
   has checked each header's hash, each body against its header and each block's events against its state root. An
   endpoint is no quorum. The light client rule's `history_in_flight` (1 where not given, at most 8) bounds the requests
   in flight, and the reader limit `history_calls_per_window` (3000 a minute) the calls; past it a call is refused, and
-  the reader retries. The reader slows to one request when a source is slow, and waits from 60 s up to 10 minutes after
-  every source has failed on a block. While the log lacks blocks it says `history gap open: blocks a..b, for T s` every
+  the reader waits 30 s and goes on, holding that against no block and no source. After five slow answers in a row it
+  sends nothing for 30 s and then one request at a time, and fast good answers raise that again; an error raises
+  nothing. It waits from 60 s up to 10 minutes after every source has failed on a block. While the log lacks blocks it says `history gap open: blocks a..b, for T s` every
   ten minutes, and after an hour answers a question about them `history_gap_long`. Pass one of a gap keeps
   `gap-<top>.hashes` beside the log and removes it once filled; `gap.since` says since when a gap has been open. Both
-  may be deleted with the reader stopped: they are only progress.
+  may be deleted with the reader stopped: they are only progress. After a restart a `gap-<top>.hashes` is used only as
+  far as the host's seal in `state.json` covers it (one file, the one last worked on): the rest of it is cut off, and a
+  file the seal does not cover, or whose first block is not the log's, is removed and read again from the sources.
 - **Alerting.** Core's `rutent_reader_last_unreadable_reason{network,reason}` carries the reason of the last unreadable
   answer. A host is not given a history source without an alert rule on `history_gap_long`.
-- **Limits.** The host's egress layer takes no answer over 512 KiB, so a block whose body is larger is not filled and
-  stays unread: a question about it is answered `history_unavailable`, and the gap stays open. The same goes for a block
+- **Limits.** The host's egress layer takes no answer over 512 KiB, and a body comes in hex, so a block whose body is
+  over about 256 KiB is not filled and stays unread: a question about it is answered `history_unavailable`, and the gap
+  stays open. The block that carries a runtime upgrade's code will normally be over it, so if it falls in a gap, that
+  gap stays open. The same goes for a block
   whose body is not the header's, or that the reader can't decode. The blocks around it are read, since its header
   proves its parent, and it is asked for again, later and later up to every 10 minutes. A state proof that is not given is
   another matter: it is a source not answering, not a bad block. The reading stops at that block, since the one below it
@@ -164,7 +169,8 @@ all unreadable.
 - A block whose time it can't read: `Timestamp.Now` is read with the events, must be a `u64`, and must be what the one
   bare `Timestamp.set` of the body states.
 - Transfers recorded outside any extrinsic: in a block's initialization or finalization phases, or at the index just
-  past its last extrinsic.
+  past its last extrinsic. An extrinsic outcome at that index, in a block whose body is not fetched, is kept as an
+  empty record: no transfer is lost or made up.
 - So local assets arriving in block initialization (by a cross-chain message, a scheduled call or a governance call)
   are not read. The segment waits, nothing is credited falsely, and the stuck-order alert tells.
 - A transfer a runtime hook makes after the inherents carries the index of the first ordinary extrinsic, and is read as

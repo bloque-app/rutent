@@ -544,6 +544,8 @@ pub struct Log {
     unjoined: u64,
     /// Whether a file of this directory is held back from the log.
     held_back: bool,
+    /// How far the headers file of a gap has got, for the seal: sealed at the start, then as the filler says.
+    gap: Option<GapMark>,
     floor: Option<u64>,
     notes: Vec<String>,
     /// A fault found while the log was filled, which stops the reader.
@@ -574,6 +576,7 @@ impl Log {
             unsynced: false,
             unjoined: 0,
             held_back: false,
+            gap: None,
             floor: fs::read_to_string(dir.join(FLOOR))
                 .ok()
                 .and_then(|text| text.trim().parse().ok()),
@@ -750,6 +753,7 @@ impl Log {
         let Some(mark) = mark else {
             return false;
         };
+        self.gap.clone_from(&mark.gap);
         let Some(sealed) = self.by_number.get(mark.number).filter(|at| {
             hex(&at.hash) == mark.hash
                 && self
@@ -792,6 +796,16 @@ impl Log {
         true
     }
 
+    /// How far the headers file of a gap has got.
+    pub fn gap_mark(&self) -> Option<GapMark> {
+        self.gap.clone()
+    }
+
+    /// Records how far a headers file has got, for the next seal.
+    pub fn set_gap(&mut self, gap: Option<GapMark>) {
+        self.gap = gap;
+    }
+
     /// The log's top for the host to seal, `None` if nothing is held.
     pub fn mark(&self) -> Option<Mark> {
         let (number, hash, digest) = self.last?;
@@ -809,7 +823,7 @@ impl Log {
             hash: hex(&hash),
             digest: hex(&digest),
             unjoined,
-            gap: None,
+            gap: self.gap.clone(),
         })
     }
 

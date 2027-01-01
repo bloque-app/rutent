@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use smoldot::header::{extrinsics_root, hash_from_scale_encoded_header};
 use smoldot::trie::proof_decode::{Config, decode_and_verify_proof};
 
-use crate::blocklog::{Fault, Log, Logged};
+use crate::blocklog::{Fault, GapMark, Log, Logged};
 use crate::history::{Archive, BODY_MAX, Call, HEADER_MAX, PROOF_MAX, Pacer};
 use crate::read::Layouts;
 
@@ -101,12 +101,39 @@ enum Failure {
     Unreadable(String),
     /// The log stops the reader.
     Fault(Fault),
+    /// A wait: nothing failed.
+    Wait,
 }
 
 impl From<Fault> for Failure {
     fn from(fault: Fault) -> Self {
         Failure::Fault(fault)
     }
+}
+
+/// Why a call has no result.
+enum Unanswered {
+    /// Nothing was sent, or the host asked for a wait: no fault of the source.
+    Wait,
+    /// The source, or the way to it, failed.
+    Failed(String),
+}
+
+impl From<Unanswered> for Failure {
+    fn from(unanswered: Unanswered) -> Self {
+        match unanswered {
+            Unanswered::Wait => Failure::Wait,
+            Unanswered::Failed(why) => Failure::Source(why),
+        }
+    }
+}
+
+/// `reply` as `check` reads it.
+fn checked<T>(
+    reply: Result<Value, Unanswered>,
+    check: impl FnOnce(&Value) -> Result<T, String>,
+) -> Result<T, Failure> {
+    check(&reply?).map_err(source)
 }
 
 /// The filler.
@@ -123,6 +150,10 @@ pub struct Filler {
     /// The proof of the lowest block pass 2 has not taken yet.
     lookahead: Option<(String, Proven)>,
     gap: Option<GapFile>,
+    /// How far each headers file may be believed, by its top: sealed at the start, or written by this process.
+    marks: BTreeMap<u64, GapMark>,
+    /// The latest time known: the step's, or when the last answer arrived.
+    clock: Option<Instant>,
 }
 
 fn lock(log: &Mutex<Log>) -> MutexGuard<'_, Log> {
@@ -145,6 +176,8 @@ impl Filler {
             skipped: BTreeMap::new(),
             lookahead: None,
             gap: None,
+            marks: BTreeMap::new(),
+            clock: None,
         }
     }
 
@@ -160,6 +193,7 @@ impl Filler {
 
     /// Does a bounded piece of the work over `log`, from `archive`, at `now`.
     pub fn step(&mut self, log: &Mutex<Log>, archive: &mut dyn Archive, now: Instant) -> Step {
+        self.clock = Some(now);
         let (frontier, waiting) = {
             let log = lock(log);
             if let Some(fault) = log.failed() {
@@ -210,6 +244,11 @@ impl Filler {
                 self.backoff.remove(&top);
                 Step::Progress
             }
+            Err(Failure::Wait) => {
+                self.lookahead = None;
+                let clock = self.clock.unwrap_or(now);
+                self.pacer.paused(clock).map_or(Step::Progress, Step::Wait)
+            }
             Err(Failure::Fault(fault)) if fault.label().is_some() => {
                 let mut log = lock(log);
                 if let Err(e) = Log::stop(log.directory(), &fault) {
@@ -227,11 +266,15 @@ impl Filler {
                     }
                     Failure::Unreadable(why) => (why, 1),
                     Failure::Fault(fault) => (fault.to_string(), 1),
+                    // Taken above.
+                    Failure::Wait => return Step::Progress,
                 };
                 self.lookahead = None;
                 let failed = self.backoff.get(&top).map_or(0, |(n, _)| *n) + 1;
-                self.backoff
-                    .insert(top, (failed, retry_at(now, failed, sources)));
+                self.backoff.insert(
+                    top,
+                    (failed, retry_at(self.clock.unwrap_or(now), failed, sources)),
+                );
                 self.notes
                     .push(format!("history below block {top} not read: {why}"));
                 Step::Progress
@@ -252,32 +295,58 @@ impl Filler {
         now: Instant,
         top: u64,
     ) -> Result<(), Failure> {
-        let (directory, held) = {
+        let (directory, held, top_hash) = {
             let log = lock(log);
+            if let Some(mark) = log.gap_mark() {
+                self.marks.entry(mark.top).or_insert(mark);
+            }
             (
                 log.directory().to_path_buf(),
                 log.hash_of(top - 1).is_some(),
+                log.hash_of(top)
+                    .or_else(|| self.skipped.get(&top).map(|s| s.header.hash.clone())),
             )
         };
         // A gap file of this block is gone on with even once pass 2 has made its blocks held.
         if self.gap.as_ref().is_none_or(|gap| gap.top() != top) {
-            self.gap = GapFile::open(&directory, top)
+            self.gap = GapFile::open(&directory, top, self.marks.get(&top), top_hash.as_deref())
                 .map_err(|e| Failure::Unreadable(format!("the headers file: {e}")))?;
         }
         if self.gap.is_none() {
             if held {
                 return self.verify(log, archive, now, top);
             }
-            let header = self.header_of(log, archive, now, top)?;
+            let header = self.header_of(log, archive, top)?;
             self.gap = Some(
                 GapFile::create(&directory, &Entry::of(&header))
                     .map_err(|e| Failure::Unreadable(format!("the headers file: {e}")))?,
             );
         }
-        if self.pass_one(log, archive, now)? {
+        self.keep_mark(log);
+        if self.pass_one(log, archive)? {
             self.pass_two(log, archive, now)?;
         }
         Ok(())
+    }
+
+    /// Puts the headers file in use under the next seal.
+    fn keep_mark(&mut self, log: &Mutex<Log>) {
+        if let Some(gap) = &self.gap {
+            let mark = gap.mark();
+            self.marks.insert(mark.top, mark.clone());
+            lock(log).set_gap(Some(mark));
+        }
+    }
+
+    /// Removes the file of a gap that is filled; the seal goes on covering another, if there is one.
+    fn gap_done(&mut self, log: &Mutex<Log>) -> Result<(), Failure> {
+        let Some(gap) = self.gap.take() else {
+            return Ok(());
+        };
+        self.marks.remove(&gap.top());
+        lock(log).set_gap(self.marks.values().next_back().cloned());
+        gap.remove()
+            .map_err(|e| Failure::Unreadable(format!("the headers file: {e}")))
     }
 
     /// The header of held block `number`, proven by the hash its record holds.
@@ -285,7 +354,6 @@ impl Filler {
         &mut self,
         log: &Mutex<Log>,
         archive: &mut dyn Archive,
-        now: Instant,
         number: u64,
     ) -> Result<Header, Failure> {
         let held = lock(log).hash_of(number);
@@ -301,11 +369,10 @@ impl Filler {
         {
             return Ok(header.clone());
         }
-        let header = self
-            .ask(archive, now, &[header_call(&hash)])
-            .remove(0)
-            .and_then(|value| checked_header(&value, number, &hash))
-            .map_err(source)?;
+        let header = checked(
+            self.ask(archive, &[header_call(&hash)]).remove(0),
+            |value| checked_header(value, number, &hash),
+        )?;
         self.know(header.clone(), None);
         Ok(header)
     }
@@ -318,12 +385,7 @@ impl Filler {
     }
 
     /// The runtime that ran block `header`, from what is known or a proof of it.
-    fn upgrade_of(
-        &mut self,
-        archive: &mut dyn Archive,
-        now: Instant,
-        header: &Header,
-    ) -> Result<u32, Failure> {
+    fn upgrade_of(&mut self, archive: &mut dyn Archive, header: &Header) -> Result<u32, Failure> {
         if let Some(skipped) = self.skipped.get(&header.number)
             && skipped.header.hash == header.hash
         {
@@ -334,26 +396,22 @@ impl Filler {
         {
             return Ok(*upgrade);
         }
-        let proven = self
-            .ask(archive, now, &[proof_call(&header.hash)])
-            .remove(0)
-            .and_then(|value| checked_proof(&value, &header.state_root))
-            .map_err(source)?;
+        let proven = checked(
+            self.ask(archive, &[proof_call(&header.hash)]).remove(0),
+            |value| checked_proof(value, &header.state_root),
+        )?;
         self.know(header.clone(), Some(proven.upgrade));
         Ok(proven.upgrade)
     }
 
     /// Makes `calls`, as many in flight at any time as the pace allows, and gives their results in the calls' order.
-    fn ask(
-        &mut self,
-        archive: &mut dyn Archive,
-        now: Instant,
-        calls: &[Call],
-    ) -> Vec<Result<Value, String>> {
-        let mut out: Vec<Option<Result<Value, String>>> = vec![None; calls.len()];
+    /// Once the pace asks for a wait, nothing more is sent.
+    fn ask(&mut self, archive: &mut dyn Archive, calls: &[Call]) -> Vec<Result<Value, Unanswered>> {
+        let mut out: Vec<Option<Result<Value, Unanswered>>> = calls.iter().map(|_| None).collect();
         let (mut sent, mut flying) = (0, 0);
         loop {
             while flying < self.pacer.limit()
+                && self.clock.is_none_or(|at| self.pacer.paused(at).is_none())
                 && let Some(call) = calls.get(sent)
             {
                 archive.send(sent, call);
@@ -364,13 +422,34 @@ impl Filler {
                 break;
             };
             flying -= 1;
-            self.pacer.record(reply.took, now);
+            self.clock = self.clock.max(Some(reply.at));
+            let result = match reply.result {
+                Ok(value) => {
+                    self.pacer.record(reply.took, reply.at);
+                    Ok(value)
+                }
+                // The host's own refusals for now.
+                Err(why) if why == "limit_reached" || why == "reader_behind" => {
+                    self.pacer.wait(reply.at);
+                    Err(Unanswered::Wait)
+                }
+                Err(why) => Err(Unanswered::Failed(why)),
+            };
             if let Some(slot) = out.get_mut(id) {
-                *slot = Some(reply.result);
+                *slot = Some(result);
             }
         }
         out.into_iter()
-            .map(|result| result.unwrap_or_else(|| Err("no reply".to_owned())))
+            .enumerate()
+            .map(|(i, result)| {
+                result.unwrap_or_else(|| {
+                    Err(if i < sent {
+                        Unanswered::Failed("no reply".to_owned())
+                    } else {
+                        Unanswered::Wait
+                    })
+                })
+            })
             .collect()
     }
 
@@ -388,8 +467,8 @@ impl Filler {
         now: Instant,
         top: u64,
     ) -> Result<(), Failure> {
-        let above = self.header_of(log, archive, now, top)?;
-        let mut after = self.upgrade_of(archive, now, &above)?;
+        let above = self.header_of(log, archive, top)?;
+        let mut after = self.upgrade_of(archive, &above)?;
         let numbers: Vec<(u64, String)> = {
             let log = lock(log);
             let floor = log.floor().unwrap_or(0);
@@ -409,7 +488,7 @@ impl Filler {
             .iter()
             .flat_map(|(_, hash)| [header_call(hash), proof_call(hash)])
             .collect();
-        let mut replies = self.ask(archive, now, &calls).into_iter();
+        let mut replies = self.ask(archive, &calls).into_iter();
         let mut parent = above.parent;
         let mut read = Vec::new();
         let mut broke = None;
@@ -421,13 +500,12 @@ impl Filler {
             let (Some(header), Some(proof)) = (replies.next(), replies.next()) else {
                 break;
             };
-            let checked = header
-                .and_then(|v| checked_header(&v, *number, hash))
-                .and_then(|h| Ok((proof.and_then(|v| checked_proof(&v, &h.state_root))?, h)));
-            let (proven, header) = match checked {
-                Ok(checked) => checked,
-                Err(why) => {
-                    broke = Some(source(why));
+            let both = checked(header, |v| checked_header(v, *number, hash))
+                .and_then(|h| Ok((checked(proof, |v| checked_proof(v, &h.state_root))?, h)));
+            let (proven, header) = match both {
+                Ok(both) => both,
+                Err(failure) => {
+                    broke = Some(failure);
                     break;
                 }
             };
@@ -469,18 +547,17 @@ impl Filler {
             .filter(|(_, needed)| **needed)
             .map(|(block, _)| body_call(&block.header.hash))
             .collect();
-        let mut bodies = self.ask(archive, now, &calls).into_iter();
-        let mut distrust = false;
+        let mut bodies = self.ask(archive, &calls).into_iter();
+        let (mut distrust, mut waits) = (false, false);
         for (block, needed) in read.iter().zip(needed) {
             let body = needed.then(|| {
-                bodies
+                let reply = bodies
                     .next()
-                    .unwrap_or_else(|| Err("no reply".to_owned()))
-                    .and_then(|v| checked_body(&v, &block.header.extrinsics_root))
-                    .map_err(source)
+                    .unwrap_or_else(|| Err(Unanswered::Failed("no reply".to_owned())));
+                checked(reply, |v| checked_body(v, &block.header.extrinsics_root))
             });
             let number = block.header.number;
-            let (why, sources) = match self.take_one(log, archive, now, block, body) {
+            let (why, sources) = match self.take_one(log, archive, block, body) {
                 Ok(()) => {
                     self.skipped.remove(&number);
                     continue;
@@ -490,6 +567,10 @@ impl Filler {
                     (why, archive.sources().max(1))
                 }
                 Err(Failure::Unreadable(why)) => (why, 1),
+                Err(Failure::Wait) => {
+                    waits = true;
+                    break;
+                }
                 Err(fault) => return Err(fault),
             };
             let failed = self.skipped.get(&number).map_or(0, |s| s.failed) + 1;
@@ -499,7 +580,7 @@ impl Filler {
                     header: block.header.clone(),
                     upgrade: block.proven.upgrade,
                     failed,
-                    until: retry_at(now, failed, sources),
+                    until: retry_at(self.clock.unwrap_or(now), failed, sources),
                 },
             );
             self.notes.push(format!(
@@ -509,7 +590,7 @@ impl Filler {
         if distrust {
             archive.distrust();
         }
-        Ok(())
+        if waits { Err(Failure::Wait) } else { Ok(()) }
     }
 
     /// Takes one block into the log, with its body where it needs one.
@@ -517,7 +598,6 @@ impl Filler {
         &mut self,
         log: &Mutex<Log>,
         archive: &mut dyn Archive,
-        now: Instant,
         block: &Read,
         body: Option<Result<Vec<Vec<u8>>, Failure>>,
     ) -> Result<(), Failure> {
@@ -526,7 +606,7 @@ impl Filler {
         let appended = lock(log).append_read(&kept, self.installs(block));
         match appended {
             Ok(()) => Ok(()),
-            Err(Fault::Conflict(_)) => self.differs(log, archive, now, block, body),
+            Err(Fault::Conflict(_)) => self.differs(log, archive, block, body),
             Err(fault) => Err(fault.into()),
         }
     }
@@ -545,18 +625,17 @@ impl Filler {
         &mut self,
         log: &Mutex<Log>,
         archive: &mut dyn Archive,
-        now: Instant,
         block: &Read,
         body: Option<Vec<Vec<u8>>>,
     ) -> Result<(), Failure> {
         if body.is_some() {
             return Err(Fault::Conflict(block.header.number).into());
         }
-        let body = self
-            .ask(archive, now, &[body_call(&block.header.hash)])
-            .remove(0)
-            .and_then(|v| checked_body(&v, &block.header.extrinsics_root))
-            .map_err(source)?;
+        let body = checked(
+            self.ask(archive, &[body_call(&block.header.hash)])
+                .remove(0),
+            |v| checked_body(v, &block.header.extrinsics_root),
+        )?;
         let kept = self.decode(block, &body, true)?;
         Ok(lock(log).append_read(&kept, self.installs(block))?)
     }
@@ -591,12 +670,7 @@ impl Filler {
 
     /// Goes on down from the lowest header the file holds, by a stretch. `true` once it meets a held
     /// block or the floor.
-    fn pass_one(
-        &mut self,
-        log: &Mutex<Log>,
-        archive: &mut dyn Archive,
-        now: Instant,
-    ) -> Result<bool, Failure> {
+    fn pass_one(&mut self, log: &Mutex<Log>, archive: &mut dyn Archive) -> Result<bool, Failure> {
         let Some(lowest) = self.gap.as_ref().map(|gap| gap.lowest().clone()) else {
             return Ok(false);
         };
@@ -618,33 +692,28 @@ impl Filler {
                 .take_while(|n| log.hash_of(*n).is_none())
                 .collect()
         };
-        let hashes = self
-            .ask(
-                archive,
-                now,
-                &[Call {
-                    method: "chain_getBlockHash",
-                    params: json!([numbers]),
-                }],
-            )
-            .remove(0)
-            .and_then(|value| hashes_of(&value, numbers.len()))
-            .map_err(source)?;
+        let by_number = Call {
+            method: "chain_getBlockHash",
+            params: json!([numbers]),
+        };
+        let hashes = checked(self.ask(archive, &[by_number]).remove(0), |value| {
+            hashes_of(value, numbers.len())
+        })?;
         let calls: Vec<Call> = hashes.iter().map(|h| header_call(h)).collect();
-        let replies = self.ask(archive, now, &calls);
+        let replies = self.ask(archive, &calls);
         let mut parent = lowest.parent_hash();
         let mut kept = Vec::new();
         let mut broke = None;
         for ((number, hash), reply) in numbers.iter().zip(&hashes).zip(replies) {
             // The chain from above, never the hash by number, is what a header is kept by.
-            let header = match reply.and_then(|v| checked_header(&v, *number, &parent)) {
+            let header = match checked(reply, |v| checked_header(v, *number, &parent)) {
                 Ok(header) if *hash == parent => header,
                 Ok(_) => {
                     broke = Some(source(format!("block {number} has another hash by number")));
                     break;
                 }
-                Err(why) => {
-                    broke = Some(source(why));
+                Err(failure) => {
+                    broke = Some(failure);
                     break;
                 }
             };
@@ -655,6 +724,7 @@ impl Filler {
             gap.append(&kept)
                 .map_err(|e| Failure::Unreadable(format!("the headers file: {e}")))?;
         }
+        self.keep_mark(log);
         broke.map_or(Ok(false), Err)
     }
 
@@ -682,7 +752,7 @@ impl Filler {
                 .collect()
         };
         let Some(highest) = todo.last().map(|e| e.number) else {
-            return gap_done(&mut self.gap);
+            return self.gap_done(log);
         };
         let child =
             entries[entries.len() - 1 - (highest + 1 - gap.lowest().number) as usize].clone();
@@ -706,14 +776,14 @@ impl Filler {
             .iter()
             .map(|h| proof_call(&h.hash))
             .collect();
-        let replies = self.ask(archive, now, &calls);
+        let replies = self.ask(archive, &calls);
         let mut proofs: Vec<Proven> = cached.into_iter().collect();
         let mut broke = None;
         for (reply, header) in replies.into_iter().zip(headers.iter().skip(proofs.len())) {
-            match reply.and_then(|v| checked_proof(&v, &header.state_root)) {
+            match checked(reply, |v| checked_proof(v, &header.state_root)) {
                 Ok(proven) => proofs.push(proven),
-                Err(why) => {
-                    broke = Some(source(why));
+                Err(failure) => {
+                    broke = Some(failure);
                     break;
                 }
             }
@@ -752,7 +822,7 @@ impl Filler {
             .as_ref()
             .is_some_and(|gap| lock(log).is_joined(gap.top() - 1))
         {
-            gap_done(&mut self.gap)?;
+            self.gap_done(log)?;
         }
         Ok(())
     }
@@ -764,16 +834,6 @@ fn retry_at(now: Instant, failed: u32, sources: usize) -> Instant {
     match (failed as usize).checked_sub(sources) {
         Some(over) => now + BACKOFF.saturating_mul(1 << over.min(8)).min(BACKOFF_MAX),
         None => now,
-    }
-}
-
-/// Removes the file of a gap that is filled.
-fn gap_done(gap: &mut Option<GapFile>) -> Result<(), Failure> {
-    match gap.take() {
-        Some(gap) => gap
-            .remove()
-            .map_err(|e| Failure::Unreadable(format!("the headers file: {e}"))),
-        None => Ok(()),
     }
 }
 

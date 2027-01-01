@@ -674,7 +674,8 @@ fn entries_written_after_the_seal_are_cut_off_and_asked_for_again() {
 // verifies: DEC-28
 #[test]
 fn without_a_seal_the_headers_file_is_removed_and_pass_one_starts_again() {
-    assert_eq!(asked_again(None), 128);
+    // The two steps' 128 headers and the top's own.
+    assert_eq!(asked_again(None), 129);
 }
 
 // verifies: DEC-28

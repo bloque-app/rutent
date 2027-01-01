@@ -102,7 +102,13 @@ impl Pacer {
         self.limit
     }
 
-    /// Takes the time one answer took, the answer having come at `now`.
+    /// Sends nothing for [`PAUSE`] from `now`: the host or a slow source asks for a wait.
+    pub fn wait(&mut self, now: Instant) {
+        self.paused_until = self.paused_until.max(Some(now + PAUSE));
+    }
+
+    /// Takes the time one good answer took, the answer having come at `now`. An error is not an answer here: however
+    /// fast, it says nothing of what the source can take.
     pub fn record(&mut self, took: Duration, now: Instant) {
         if took > SLOW {
             self.fast = 0;
@@ -110,7 +116,7 @@ impl Pacer {
             if self.slow >= SLOW_IN_A_ROW {
                 self.slow = 0;
                 self.limit = 1;
-                self.paused_until = Some(now + PAUSE);
+                self.wait(now);
             }
             return;
         }

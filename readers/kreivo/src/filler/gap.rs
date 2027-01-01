@@ -3,7 +3,9 @@
 //! file's, and nothing is ever answered from it.
 //!
 //! It is a header of 37 bytes and then entries of the block's number, hash, parent, state root and extrinsics root,
-//! each followed by the BLAKE2b digest of the digest before it and the entry. A tail that does not hold is cut off.
+//! each followed by the BLAKE2b digest of the digest before it and the entry. Those digests are unkeyed, and pass 2
+//! believes the roots it finds here, so a file read again is taken only as far as a [`GapMark`] under the host's seal
+//! (or one this process made) covers it: the rest is cut off, and a file no mark covers is removed.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -12,6 +14,7 @@ use std::path::{Path, PathBuf};
 use blake2_rfc::blake2b::Blake2b;
 
 use super::{Header, hex};
+use crate::blocklog::GapMark;
 
 const MAGIC: &[u8; 5] = b"RKGH\x01";
 const HEAD: usize = 37;
@@ -113,8 +116,14 @@ fn path_of(dir: &Path, top: u64) -> PathBuf {
 }
 
 impl GapFile {
-    /// The file of the gap below block `top`, if there is one that holds an entry.
-    pub fn open(dir: &Path, top: u64) -> io::Result<Option<Self>> {
+    /// The file of the gap below block `top`, as far as `mark` covers it. Removed, and `None`, where there is no mark
+    /// of it, the file is not what was marked, or its first entry is not the block of the hash `held`.
+    pub fn open(
+        dir: &Path,
+        top: u64,
+        mark: Option<&GapMark>,
+        held: Option<&str>,
+    ) -> io::Result<Option<Self>> {
         let path = path_of(dir, top);
         let mut file = match OpenOptions::new().read(true).append(true).open(&path) {
             Ok(file) => file,
@@ -123,6 +132,8 @@ impl GapFile {
         };
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
+        let covered = mark.filter(|mark| mark.top == top);
+        let wanted = covered.map_or(0, |mark| mark.entries);
         let mut entries: Vec<Entry> = Vec::new();
         let mut tip = [0; 32];
         if bytes.get(..MAGIC.len()) == Some(&MAGIC[..]) {
@@ -132,6 +143,9 @@ impl GapFile {
                 .as_chunks::<{ ENTRY + 32 }>()
                 .0
             {
+                if entries.len() as u64 >= wanted {
+                    break;
+                }
                 let next = digest(&tip, &record[..ENTRY]);
                 let entry = Entry::read(&record[..ENTRY]);
                 let follows = match entries.last() {
@@ -139,7 +153,7 @@ impl GapFile {
                         above.number.checked_sub(1) == Some(entry.number)
                             && above.parent == entry.hash
                     }
-                    None => entry.number == top,
+                    None => entry.number == top && held == Some(hex(&entry.hash).as_str()),
                 };
                 if next != record[ENTRY..] || !follows {
                     break;
@@ -148,7 +162,9 @@ impl GapFile {
                 entries.push(entry);
             }
         }
-        if entries.is_empty() {
+        let as_marked = covered
+            .is_some_and(|mark| entries.len() as u64 == mark.entries && hex(&tip) == mark.digest);
+        if entries.is_empty() || !as_marked {
             fs::remove_file(&path)?;
             return Ok(None);
         }
@@ -159,6 +175,15 @@ impl GapFile {
             entries,
             tip,
         }))
+    }
+
+    /// What of the file a seal is to cover: all of it, which is synced.
+    pub fn mark(&self) -> GapMark {
+        GapMark {
+            top: self.top(),
+            entries: self.entries.len() as u64,
+            digest: hex(&self.tip),
+        }
     }
 
     /// A new file, beginning at `top`.
