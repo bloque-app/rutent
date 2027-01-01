@@ -1041,3 +1041,128 @@ fn a_new_status_answer_of_a_stuck_part_still_reaches_the_payer() {
         [&per_order_reference(1)]
     );
 }
+
+/// A person at the operator's desk who may confirm and decline a reported outcome.
+fn desk(core: &Core) -> rutent_contracts::core_internal::Actor {
+    use rutent_core_authz::roles::Permission;
+    let desk = rutent_contracts::core_internal::Actor {
+        party: id("made-up-operator-desk"),
+        acts: id("made-up-operator-clerk"),
+        role: rutent_contracts::core_internal::Role::Operator,
+        kind: rutent_contracts::core_internal::ActorKind::Person,
+    };
+    let mut registers = core.registers();
+    registers.list(&desk);
+    registers.permit(&desk, Permission::ConfirmOutcome);
+    registers.permit(&desk, Permission::DeclineOutcome);
+    desk
+}
+
+/// A confirmation, or else a decline, of a failed outcome nobody reported, naming `other`: Core takes `other` as
+/// evidence and then refuses.
+fn refused_naming(core: &mut Core, order: &Id, withdrawal: &Id, confirms: bool, other: &[u8]) {
+    let desk = desk(core);
+    let evidence = core.log().entries()[0].0.clone();
+    let report = rutent_core_orch::schedule::ReportNamed {
+        outcome: rutent_core_orch::stuck::Resolved::Failed,
+        version: 1,
+        evidence: &evidence,
+    };
+    let answered = if confirms {
+        core.confirm_reported_outcome_as_core_answers(order, withdrawal, &desk, report, other)
+    } else {
+        core.decline_reported_outcome(order, withdrawal, &desk, report, other)
+    }
+    .expect("the log takes what was written");
+    assert!(answered.is_err(), "no such report: {answered:?}");
+    // The next tick tells the order's caller what Core holds, and asks the reserve nothing.
+    core.set_status_cadence(RESERVE, u64::MAX);
+    core.clock.advance(1);
+    core.tick();
+}
+
+/// Reopened past the newer reference, a Core holds none. A person then names the reserve's own older statement: the
+/// payer's caller is told nothing of it.
+fn names_the_older_statement_after_the_instruction_was_dropped(name: &str, confirms: bool) {
+    let (
+        Waiting {
+            mut core,
+            request,
+            order,
+            withdrawal,
+        },
+        _,
+    ) = answered_in_turn(
+        name,
+        Behaviour::act(Act::Unknown),
+        vec![
+            pending_with(per_order_reference(1)),
+            pending_with(per_order_reference(2)),
+        ],
+    );
+    let older = core.kept_result(&order, &withdrawal).expect("kept");
+    assert!(carries(&older, &per_order_reference(2)), "the older one");
+    let lost = per_order_reference(1);
+    core.segments_reopened_reading(&mut |_, bytes| (!carries(&bytes, &lost)).then_some(bytes));
+    assert!(told_instructions(&mut core, &request).is_empty());
+    refused_naming(&mut core, &order, &withdrawal, confirms, &older);
+    let told = told_instructions(&mut core, &request);
+    assert!(
+        told.is_empty(),
+        "told a dropped instruction again: {told:?}"
+    );
+}
+
+// verifies: REQ-ORD-40, NFR-6, REQ-ORD-1
+#[test]
+fn a_decline_naming_an_old_statement_gives_the_payer_no_instruction() {
+    names_the_older_statement_after_the_instruction_was_dropped("req-payer-decline-old", false);
+}
+
+// verifies: REQ-ORD-40, NFR-6, REQ-ORD-1
+#[test]
+fn a_confirmation_naming_an_old_statement_gives_the_payer_no_instruction() {
+    names_the_older_statement_after_the_instruction_was_dropped("req-payer-confirm-old", true);
+}
+
+/// A statement saying the withdrawal ended takes the held instruction away, whoever brings it: here a confirmation that
+/// Core then refuses.
+// verifies: REQ-ORD-40, REQ-ORD-1
+#[test]
+fn a_refused_confirmation_naming_the_withdrawals_end_retires_the_instruction() {
+    let (
+        Waiting {
+            mut core,
+            request,
+            order,
+            withdrawal,
+        },
+        told,
+    ) = answered_in_turn(
+        "req-payer-confirm-ended",
+        Behaviour::act(Act::Unknown),
+        vec![pending_with(per_order_reference(1))],
+    );
+    assert_eq!(told[0].len(), 1, "held: {told:?}");
+    let pending = core.kept_result(&order, &withdrawal).expect("kept");
+    let mut ended: serde_json::Value = serde_json::from_slice(&pending).expect("JSON");
+    let transaction = ended["statement"]["transaction"]
+        .as_str()
+        .expect("a transaction")
+        .to_owned();
+    let statement = ended["statement"].as_object_mut().expect("a statement");
+    statement.remove("payer_instruction");
+    statement.insert(
+        "outcome".to_owned(),
+        serde_json::json!({
+            "status": "failed",
+            "evidence": [{ "grade": 3, "reference": format!("{RESERVE}:{transaction}"), "by": RESERVE }],
+        }),
+    );
+    ended["made_at"] = core.clock.timestamp().as_str().into();
+    assert!(core.world().sign_as(RESERVE, &mut ended));
+    let ended = serde_json::to_vec(&ended).expect("JSON");
+    refused_naming(&mut core, &order, &withdrawal, true, &ended);
+    let told = told_instructions(&mut core, &request);
+    assert!(told.is_empty(), "retired: {told:?}");
+}
