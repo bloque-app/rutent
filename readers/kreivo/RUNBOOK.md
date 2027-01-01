@@ -54,6 +54,11 @@ a checkpoint not yet deployed could name it. So after **any** suspicion about th
 reader (its process, its binary or its host), **wipe its state directory before it starts again**. That start has no
 saved root, so it needs a compiled checkpoint under seven days old.
 
+To wipe is to move the whole directory aside and keep it, never to delete it: after a suspicion it is also the evidence.
+The directory holds the log of blocks too (below), which is no more trusted than the saved root, so it goes aside with
+it; the reader starts with an empty directory, and questions about older blocks are then answered `history_unavailable`,
+and Core waits. If `blocks.stopped` is in the directory, nothing in it is moved before the person's decision (below).
+
 ## Going back to the previous release
 
 A saved state is used only by a reader compiled with the checkpoint it was saved under. Two releases with the same
@@ -74,8 +79,9 @@ Before going back, do step 0, then check the rest:
 2. Which checkpoint the saved state records: `checkpoint.generated` in the state directory's `state.json`, in seconds
    since the Unix epoch.
 3. Whether to wipe the state directory:
-   - After any suspicion about either reader, wipe it (above). The previous binary's checkpoint must then be under seven
-     days old.
+   - After any suspicion about either reader, wipe it (above): move it aside, with its log of blocks, and keep it; never
+     delete it. If `blocks.stopped` is in it, nothing is moved before the person's decision (below). The previous
+     binary's checkpoint must then be under seven days old.
    - If the state is the previous release's own (the new one has not saved), keep it: with a checkpoint seven days old
      or more, it is what can still let that binary start, within the age bounds above.
    - If the new release has saved, wiping changes nothing for the start: the previous binary does not use that state.
