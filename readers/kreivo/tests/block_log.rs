@@ -1685,6 +1685,31 @@ fn read_upgrade(head: u64, previous: Option<Previous<'static>>) -> (Vec<u64>, Ve
     (kept, said)
 }
 
+// verifies: DEC-28
+#[test]
+fn an_upgrade_block_whose_parent_cannot_be_read_is_not_kept_and_is_read_again() {
+    // The client answers for the block and not for its parent, so its events alone say it installed a runtime.
+    let (dir, chain) = (Dir::new(), upgrade_chain(UPGRADE_BLOCK));
+    let parent = chain.0.lock().unwrap().real.remove(0);
+    let mut reader = Reader::start(&dir, &chain);
+    let answer = reader.ask(report_of(signed(u64::MAX)));
+    assert!(matches!(answer, Answered::Unreadable { .. }), "{answer:?}");
+    let held = || {
+        Log::open(&dir.0)
+            .unwrap()
+            .block(UPGRADE_BLOCK)
+            .unwrap()
+            .is_some()
+    };
+    assert!(!held(), "not kept");
+    // Read at the next refresh, once the parent is.
+    chain.0.lock().unwrap().real.insert(0, parent);
+    reader.read(1);
+    assert!(reader.said("decoded with the layout of spec_version 134") == 1);
+    reader.stop();
+    assert!(held());
+}
+
 /// No previous layout pinned.
 const NONE_PINNED: Previous<'static> = Previous {
     pin: "",
