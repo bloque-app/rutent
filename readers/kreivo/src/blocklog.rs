@@ -13,7 +13,7 @@
 //!
 //! **A file that fails its checks.** A last record cut short is a write that did not finish, and is truncated. Any
 //! other failure is not: the file is set aside whole under another name, never cut or deleted, and its blocks are not
-//! held. A file of another format is left where it is and not read.
+//! held. So is a file of another format.
 //!
 //! **What is answered from.** A block is *joined* once it is known to be on the chain: read in this process, or reached
 //! by parent hashes from one that was. A log whose top the host's seal holds is joined whole at a start, but for the
@@ -56,6 +56,9 @@ const AROUND: usize = 40;
 
 /// The most bytes of one record's body: far more than a block's transfers take.
 const MAX_BODY: usize = 16 << 20;
+
+/// Why a file with a bad record is set aside.
+const BAD_RECORD: &str = "has a record that fails its check";
 
 /// The mark that stops the reader.
 const STOPPED: &str = "blocks.stopped";
@@ -528,14 +531,10 @@ impl Log {
                 fs::remove_file(&path)?;
                 return Ok(());
             }
-            return self.set_aside(&name);
+            return self.set_aside(&name, BAD_RECORD);
         };
         if head[..4] != MAGIC[..] || head[4] != FORMAT {
-            self.held_back = true;
-            self.notes.push(format!(
-                "block log: {name} is of another format: left as it is, not read"
-            ));
-            return Ok(());
+            return self.set_aside(&name, "is of another format");
         }
         let mut tip: Hash = [0; 32];
         tip.copy_from_slice(&head[5..]);
@@ -546,7 +545,7 @@ impl Log {
             match record(rest, &tip) {
                 Found::Record(body, stated, length) => {
                     let Ok(stored) = Stored::decode(&mut &body[..]) else {
-                        return self.set_aside(&name);
+                        return self.set_aside(&name, BAD_RECORD);
                     };
                     records.push((stored, offset as u32, stated));
                     tip = stated;
@@ -557,7 +556,7 @@ impl Log {
                     cut = true;
                     break;
                 }
-                Found::CutShort | Found::Bad => return self.set_aside(&name),
+                Found::CutShort | Found::Bad => return self.set_aside(&name, BAD_RECORD),
             }
         }
         let mut file = private().open(&path)?;
@@ -602,16 +601,16 @@ impl Log {
     }
 
     /// Renames the file `name` to one the log does not read, whole.
-    fn set_aside(&mut self, name: &str) -> Result<(), Fault> {
-        let aside = (0u32..)
-            .map(|n| format!("{name}.aside{n}"))
+    fn set_aside(&mut self, name: &str, why: &str) -> Result<(), Fault> {
+        let aside = std::iter::once(format!("{name}.set-aside"))
+            .chain((1u32..).map(|n| format!("{name}.set-aside.{n}")))
             .find(|aside| !self.dir.join(aside).exists())
             .ok_or_else(|| Fault::Io("no name to set a file aside under".to_owned()))?;
         fs::rename(self.dir.join(name), self.dir.join(&aside))?;
         sync_directory(&self.dir)?;
         self.held_back = true;
         self.notes.push(format!(
-            "block log: {name} has a record that fails its check: set aside as {aside}, its blocks not held"
+            "block log: {name} {why}: set aside as {aside}, its blocks not held"
         ));
         Ok(())
     }
