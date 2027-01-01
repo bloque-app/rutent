@@ -26,9 +26,10 @@ pub const MAX_SUBSCRIPTIONS: u32 = 8;
 /// How long the reader waits for an answer to one question.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// How long the whole hourly save may take, both chains' exports and the host's seal together: the serving loop answers
-/// no question meanwhile, so it is far less than an ordinary call. With an idle refresh (1 s) ahead of it and a
-/// question's read (4 s) behind it, that is 8 s of the host's 10 s hang limit.
+/// How long the hourly save waits for both chains' exports and the host's seal, together: the serving loop answers no
+/// question meanwhile, so it is far less than an ordinary call. The files' writes and syncs come after and are not
+/// under this bound. With an idle refresh (1 s) ahead of the save and a question's read (4 s) behind it, that is 8 s of
+/// the host's 10 s hang limit, which leaves 2 s for what is not timed.
 pub const DATABASE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The most bytes of database the reader asks its client for, of each chain: the client trims what it gives to fit,

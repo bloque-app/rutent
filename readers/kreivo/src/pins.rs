@@ -24,6 +24,8 @@ pub const MAX_CHECKPOINT_AGE_SECONDS: i64 = KUSAMA_UNBONDING_SECONDS - 1;
 /// days. A seal shows that the host sealed a digest its reader sent, not that the reader was honest, so a compromised
 /// reader could have a false root sealed. A saved root lives at most until the next release's checkpoint (the state
 /// records the checkpoint it descends from, and a binary with another one does not use it), and at most these 28 days.
+/// The first of the two holds only as far as its reader recorded the checkpoint it ran with: the record is the sealing
+/// reader's own word.
 pub const ANCHOR_BOUND_SECONDS: i64 = 28 * 86_400;
 
 /// The oldest the compiled checkpoint may be for a saved root to be used: strictly under [`ANCHOR_BOUND_SECONDS`].

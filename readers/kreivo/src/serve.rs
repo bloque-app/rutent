@@ -508,9 +508,12 @@ fn report_root(link: &Arc<Link>, root: Root, anchored: Option<(i64, Instant)>) {
 }
 
 /// Saves both chains' state, sealed by the host, if the reader is checked and has a directory for it. A failure is
-/// logged and leaves the state saved before, which its own age bounds. No question is answered meanwhile, so the two
-/// exports and the host's seal share one bound, [`DATABASE_TIMEOUT`]: with an idle refresh before and a question's read
-/// after, a question stays under the host's hang limit.
+/// logged. One before the renames leaves the state saved before, which its own age bounds. Between the two renames it
+/// leaves a state beside a seal that isn't its own, discarded on resume. In the directory sync after them, the new
+/// files are already in place and the next start reads them, though a power loss may still undo the renames.
+///
+/// No question is answered meanwhile, so the two exports and the host's seal share one bound, [`DATABASE_TIMEOUT`]:
+/// with an idle refresh before and a question's read after, a question stays under the host's hang limit.
 fn save<N: Node>(
     link: &Arc<Link>,
     node: Option<&mut N>,
