@@ -1695,7 +1695,7 @@ impl Stuck {
             Resolved::Unknown => return Err(ResolveError::OutcomeUnknown),
         };
         states(evidence, outcome)?;
-        if made_again(&motion.declined, outcome, evidence) {
+        if made_again(&motion.declined, outcome, evidence.receipt()) {
             return Err(ResolveError::ReportDeclined);
         }
         let effect = motion
@@ -1797,7 +1797,7 @@ impl Stuck {
             .receipt
             .clone()
             .ok_or(ResolveError::NoDecision)?;
-        on_its_own_statement(confirming.evidence, &report.evidence, &effect)?;
+        on_its_own_statement(confirming.evidence.receipt(), &report.evidence, &effect)?;
         from_a_party(
             confirming.evidence.receipt(),
             confirming.order,
@@ -1886,7 +1886,7 @@ impl Stuck {
             .receipt
             .clone()
             .ok_or(ResolveError::NoDecision)?;
-        on_its_own_statement(declining.evidence, &report.evidence, &effect)?;
+        on_its_own_statement(declining.evidence.receipt(), &report.evidence, &effect)?;
         from_a_party(
             declining.evidence.receipt(),
             declining.order,
@@ -1964,7 +1964,7 @@ impl Stuck {
         };
         states(evidence, outcome)?;
         let (made, declined) = self.segment_history.get(&at).cloned().unwrap_or_default();
-        if made_again(&declined, outcome, evidence) {
+        if made_again(&declined, outcome, evidence.receipt()) {
             return Err(ResolveError::ReportDeclined);
         }
         if !follows(evidence.receipt(), &unknown.effect) {
@@ -2126,7 +2126,11 @@ impl Stuck {
                 history,
             )?;
         } else {
-            on_its_own_statement(confirming.evidence, &report.evidence, &unknown.effect)?;
+            on_its_own_statement(
+                confirming.evidence.receipt(),
+                &report.evidence,
+                &unknown.effect,
+            )?;
             from_a_party(
                 confirming.evidence.receipt(),
                 confirming.order,
@@ -2299,7 +2303,11 @@ impl Stuck {
         {
             return Err(ResolveError::NotTheReport);
         }
-        on_its_own_statement(declining.evidence, &report.evidence, &unknown.effect)?;
+        on_its_own_statement(
+            declining.evidence.receipt(),
+            &report.evidence,
+            &unknown.effect,
+        )?;
         from_a_party(
             declining.evidence.receipt(),
             declining.order,
@@ -3118,11 +3126,11 @@ fn digests_from_a_party(
 
 /// A confirmation's evidence is its own: another statement than the report's, following the move's effect.
 fn on_its_own_statement(
-    evidence: &Stated,
+    evidence: &Receipt,
     reported_with: &Receipt,
     effect: &Receipt,
 ) -> Result<(), ResolveError> {
-    if evidence.names(reported_with) || !follows(evidence.receipt(), effect) {
+    if evidence == reported_with || !follows(evidence, effect) {
         return Err(ResolveError::NoEvidence);
     }
     Ok(())
@@ -3191,10 +3199,10 @@ fn bears_out(evidence: &Stated, claimed: Resolved) -> Result<(), ResolveError> {
 }
 
 /// Whether `outcome` on `evidence` is a report a confirmer declined already.
-fn made_again(declined: &[Report], outcome: Resolved, evidence: &Stated) -> bool {
+fn made_again(declined: &[Report], outcome: Resolved, evidence: &Receipt) -> bool {
     declined
         .iter()
-        .any(|d| d.outcome == outcome && evidence.names(&d.evidence))
+        .any(|d| d.outcome == outcome && d.evidence == *evidence)
 }
 
 /// Whether no segment of a declared part is handed over with no final outcome.

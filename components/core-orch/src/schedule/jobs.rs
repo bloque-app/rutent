@@ -1116,25 +1116,23 @@ impl Jobs<'_> {
         // is closed as not having happened on a word the provider also says the opposite of.
         let against = words.iter().any(|kept| kept.word.against.is_some());
         let both = answered_both_ways(&words);
-        // Each with the receipts the statement was kept under before, which a report declined already may name.
-        let judged: Vec<(Answer, Vec<Receipt>)> = words
+        let judged: Vec<Answer> = words
             .into_iter()
             .filter_map(|kept| {
-                let late = Answer {
+                Some(Answer {
                     receipt: kept.receipt?,
                     says: kept.word.says,
                     refused: kept.word.refused,
-                };
-                Some((late, kept.earlier))
+                })
             })
             .collect();
         // The provider's answer is reported ahead of any refusal, whichever was kept first: a move has one report at
         // a time, standing until declined.
         let answered = judged
             .iter()
-            .any(|(late, _)| matches!(late.says, Says::Settled | Says::Failed));
+            .any(|late| matches!(late.says, Says::Settled | Says::Failed));
         let mut reported = Vec::new();
-        for (late, earlier) in judged {
+        for late in judged {
             let outcome = match late.says {
                 Says::Failed if against => continue,
                 Says::Failed => Resolved::Failed,
@@ -1158,7 +1156,7 @@ impl Jobs<'_> {
                             reporter: &moved.mover,
                         },
                         outcome,
-                        &Stated::from(&late).also_named(earlier),
+                        &Stated::from(&late),
                         &history,
                     ));
                 });
@@ -1656,10 +1654,7 @@ fn taken_as_stated(
     let late = late
         .ok_or(NotConfirmed::NotLent)?
         .map_err(NotConfirmed::NotEvidence)?;
-    let earlier = ports
-        .reversals()
-        .earlier_receipts(live.order, segment, other);
-    Ok(Stated::from(&late).also_named(earlier))
+    Ok(Stated::from(&late))
 }
 
 /// Keeps `bytes` with the statements of the move of `segment`, in the log and then in memory, and gives the receipt of
