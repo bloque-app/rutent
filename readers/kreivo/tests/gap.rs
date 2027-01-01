@@ -524,19 +524,19 @@ fn a_call_is_sent_for_each_one_answered_and_replies_are_taken_as_they_come() {
 // verifies: DEC-28
 #[test]
 fn a_restart_midway_resumes_pass_one_from_its_file_and_asks_no_header_twice() {
-    let (mut rig, mut archive) = gap(40);
+    let (mut rig, mut archive) = gap(200);
     for _ in 0..3 {
         assert!(matches!(rig.step(&mut archive), Step::Progress));
     }
     assert_eq!(rig.gap_files().len(), 1);
     assert!(!Log::exists(&{
         let only = Dir::new();
-        std::fs::copy(&rig.gap_files()[0], only.0.join("gap-39.hashes")).unwrap();
+        std::fs::copy(&rig.gap_files()[0], only.0.join("gap-199.hashes")).unwrap();
         only.0.clone()
     }));
     rig.filler = Filler::new(layouts(), 8);
     assert!(rig.run(&mut archive, 200));
-    assert_eq!(rig.joined(1..=40).len(), 40);
+    assert_eq!(rig.joined(1..=200).len(), 200);
     assert_eq!(archive.repeated("chain_getHeader"), Vec::<String>::new());
     assert!(rig.gap_files().is_empty(), "removed once filled");
 }
@@ -662,27 +662,27 @@ fn five_slow_answers_drop_to_one_request_and_twenty_fast_ones_climb_a_step() {
 // verifies: DEC-28
 #[test]
 fn a_log_with_no_seal_is_proven_newest_first_and_no_headers_file_is_written() {
-    let chain = Chain::new(20);
+    let chain = Chain::new(200);
     let mut rig = Rig::new();
-    rig.hold(&chain, 1..=20);
+    rig.hold(&chain, 1..=200);
     rig.restart();
-    rig.hold(&chain, [20]);
+    rig.hold(&chain, [200]);
     let mut archive = Source::new(chain);
     assert!(matches!(rig.step(&mut archive), Step::Progress));
-    let first = rig.joined(1..=20);
-    assert!(first.len() > 1 && first.len() < 20, "{first:?}");
+    let first = rig.joined(1..=200);
+    assert!(first.len() > 1 && first.len() < 200, "{first:?}");
     let lowest = first[0];
-    assert_eq!(first, (lowest..=20).collect::<Vec<_>>(), "newest first");
+    assert_eq!(first, (lowest..=200).collect::<Vec<_>>(), "newest first");
     assert!(rig.block(lowest - 1).is_none());
     assert!(rig.gap_files().is_empty());
     // A restart halfway goes on from the lowest joined block.
     let mark = rig.log.lock().unwrap().mark().unwrap();
     rig.restart();
     assert!(rig.log.lock().unwrap().trust(Some(&mark)));
-    assert_eq!(rig.joined(1..=20), (lowest..=20).collect::<Vec<_>>());
+    assert_eq!(rig.joined(1..=200), (lowest..=200).collect::<Vec<_>>());
     let asked = archive.of("chain_getHeader");
     assert!(rig.run(&mut archive, 100));
-    assert_eq!(rig.joined(1..=20).len(), 20);
+    assert_eq!(rig.joined(1..=200).len(), 200);
     assert!(archive.of("chain_getHeader") - asked <= lowest as u32);
 }
 

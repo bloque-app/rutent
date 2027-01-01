@@ -33,6 +33,10 @@ pub const EVENTS_KEY: &str = "0x26aa394eea5630e07c48ae0c9558cef780d41e5e16056765
 /// `System.LastRuntimeUpgrade`.
 pub const UPGRADE_KEY: &str = "0x26aa394eea5630e07c48ae0c9558cef7f9cce9c888469bb1a0dceaa129672ef8";
 
+/// The blocks a step reads for each request that may be in flight. The calls of each kind are made together, so the
+/// requests in flight run dry only between kinds.
+const STRETCH: usize = 8;
+
 /// The first wait after every source has failed on a block, and the longest.
 const BACKOFF: Duration = Duration::from_secs(60);
 const BACKOFF_MAX: Duration = Duration::from_secs(600);
@@ -334,33 +338,43 @@ impl Filler {
         Ok(proven.upgrade)
     }
 
-    /// Makes `calls` with no more in flight than the pace allows, and gives their results.
+    /// Makes `calls`, as many in flight at any time as the pace allows, and gives their results in the calls' order.
     fn ask(
         &mut self,
         archive: &mut dyn Archive,
         now: Instant,
         calls: &[Call],
     ) -> Vec<Result<Value, String>> {
-        let mut out = Vec::with_capacity(calls.len());
-        let mut left = calls;
-        while !left.is_empty() {
-            let (some, rest) = left.split_at(self.pacer.limit().min(left.len()));
-            left = rest;
-            let mut replies = archive.request(some).into_iter();
-            for _ in some {
-                out.push(match replies.next() {
-                    Some(reply) => {
-                        self.pacer.record(reply.took, now);
-                        reply.result
-                    }
-                    None => Err("no reply".to_owned()),
-                });
+        let mut out: Vec<Option<Result<Value, String>>> = vec![None; calls.len()];
+        let (mut sent, mut flying) = (0, 0);
+        loop {
+            while flying < self.pacer.limit()
+                && let Some(call) = calls.get(sent)
+            {
+                archive.send(sent, call);
+                sent += 1;
+                flying += 1;
+            }
+            let Some((id, reply)) = archive.next() else {
+                break;
+            };
+            flying -= 1;
+            self.pacer.record(reply.took, now);
+            if let Some(slot) = out.get_mut(id) {
+                *slot = Some(reply.result);
             }
         }
-        out
+        out.into_iter()
+            .map(|result| result.unwrap_or_else(|| Err("no reply".to_owned())))
+            .collect()
     }
 
-    /// Reads the held blocks below `top` again, newest first, as many as may be in flight: each by the parent hash of
+    /// The blocks one step reads: enough that the calls of each kind keep the ones in flight sliding.
+    fn stretch(&self) -> usize {
+        self.pacer.limit() * STRETCH
+    }
+
+    /// Reads the held blocks below `top` again, newest first, a stretch of them: each by the parent hash of
     /// the one above, and compared with its record.
     fn verify(
         &mut self,
@@ -376,7 +390,7 @@ impl Filler {
             let floor = log.floor().unwrap_or(0);
             (floor..top)
                 .rev()
-                .take(self.pacer.limit())
+                .take(self.stretch())
                 .map_while(|n| {
                     (!log.is_joined(n))
                         .then(|| log.hash_of(n))
@@ -580,7 +594,7 @@ impl Filler {
         })
     }
 
-    /// Goes on down from the lowest header the file holds, as many as may be in flight. `true` once it meets a held
+    /// Goes on down from the lowest header the file holds, by a stretch. `true` once it meets a held
     /// block or the floor.
     fn pass_one(
         &mut self,
@@ -605,7 +619,7 @@ impl Filler {
             }
             (floor..=next)
                 .rev()
-                .take(self.pacer.limit())
+                .take(self.stretch())
                 .take_while(|n| log.hash_of(*n).is_none())
                 .collect()
         };
@@ -649,7 +663,7 @@ impl Filler {
         broke.map_or(Ok(false), Err)
     }
 
-    /// Reads the file's blocks not yet joined, oldest first, as many as may be in flight, each with its child for the
+    /// Reads the file's blocks not yet joined, oldest first, a stretch of them, each with its child for the
     /// runtime of the code after it.
     fn pass_two(
         &mut self,
@@ -668,7 +682,7 @@ impl Filler {
                 .iter()
                 .rev()
                 .skip_while(|e| log.is_joined(e.number) || self.pending(e.number, now))
-                .take(self.pacer.limit())
+                .take(self.stretch())
                 .cloned()
                 .collect()
         };
