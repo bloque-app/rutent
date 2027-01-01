@@ -53,6 +53,7 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/deployment.yml"
+      - ".github/actions/key-store-image/**"
   pull_request:
     paths:
       - "contracts/**"
@@ -60,6 +61,7 @@ on:
       - "components/core-orch/**"
       - "deployment/**"
       - ".github/workflows/deployment.yml"
+      - ".github/actions/key-store-image/**"
   workflow_dispatch:
 
 # T-030-22: `actions: read` is read-only, and is the workflow's because it has one job: it lets the step that downloads
@@ -320,24 +322,30 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" "$root"
           echo "CGROUP_ROOT=$root" >> "$GITHUB_ENV"
 
+      # Loaded from the Actions cache, and pulled by the pin only on a miss; the entry is the one ci.yml's live resolver
+      # job uses. The deployments below run it by the verified local image ID.
+      - name: The key store's image
+        id: key-store
+        uses: ./.github/actions/key-store-image
+        with:
+          image: ${{ env.KEY_STORE_IMAGE }}
+          ids: >-
+            sha256:1747a4ab1e1bea8938269b23827165c5d80eecbdb5c115fd58e6380569537c84 sha256:db6a5f78749204d0a8d002be1cc6e9a2a6de53dffce41a894c4a06d309dca360 sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
+
       # T-030-09: two deployments side by side, the test deployment's identity (RUN, which every other test uses) and
       # production's (RUN_PRODUCTION, on ports of its own), each with its own name, keys and key store, and each holding
       # the other apart (REQ-PRT-1).
       - name: The deployments, made and up
+        env:
+          KEY_STORE_LOCAL_IMAGE: ${{ steps.key-store.outputs.image }}
         run: |
           set -o pipefail
-          # Pulled here, with a bounded retry, so the `docker run` of each key store finds the image already local.
-          for attempt in 1 2 3; do
-            docker pull "$KEY_STORE_IMAGE" && break
-            [ "$attempt" -lt 3 ] || exit 1
-            sleep $((attempt * 10))
-          done
           echo $$ | sudo tee "$CGROUP_ROOT/ci/cgroup.procs" > /dev/null
           standalone=deployment/target/release/rutent-standalone
           make() {
             "$standalone" make "$1" --name "$2" --ports "$3" \
               --bin "$GITHUB_WORKSPACE/target/release" \
-              --key-store-image "$KEY_STORE_IMAGE" \
+              --key-store-image "$KEY_STORE_LOCAL_IMAGE" \
               --stm-serve "$BUILD/client-target/release/rutent-stm-vos-serve" \
               --stm-host-check "$BUILD/client-target/release/rutent-stm-vos-host-check" \
               --vos-bin "$BUILD/bin/vos" \
@@ -362,7 +370,7 @@ jobs:
           # start by a decided `list_public_network`. The purpose-built state machine, since the list is what it shows, and
           # ports of its own. No other test lists by hand on it.
           "$standalone" make "$RUN_LISTED" --name rutent-listed --ports 18480 \
-            --bin "$GITHUB_WORKSPACE/target/release" --key-store-image "$KEY_STORE_IMAGE" \
+            --bin "$GITHUB_WORKSPACE/target/release" --key-store-image "$KEY_STORE_LOCAL_IMAGE" \
             --state-machine purpose-built --cgroup "$CGROUP_ROOT/listed" \
             --networks "$GITHUB_WORKSPACE/deployment/networks/test.json"
           "$standalone" up "$RUN_LISTED"

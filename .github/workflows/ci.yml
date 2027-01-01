@@ -646,28 +646,31 @@ jobs:
       # and `F-033` carry the operator's obligation.
       - name: Allow unprivileged user namespaces on this runner
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Each key-store image is loaded from the Actions cache, and pulled by its pinned digest only on a miss
+      # (.github/actions/key-store-image). The digests are those of the Docker Hub tags openbao/openbao:2.4.1 and
+      # hashicorp/vault:2.0.3, pulled from registries that don't answer Docker Hub's 429.
+      - name: The OpenBao image
+        id: openbao
+        uses: ./.github/actions/key-store-image
+        with:
+          image: ghcr.io/openbao/openbao@sha256:597f62847dd382382056a1d6704d50465908c2040038c4611832a23269a67112
+          ids: >-
+            sha256:bb9de737e0cac0a6b420830b069bc32335d359c7d7c1144763f8cbf966e61afb sha256:06a26f632cd0bdd0fd6e25034f55d68bc28b62590adc8efea3b8dacade11579a sha256:597f62847dd382382056a1d6704d50465908c2040038c4611832a23269a67112
+      - name: The Vault image
+        id: vault
+        uses: ./.github/actions/key-store-image
+        with:
+          image: public.ecr.aws/hashicorp/vault@sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
+          ids: >-
+            sha256:1747a4ab1e1bea8938269b23827165c5d80eecbdb5c115fd58e6380569537c84 sha256:db6a5f78749204d0a8d002be1cc6e9a2a6de53dffce41a894c4a06d309dca360 sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
       - name: Live resolver test against OpenBao and Vault (T-014-01)
         # The credential proxy's resolvers against real servers (DEC-9, ADR-0004). Each server runs apart, in its
         # own dev-mode container pinned by digest, so neither enters a lockfile or licences/RECORD. The tokens are
         # dev-mode root tokens for these throwaway containers, not secrets. RUTENT_LIVE_REQUIRED makes the test
         # fail, not skip, if a server isn't configured.
         run: |
-          # Docker Hub's anonymous pull limit answers 429 at auth.docker.io/token on shared runners, so each image is
-          # pulled by the same digest from a registry with no such limit (the digests are those of the Docker Hub tags
-          # openbao/openbao:2.4.1 and hashicorp/vault:2.0.3), with a bounded retry for a transient registry error.
-          pull() {
-            for attempt in 1 2 3; do
-              docker pull "$1" && return 0
-              [ "$attempt" -lt 3 ] && sleep $((attempt * 10))
-            done
-            return 1
-          }
-          openbao=ghcr.io/openbao/openbao@sha256:597f62847dd382382056a1d6704d50465908c2040038c4611832a23269a67112
-          vault=public.ecr.aws/hashicorp/vault@sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
-          pull "$openbao"
-          pull "$vault"
-          docker run -d --name openbao -p 127.0.0.1:8210:8200 -e BAO_DEV_ROOT_TOKEN_ID=ci-dev-token "$openbao"
-          docker run -d --name vault -p 127.0.0.1:8200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=ci-dev-token "$vault"
+          docker run -d --name openbao -p 127.0.0.1:8210:8200 -e BAO_DEV_ROOT_TOKEN_ID=ci-dev-token "$OPENBAO_IMAGE"
+          docker run -d --name vault -p 127.0.0.1:8200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=ci-dev-token "$VAULT_IMAGE"
           for port in 8210 8200; do
             for _ in $(seq 1 30); do
               curl -sf "http://127.0.0.1:$port/v1/sys/health" >/dev/null && break
@@ -678,6 +681,8 @@ jobs:
           cargo test -p rutent-prov --test proxy live_servers_resolve_and_rotate_a_secret_when_configured -- --exact --nocapture
         env:
           RUTENT_LIVE_REQUIRED: "1"
+          OPENBAO_IMAGE: ${{ steps.openbao.outputs.image }}
+          VAULT_IMAGE: ${{ steps.vault.outputs.image }}
           RUTENT_LIVE_OPENBAO_ADDR: 127.0.0.1:8210
           RUTENT_LIVE_OPENBAO_TOKEN: ci-dev-token
           RUTENT_LIVE_VAULT_ADDR: 127.0.0.1:8200
