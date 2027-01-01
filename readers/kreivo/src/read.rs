@@ -773,6 +773,15 @@ impl Chain {
                     None if settled && !self.is_full() => unreadable("window_filling"),
                     // Nor can a window that stops below the head.
                     None if settled && !self.is_current() => unreadable("window_behind"),
+                    // A report that ties nothing is not "none" while a block is missing: any extrinsic can be in a
+                    // second block, and what it moved there is not known.
+                    Some(_)
+                        if missing
+                            && matches!(answered, Answered::MovementOf { movement: None, .. })
+                            && settled =>
+                    {
+                        unreadable(self.history_label())
+                    }
                     _ => answered,
                 }
             }

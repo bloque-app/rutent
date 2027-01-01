@@ -9,6 +9,7 @@ use rutent_contracts::router_api::Amount;
 
 use super::*;
 use crate::blocklog::{Class, ExtrinsicKind, RETAIN};
+use crate::movement::{Kind, movement_id};
 use crate::pins;
 
 const METADATA: &[u8] = include_bytes!("../../tests/fixtures/kreivo-metadata-41816076.scale");
@@ -89,6 +90,22 @@ fn filled_meanwhile(chain: &Chain, block: Logged) {
     });
 }
 
+/// Block 2, where the extrinsic succeeded and moved what [`report`] asks about.
+fn moved_five() -> Logged {
+    let mut held = block(2, included(false));
+    held.transfers = vec![Transfer {
+        kind: Kind::Transferred,
+        id: movement_id(2, 1, 0).unwrap(),
+        transaction: the_extrinsic(),
+        position: 0,
+        asset: Id::new("101").unwrap(),
+        amount: Amount::new("5").unwrap(),
+        from: None,
+        to: Some(who()),
+    }];
+    held
+}
+
 fn label(answered: &Answered) -> &str {
     match answered {
         Answered::Unreadable { why } => why.as_str(),
@@ -157,4 +174,52 @@ fn a_report_filled_while_answering_is_not_said_to_be_outside_what_is_held() {
         label(&chain.answer_refreshed(&report())),
         "history_unavailable"
     );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_report_that_moved_nothing_is_not_none_while_a_block_that_may_have_it_again_is_missing() {
+    let dir = Dir::new();
+    // The same unsigned extrinsic in blocks 1 and 2: in the first it moved nothing, and the second is not held.
+    let mut chain = reader(&dir, &[block(1, included(true)), block(3, Vec::new())]);
+    assert_eq!(
+        label(&chain.answer_refreshed(&report())),
+        "history_unavailable"
+    );
+    let log = chain.shared_log().unwrap();
+    locked(&log).append(&moved_five()).unwrap();
+    assert!(matches!(
+        chain.answer_refreshed(&report()),
+        Answered::MovementOf {
+            movement: Some(_),
+            ..
+        }
+    ));
+}
+
+// verifies: DEC-28
+#[test]
+fn a_report_that_moved_something_else_is_not_none_while_a_block_is_missing() {
+    let dir = Dir::new();
+    let mut other = moved_five();
+    other.transfers[0].amount = Amount::new("4").unwrap();
+    other.number = 1;
+    other.hash = hash_of(1);
+    other.parent = hash_of(0);
+    other.transfers[0].id = movement_id(1, 1, 0).unwrap();
+    let mut chain = reader(&dir, &[other, block(3, Vec::new())]);
+    assert_eq!(
+        label(&chain.answer_refreshed(&report())),
+        "history_unavailable"
+    );
+    let log = chain.shared_log().unwrap();
+    locked(&log).append(&block(2, Vec::new())).unwrap();
+    // With nothing missing the report is answered: it moved no such thing.
+    assert!(matches!(
+        chain.answer_refreshed(&report()),
+        Answered::MovementOf {
+            movement: None,
+            ambiguous: None
+        }
+    ));
 }
