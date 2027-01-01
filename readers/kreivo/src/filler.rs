@@ -148,6 +148,11 @@ impl Filler {
         }
     }
 
+    /// The requests that may be in flight now.
+    pub fn in_flight(&self) -> usize {
+        self.pacer.limit()
+    }
+
     /// The lines for the reader's log that stepping left, taken.
     pub fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)

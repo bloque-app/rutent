@@ -22,7 +22,9 @@ use rutent_contracts::reader::{
 use rutent_contracts::router_api::{Amount, Id, Timestamp, Version};
 use rutent_reader_host::config::LightClientRule;
 use rutent_reader_host::wire::{FromReader, HistoryResult, ToReader, read_frame, write_frame};
-use rutent_reader_kreivo::blocklog::{Class, Extrinsic, ExtrinsicKind, Log, Logged, Mark, RETAIN};
+use rutent_reader_kreivo::blocklog::{
+    Class, Extrinsic, ExtrinsicKind, GapMark, Log, Logged, Mark, RETAIN,
+};
 use rutent_reader_kreivo::events::Layout;
 use rutent_reader_kreivo::events::transaction_hash;
 use rutent_reader_kreivo::filler::{EVENTS_KEY, UPGRADE_KEY};
@@ -30,7 +32,7 @@ use rutent_reader_kreivo::pins;
 use rutent_reader_kreivo::read::Chain as Window;
 use rutent_reader_kreivo::serve::{Previous, Settings, serve, serve_with_previous};
 use rutent_reader_kreivo::startup::{Block, Node};
-use rutent_reader_kreivo::state::{STATE_FILE, Sealer};
+use rutent_reader_kreivo::state::{STATE_FILE, Sealer, log_mark, save_marked};
 use smoldot::trie::proof_decode::{Config, decode_and_verify_proof};
 
 const METADATA: &[u8] = include_bytes!("fixtures/kreivo-metadata-41816076.scale");
@@ -1708,6 +1710,34 @@ fn an_upgrade_block_whose_parent_cannot_be_read_is_not_kept_and_is_read_again() 
     assert!(reader.said("decoded with the layout of spec_version 134") == 1);
     reader.stop();
     assert!(held());
+}
+
+// verifies: DEC-28
+#[test]
+fn the_seal_records_how_far_a_gaps_headers_file_had_got() {
+    let dir = Dir::new();
+    let mark = Mark {
+        number: 7,
+        hash: format!("0x{:064x}", 7),
+        digest: format!("0x{:064x}", 8),
+        unjoined: Vec::new(),
+        gap: Some(GapMark {
+            top: 90,
+            entries: 12,
+            digest: format!("0x{:064x}", 9),
+        }),
+    };
+    save_marked(
+        &dir.0,
+        &relay_db_at(anchor().at + DAY - 60),
+        &kreivo_db(&kreivo_genesis()),
+        &anchor().genesis_hash,
+        &kreivo_genesis(),
+        Some(&mark),
+        &Host("key"),
+    )
+    .unwrap();
+    assert_eq!(log_mark(&dir.0, &Host("key")), Some(mark));
 }
 
 /// No previous layout pinned.

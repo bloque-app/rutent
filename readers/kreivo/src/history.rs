@@ -31,6 +31,8 @@ pub struct Reply {
     pub result: Result<Value, String>,
     /// How long it took.
     pub took: Duration,
+    /// When it arrived.
+    pub at: Instant,
 }
 
 /// A source of old blocks.

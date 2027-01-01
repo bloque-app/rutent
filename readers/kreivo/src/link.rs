@@ -472,6 +472,7 @@ impl Archive for LinkArchive {
             Reply {
                 result: answer.and_then(|body| result_of(&body)),
                 took: call.begun.elapsed(),
+                at: Instant::now(),
             },
         ))
     }

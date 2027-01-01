@@ -147,6 +147,20 @@ pub struct Mark {
     /// The runs of blocks held and not joined, first and last number of each.
     #[serde(default)]
     pub unjoined: Vec<(u64, u64)>,
+    /// How far the headers file of a gap had got.
+    #[serde(skip)]
+    pub gap: Option<GapMark>,
+}
+
+/// A headers file of a gap (`filler/gap.rs`) as the host's seal records it: what of it the seal covers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GapMark {
+    /// The block the file begins at.
+    pub top: u64,
+    /// How many entries it held.
+    pub entries: u64,
+    /// The digest of the last of them.
+    pub digest: String,
 }
 
 /// Why a block was not taken into the log, or a log not opened.
@@ -795,6 +809,7 @@ impl Log {
             hash: hex(&hash),
             digest: hex(&digest),
             unjoined,
+            gap: None,
         })
     }
 

@@ -5,7 +5,7 @@ mod common;
 mod synth;
 
 use std::collections::{HashMap, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use rutent_contracts::provider_role::PublicTransaction;
 use rutent_contracts::reader::{Answered, Asked};
 use rutent_contracts::router_api::{Amount, Id};
 use rutent_reader_host::wire::{FromReader, HistoryResult, ToReader, read_frame};
-use rutent_reader_kreivo::blocklog::{Fault, Log, Logged};
+use rutent_reader_kreivo::blocklog::{Fault, GapMark, Log, Logged, Mark};
 use rutent_reader_kreivo::events::{Layout, transaction_hash};
 use rutent_reader_kreivo::filler::{Filler, Step};
 use rutent_reader_kreivo::history::{Archive, Call, Pacer, Reply};
@@ -80,6 +80,13 @@ struct Source {
     drains: u32,
     /// Answers the call sent last first.
     last_first: bool,
+    /// The archive's clock: each call is answered `took` after it is sent.
+    clock: Instant,
+    /// Each call sent (`true`) and each answered, in order, and when.
+    events: Vec<(bool, Instant)>,
+    /// Refuses the calls numbered from the first, as many as the second, with this reason.
+    refused: Option<(usize, usize, &'static str)>,
+    sent: usize,
 }
 
 impl Source {
@@ -97,6 +104,10 @@ impl Source {
             flying: VecDeque::new(),
             drains: 0,
             last_first: false,
+            clock: Instant::now(),
+            events: Vec::new(),
+            refused: None,
+            sent: 0,
         }
     }
 
@@ -179,9 +190,17 @@ impl Archive for Source {
         {
             tamper(call, value);
         }
+        if let Some((from, many, why)) = self.refused
+            && (from..from + many).contains(&self.sent)
+        {
+            result = Err(why.to_owned());
+        }
+        self.sent += 1;
+        self.events.push((true, self.clock));
         let reply = Reply {
             result,
             took: self.took,
+            at: self.clock + self.took,
         };
         self.flying
             .push_back((Instant::now() + self.latency, id, reply));
@@ -196,6 +215,12 @@ impl Archive for Source {
         };
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
         self.drains += u32::from(self.flying.is_empty());
+        self.clock = self.clock.max(reply.at);
+        self.events.push((false, self.clock));
+        let reply = Reply {
+            at: self.clock,
+            ..reply
+        };
         Some((id, reply))
     }
 
@@ -244,7 +269,21 @@ impl Rig {
     }
 
     fn step(&mut self, archive: &mut Source) -> Step {
-        self.filler.step(&self.log, archive, self.now)
+        archive.clock = archive.clock.max(self.now);
+        let step = self.filler.step(&self.log, archive, self.now);
+        self.now = self.now.max(archive.clock);
+        step
+    }
+
+    /// A restart under the seal of the log as it is now: what it covers is taken up again.
+    fn resume(&mut self, chain: &Chain, mark: Option<&Mark>, held: &[u64]) {
+        self.restart();
+        self.log.lock().unwrap().trust(mark);
+        self.hold(chain, held.iter().copied());
+    }
+
+    fn mark(&self) -> Option<Mark> {
+        self.log.lock().unwrap().mark()
     }
 
     /// Steps until there is nothing to do, and at most `most` times; `true` if it got there.
@@ -545,6 +584,195 @@ fn a_block_the_failed_extrinsic_rule_refuses_does_not_hold_back_the_ones_below_i
     }
 }
 
+// The headers file after a restart.
+
+/// Rewrites entry `at` of the headers file with `change`, and the digests from it on.
+fn rewrite(file: &Path, at: usize, change: impl FnOnce(&mut [u8])) -> (u64, String) {
+    let mut bytes = std::fs::read(file).unwrap();
+    let mut change = Some(change);
+    let mut tip = [0u8; 32];
+    let records = bytes[37..].as_chunks_mut::<168>().0;
+    for (i, record) in records.iter_mut().enumerate() {
+        if i == at
+            && let Some(change) = change.take()
+        {
+            change(&mut record[..136]);
+        }
+        let mut hasher = blake2_rfc::blake2b::Blake2b::new(32);
+        hasher.update(&tip);
+        hasher.update(&record[..136]);
+        tip.copy_from_slice(hasher.finalize().as_bytes());
+        record[136..].copy_from_slice(&tip);
+    }
+    let entries = records.len() as u64;
+    std::fs::write(file, bytes).unwrap();
+    (entries, hex(&tip))
+}
+
+// verifies: DEC-28
+#[test]
+fn a_root_planted_in_the_headers_file_joins_nothing() {
+    let (mut rig, mut archive) = gap(200);
+    assert!(matches!(rig.step(&mut archive), Step::Progress));
+    let mark = rig.mark();
+    // Block 150 as another chain would have it, its roots in the file and its proof and body from the source.
+    let other = Chain::with(
+        200,
+        |n| if n == 150 { Content::Signed } else { usual(n) },
+        |_| SPEC,
+        |n| u8::from(n == 150),
+    );
+    let forged = other.at(150).clone();
+    assert_ne!(forged.state_root, Chain::new(200).at(150).state_root);
+    rewrite(&rig.gap_files()[0], 50, |entry| {
+        entry[72..104].copy_from_slice(&forged.state_root);
+        entry[104..136].copy_from_slice(&forged.extrinsics_root);
+    });
+    let hash = archive.chain.at(150).hash.clone();
+    archive.tamper = Some(Box::new(move |call, value| {
+        let about = call.params.as_array().and_then(|p| p.last()).cloned();
+        if about != Some(json!(hash)) {
+            return;
+        }
+        if call.method == "state_getReadProof" {
+            value["proof"] = json!(forged.proof.iter().map(|n| hex(n)).collect::<Vec<_>>());
+        } else if call.method == "chain_getBlock" {
+            value["block"]["extrinsics"] =
+                json!(forged.extrinsics.iter().map(|e| hex(e)).collect::<Vec<_>>());
+        }
+    }));
+    rig.resume(&Chain::new(200), mark.as_ref(), &[1, 200]);
+    rig.run(&mut archive, 60);
+    let held = rig.block(150);
+    assert!(
+        held.is_none() || held == Some(logged(&archive.chain, 150)),
+        "{held:?}"
+    );
+}
+
+/// How many blocks' headers were asked twice after a restart, under the seal `mark` picks, following two steps.
+fn asked_again(sealed_after: Option<usize>) -> usize {
+    let (mut rig, mut archive) = gap(200);
+    let mut marks = Vec::new();
+    for _ in 0..2 {
+        assert!(matches!(rig.step(&mut archive), Step::Progress));
+        marks.push(rig.mark());
+    }
+    let mark = sealed_after.and_then(|step| marks[step - 1].clone());
+    rig.resume(&Chain::new(200), mark.as_ref(), &[1, 200]);
+    assert!(rig.run(&mut archive, 200));
+    assert_eq!(rig.joined(1..=200).len(), 200);
+    archive.repeated("chain_getHeader").len()
+}
+
+// verifies: DEC-28
+#[test]
+fn entries_written_after_the_seal_are_cut_off_and_asked_for_again() {
+    assert_eq!(asked_again(Some(1)), 64);
+}
+
+// verifies: DEC-28
+#[test]
+fn without_a_seal_the_headers_file_is_removed_and_pass_one_starts_again() {
+    assert_eq!(asked_again(None), 128);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_headers_file_whose_first_block_is_not_the_logs_is_removed() {
+    let (mut rig, mut archive) = gap(200);
+    assert!(matches!(rig.step(&mut archive), Step::Progress));
+    let (entries, digest) = rewrite(&rig.gap_files()[0], 0, |entry| entry[8] ^= 1);
+    let mut mark = rig.mark().unwrap();
+    // Even under a seal of the file as it is.
+    mark.gap = Some(GapMark {
+        top: 200,
+        entries,
+        digest,
+    });
+    rig.resume(&Chain::new(200), Some(&mark), &[1, 200]);
+    assert!(rig.run(&mut archive, 200));
+    assert_eq!(rig.joined(1..=200).len(), 200);
+}
+
+// The pace, through the filler's steps.
+
+// verifies: DEC-28
+#[test]
+fn after_five_slow_answers_nothing_is_sent_until_thirty_seconds_after_the_fifth() {
+    let (mut rig, mut archive) = gap(200);
+    archive.took = Duration::from_millis(1100);
+    assert!(rig.run(&mut archive, 12) || rig.filler.in_flight() == 1);
+    let answers: Vec<usize> = (0..archive.events.len())
+        .filter(|&i| !archive.events[i].0)
+        .collect();
+    let (fifth, at) = (answers[4], archive.events[answers[4]].1);
+    let early = archive.events[fifth..]
+        .iter()
+        .filter(|(sent, when)| *sent && *when < at + Duration::from_secs(30))
+        .count();
+    assert_eq!(early, 0, "calls sent within the pause");
+}
+
+// verifies: DEC-28
+#[test]
+fn the_wait_after_a_failure_is_counted_from_when_it_failed() {
+    let (mut rig, mut archive) = gap(20);
+    archive.took = Duration::from_secs(50);
+    archive.down = true;
+    rig.run(&mut archive, 4);
+    let failed = archive.events.iter().find(|(sent, _)| !sent).unwrap().1;
+    let again = archive
+        .events
+        .iter()
+        .filter(|(sent, _)| *sent)
+        .nth(1)
+        .unwrap()
+        .1;
+    assert!(
+        again >= failed + Duration::from_secs(60),
+        "asked again {:?} after",
+        again - failed
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_hundred_fast_errors_do_not_raise_the_requests_in_flight() {
+    let (mut rig, mut archive) = gap(200);
+    archive.took = Duration::from_millis(1100);
+    rig.run(&mut archive, 3);
+    assert_eq!(rig.filler.in_flight(), 1);
+    archive.took = Duration::from_millis(50);
+    archive.down = true;
+    let failures = |a: &Source| a.events.iter().filter(|(sent, _)| !sent).count();
+    let before = failures(&archive);
+    rig.run(&mut archive, 400);
+    assert!(failures(&archive) - before >= 100);
+    assert_eq!(rig.filler.in_flight(), 1);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_call_the_host_refuses_for_now_skips_no_block_and_changes_no_source() {
+    for why in ["limit_reached", "reader_behind"] {
+        let (mut rig, mut archive) = gap(100);
+        archive.sources = 2;
+        // Bodies among them: well into the second kind of call and the third.
+        archive.refused = Some((150, 20, why));
+        assert!(rig.run(&mut archive, 400), "{why}");
+        let notes = rig.filler.take_notes();
+        assert!(
+            !notes
+                .iter()
+                .any(|n| n.contains("not filled") || n.contains("not read")),
+            "{why}: {notes:?}"
+        );
+        assert_eq!(archive.source, 0, "{why}");
+        assert_eq!(rig.joined(1..=100).len(), 100, "{why}");
+    }
+}
+
 // verifies: DEC-28
 #[test]
 fn a_restart_midway_resumes_pass_one_from_its_file_and_asks_no_header_twice() {
@@ -558,7 +786,8 @@ fn a_restart_midway_resumes_pass_one_from_its_file_and_asks_no_header_twice() {
         std::fs::copy(&rig.gap_files()[0], only.0.join("gap-199.hashes")).unwrap();
         only.0.clone()
     }));
-    rig.filler = Filler::new(layouts(), 8);
+    let mark = rig.mark();
+    rig.resume(&Chain::new(200), mark.as_ref(), &[1, 200]);
     assert!(rig.run(&mut archive, 200));
     assert_eq!(rig.joined(1..=200).len(), 200);
     assert_eq!(archive.repeated("chain_getHeader"), Vec::<String>::new());
