@@ -314,6 +314,13 @@ fn answer_to(
         },
         (Ok(_), asked) => movement(asked),
     };
+    // No reading leaves the reader that its contract refuses: the host would take no answer at all.
+    let answer = match answer {
+        Answered::TransactionRead { read } if read.check().is_err() => Answered::Unreadable {
+            why: reason("reading_refused"),
+        },
+        answer => answer,
+    };
     ReaderAnswer {
         request: question.request.clone(),
         network: start.network.clone(),
@@ -828,3 +835,6 @@ fn save<N: Node>(
         link.log(format!("the state was not saved: {e:?}"));
     }
 }
+
+#[cfg(test)]
+mod tests;
