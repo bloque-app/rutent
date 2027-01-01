@@ -5307,7 +5307,12 @@ fn ten_badly_signed_copies_of_one_body_add_one_entry() {
 /// key was retired before the report or after it.
 fn done_with_the_key_retired(after_the_report: bool, restarted: bool) {
     use rutent_core_orch::stuck::Resolved;
-    let (mut core, order, deposit, _) = unknown_at(3);
+    // The money did move, so the network holds the movement the settled answer names; the repeat's lifting refusal
+    // files no report.
+    let (mut core, order, deposit) =
+        carried_out_again(ran_unanswered(), Behaviour::act(Act::RefuseLifting));
+    core.clock.advance(2 * kit::DECLARED + 5);
+    core.tick();
     settled_arrives(&mut core, &order, &deposit);
     // Retired later than anything kept was made.
     core.clock.advance(10);
