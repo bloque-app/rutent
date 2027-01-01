@@ -202,7 +202,7 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
 - **A result Core doesn't accept stands against a failed report too.** Any result of the move's own provider about the
   move's transaction does, unless it says plainly `failed`, `refused` or `unknown`: a settled one that fails a check
   (amounts, fee asset, remainder, quote and slippage), one whose body can't be read, and one kept earlier that can no
-  longer be verified or read back (after its provider retired the key it signed with, say). It settles nothing. No
+  longer be verified or read back. It settles nothing. No
   `failed` is reported, and confirming one answers `not_done` with its own reason, naming the check, for example `its
   provider says it settled, but on terms Core doesn't accept: its fee is in another asset than the one taken in`. A
   statement named by a confirmation or a decline counts here as one the provider sent.
