@@ -27,11 +27,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rutent_contracts::provider_role::NoDetail;
-use rutent_contracts::reader::{Answered, Asked, Movement, Reason, Standing};
+use rutent_contracts::reader::{
+    Answered, Asked, ChainHash, DispatchErrorBytes, Movement, Outcome, ReadTransfer, Reading,
+    Reason, Standing,
+};
 use rutent_contracts::router_api::Id;
 
 use crate::address;
-use crate::blocklog::{Fault, Log, Logged, Mark};
+use crate::blocklog::{Class, Extrinsic, Fault, Log, Logged, Mark};
 use crate::events::Layout;
 use crate::movement::{Ask, Transfer, movement_of};
 use crate::startup::{Block, Node};
@@ -680,7 +683,8 @@ impl Chain {
                 }
             }
             Asked::NetworkRules(_) => return Ok(unreadable("not_a_movement_question")),
-            Asked::TransactionRead { .. } => return Ok(unreadable("question_not_supported")),
+            // Its hash is of the one spelling the contract takes.
+            Asked::TransactionRead { .. } => {}
         }
         let refreshed = self.refresh(node);
         if let Some((label, _)) = self.stopped {
@@ -740,8 +744,34 @@ impl Chain {
                 }
             }
             Asked::NetworkRules(_) => unreadable("not_a_movement_question"),
-            Asked::TransactionRead { .. } => unreadable("question_not_supported"),
+            Asked::TransactionRead { hash, .. } => self.read_of(hash.as_str()),
         })
+    }
+
+    /// What the transaction `hash` did, from the log's record of its block. A hash two extrinsics have is never read,
+    /// and one no block held has is "not seen" only where no block is missing.
+    fn read_of(&mut self, hash: &str) -> Answered {
+        let found = match self.on_log(|log| log.included(hash)) {
+            Some(Ok(found)) => found,
+            Some(Err(fault)) => return unreadable(self.unread(&fault)),
+            // With no log, nothing of an extrinsic is kept.
+            None => return unreadable("history_unavailable"),
+        };
+        let read = match found.as_slice() {
+            [] => {
+                let range = self.on_log(|log| log.floor().zip(log.highest())).flatten();
+                match range {
+                    Some((from, to)) if !self.has_gap() => Reading::NotSeen { from, to },
+                    _ => return unreadable(self.history_label()),
+                }
+            }
+            [(block, extrinsic)] => match final_reading(block, extrinsic) {
+                Ok(read) => read,
+                Err(why) => return unreadable(why),
+            },
+            _ => return unreadable("hash_not_unique"),
+        };
+        Answered::TransactionRead { read }
     }
 
     /// Whether a block that should be held is not: the head is not reached, or there is a gap below it.
@@ -819,6 +849,43 @@ impl Chain {
         };
         Answered::MovementStatus { standing }
     }
+}
+
+/// The reading of `extrinsic`, which is in `block`.
+fn final_reading(block: &Logged, extrinsic: &Extrinsic) -> Result<Reading, &'static str> {
+    // With no outcome event, neither outcome is known.
+    if extrinsic.class == Class::Unseen {
+        return Err("outcome_unseen");
+    }
+    let outcome = match &extrinsic.error {
+        None => Outcome::Succeeded(NoDetail {}),
+        Some(error) => {
+            let text: String = error.iter().map(|b| format!("{b:02x}")).collect();
+            Outcome::Failed {
+                error: DispatchErrorBytes::new(format!("0x{text}")).ok_or("error_unspelled")?,
+            }
+        }
+    };
+    let transfers = block
+        .transfers
+        .iter()
+        .filter(|t| parse_id(t.id.as_str()).is_some_and(|(_, index, _)| index == extrinsic.index))
+        .map(|t| ReadTransfer {
+            id: t.id.clone(),
+            position: t.position,
+            asset: t.asset.clone(),
+            amount: t.amount.clone(),
+            from: t.from.clone(),
+            to: t.to.clone(),
+        })
+        .collect();
+    Ok(Reading::Final {
+        block: block.number,
+        block_hash: ChainHash::new(block.hash.clone()).ok_or("block_hash_unspelled")?,
+        index: extrinsic.index,
+        outcome,
+        transfers,
+    })
 }
 
 fn now() -> u64 {

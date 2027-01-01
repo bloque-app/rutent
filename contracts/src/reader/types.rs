@@ -678,6 +678,32 @@ pub enum Reading {
     },
 }
 
+impl Reading {
+    /// Checks its rules: a final reading names each transfer once and each with an address it left or reached; a range
+    /// of blocks starts no later than it ends.
+    pub fn check(&self) -> Result<(), Violation> {
+        match self {
+            Reading::Final { transfers, .. } => {
+                if transfers.iter().any(|t| t.from.is_none() && t.to.is_none()) {
+                    return Err(Violation("a transfer names an address it left or reached"));
+                }
+                if transfers
+                    .iter()
+                    .enumerate()
+                    .any(|(i, t)| transfers[..i].iter().any(|o| o.id == t.id))
+                {
+                    return Err(Violation("a transaction's read names each transfer once"));
+                }
+                Ok(())
+            }
+            Reading::NotSeen { from, to } if from > to => {
+                Err(Violation("a range of blocks starts no later than it ends"))
+            }
+            Reading::NotSeen { .. } => Ok(()),
+        }
+    }
+}
+
 /// What a reader answers, by `answer`: the kind of the question asked, or that it can't stand behind an answer.
 /// Schema: `urn:rutent:reader:answer#/$defs/answered`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -775,6 +801,7 @@ impl ReaderAnswer {
         self.asked.check()?;
         match &self.answer {
             Answered::NetworkRules { rules } => rules.check()?,
+            Answered::TransactionRead { read } => read.check()?,
             Answered::MovementOf {
                 movement,
                 ambiguous: Some(ambiguous),

@@ -187,6 +187,14 @@ answers were all unreadable.
   restart: what is not joined is answered again only once it has been read from the network, which for now reaches the
   200 blocks below the finalised head; until then a question about it is answered as unreadable, and Core waits.
 
+## What a transaction did
+
+A `transaction_read` is answered from the log: `final` for an extrinsic in a finalised block the log holds, with its
+outcome and its transfers. One the log doesn't hold is `not_seen` only where no block from the log's floor to the head
+is missing; otherwise the answer is `history_unavailable` or `history_gap_long`. A hash two extrinsics have is
+`hash_not_unique`, as long as the log holds both: past the 30 days it keeps, the older one is forgotten. An extrinsic
+the block's events give no outcome is `outcome_unseen`.
+
 ## What the reader does not read
 
 - A block whose time it can't read: `Timestamp.Now` is read with the events, must be a `u64`, and must be what the one

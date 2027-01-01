@@ -240,6 +240,152 @@
         }
       }
     },
+    "read_transfer": {
+      "description": "A transfer, a mint or a burn a transaction made. It names an address it left, reached or both.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "position",
+        "asset",
+        "amount"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "position": {
+          "description": "The event's position among the transaction's own events, from zero.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4294967295
+        },
+        "asset": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "amount": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/amount"
+        },
+        "from": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "to": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      },
+      "anyOf": [
+        {
+          "required": [
+            "from"
+          ]
+        },
+        {
+          "required": [
+            "to"
+          ]
+        }
+      ]
+    },
+    "outcome": {
+      "description": "How an extrinsic ended. It says nothing of a payout: an extrinsic can succeed while a call inside it did not.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "result"
+          ],
+          "properties": {
+            "result": {
+              "const": "succeeded"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "result",
+            "error"
+          ],
+          "properties": {
+            "result": {
+              "const": "failed"
+            },
+            "error": {
+              "$ref": "urn:rutent:reader:common#/$defs/dispatch_error"
+            }
+          }
+        }
+      ]
+    },
+    "reading": {
+      "description": "What a reader read of a transaction: final in a block, or not seen in the blocks from one to another, which is never final and grades nothing. A range starts no later than it ends, and each transfer is named once, which the Rust types check.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "block",
+            "block_hash",
+            "index",
+            "outcome",
+            "transfers"
+          ],
+          "properties": {
+            "status": {
+              "const": "final"
+            },
+            "block": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "block_hash": {
+              "$ref": "urn:rutent:reader:common#/$defs/hash"
+            },
+            "index": {
+              "description": "The extrinsic's index in the block.",
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 4294967295
+            },
+            "outcome": {
+              "$ref": "#/$defs/outcome"
+            },
+            "transfers": {
+              "description": "The transfers it made, which may be none: only these say value moved.",
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/read_transfer"
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "from",
+            "to"
+          ],
+          "properties": {
+            "status": {
+              "const": "not_seen"
+            },
+            "from": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "to": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      ]
+    },
     "answered": {
       "description": "What the reader answers: the kind of the question asked, or unreadable, for any question, which settles nothing and grades nothing down.",
       "oneOf": [
@@ -300,6 +446,22 @@
               "movement",
               "ambiguous"
             ]
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "answer",
+            "read"
+          ],
+          "properties": {
+            "answer": {
+              "const": "transaction_read"
+            },
+            "read": {
+              "$ref": "#/$defs/reading"
+            }
           }
         },
         {
