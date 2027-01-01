@@ -151,6 +151,8 @@ pub struct Catalogue {
     floors: HashMap<TupleKey, EvidenceGrade>,
     modules: BTreeMap<String, Version>,
     checks: balance::BalanceChecks,
+    /// How many times what may verify changed ([`Catalogue::revision`]).
+    changes: u64,
 }
 
 impl Catalogue {
@@ -166,12 +168,14 @@ impl Catalogue {
             return Err(CatalogueError::DuplicateGrant(grant.id().to_owned()));
         }
         self.grants.push(grant);
+        self.changes += 1;
         Ok(())
     }
 
     /// Revokes a grant from `at`. A second revocation keeps the first time.
     pub fn revoke(&mut self, id: &str, at: Instant) -> Result<(), CatalogueError> {
         self.grant_mut(id)?.revoke(at);
+        self.changes += 1;
         Ok(())
     }
 

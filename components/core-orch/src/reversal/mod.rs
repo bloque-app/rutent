@@ -708,15 +708,23 @@ impl Reversals {
         use std::collections::BTreeMap as Map;
         let mut reversals = Reversals::new();
         let mut moves: Vec<(Receipt, (String, String))> = Vec::new();
+        let mut providers: Map<(String, String), Id> = Map::new();
         let mut answered: Map<(String, String), usize> = Map::new();
         let mut transactions: Map<(String, String), Id> = Map::new();
         for (at, (receipt, entry)) in history.iter().enumerate() {
             match entry {
                 Entry::Verified(v) => match &v.what {
                     What::Effect {
-                        action: Action::MoveValue { order, segment, .. },
+                        action:
+                            Action::MoveValue {
+                                order,
+                                segment,
+                                provider,
+                                ..
+                            },
                         ..
                     } => {
+                        providers.insert(key(order, segment), provider.clone());
                         moves.push((receipt.clone(), key(order, segment)));
                     }
                     What::Result { effect } => {
@@ -762,8 +770,9 @@ impl Reversals {
             {
                 continue;
             }
+            let provider = providers.get(&at_key);
             let Some(bytes) = kept(&stated.commitment) else {
-                if result_shaped {
+                if result_shaped || provider == Some(&stated.attribution.maker().acts) {
                     reversals
                         .unread
                         .entry(at_key)
@@ -772,8 +781,12 @@ impl Reversals {
                 }
                 continue;
             };
-            // A result is read back whatever shape it was stated under, as Core held it before it stopped.
-            if !result_shaped && serde_json::from_slice::<Statement<ResultBody>>(&bytes).is_err() {
+            // The move's provider's result is read back whatever shape it was stated under, as Core held it before it
+            // stopped.
+            if !result_shaped
+                && (journal::maker_named(&bytes).as_ref() != provider
+                    || serde_json::from_slice::<Statement<ResultBody>>(&bytes).is_err())
+            {
                 continue;
             }
             let verified = matches!(
@@ -2450,18 +2463,24 @@ impl Reversals {
             |b: &[u8]| journal::maker_named(b).is_some_and(|m| m.as_str() == provider);
         let body = body_of(bytes);
         // The same result held, not a second: a statement whose body and shape are one already kept (it may be made at
-        // another time and signed again) is that entry, where the log verified the one kept or it verifies now. One that
-        // verifies is never hidden behind a copy that doesn't: it is kept beside it. Two that don't verify are one.
+        // another time and signed again) is that entry, where the log verified the one kept, or it verifies now and that
+        // entry isn't past being stated again. One that verifies is never hidden behind a copy that doesn't, or behind
+        // one the log took unverified with nothing more to try: it is kept beside it, once for each state of the
+        // catalogue. Two that don't verify are one.
         // One whose body differs is kept beside it, a further statement that moves nothing, whatever it says, so a
         // contradiction is on the log (`REQ-AUD-2`, `REQ-AUD-5`, `T-020-47`).
-        let found = {
+        let revision = parts.catalogue.revision();
+        let (found, beside) = {
             let verifies = verifier(parts, &transaction);
             let kept = self.later.get(&at_key).map_or(&[][..], Vec::as_slice);
             let marks = self.standing.get(&at_key);
-            let verified = |b: &[u8]| {
-                marks
-                    .and_then(|m| m.get(b))
-                    .is_some_and(|m| m.logged == Some(true))
+            let mark = |b: &[u8]| marks.and_then(|m| m.get(b));
+            let verified = |b: &[u8]| mark(b).is_some_and(|m| m.logged == Some(true));
+            // Whether a copy may join it: the log verified it, or it is still to be stated again.
+            let open = |b: &[u8]| {
+                mark(b).is_none_or(|m| {
+                    m.logged == Some(true) || m.again.is_some() || m.tried != Some(revision)
+                })
             };
             let same = |b: &[u8]| {
                 body.is_some()
@@ -2470,15 +2489,29 @@ impl Reversals {
                     && body_of(b) == body
                     && shape_of(b) == shape_of(bytes)
             };
-            kept.iter()
+            let found = kept
+                .iter()
                 .position(|(b, _)| same(b) && verified(b))
                 .or_else(|| kept.iter().position(|(b, _)| b == bytes))
-                .or_else(|| kept.iter().position(|(b, _)| same(b) && verifies(b)))
+                .or_else(|| {
+                    kept.iter()
+                        .position(|(b, _)| same(b) && open(b) && verifies(b))
+                })
+                .or_else(|| {
+                    kept.iter().position(|(b, _)| {
+                        same(b)
+                            && mark(b).is_some_and(|m| m.beside == Some(revision))
+                            && verifies(b)
+                    })
+                })
                 .or_else(|| {
                     (!verifies(bytes))
                         .then(|| kept.iter().position(|(b, _)| same(b)))
                         .flatten()
-                })
+                });
+            // It is kept beside one a copy may join no more.
+            let beside = found.is_none() && kept.iter().any(|(b, _)| same(b) && verifies(b));
+            (found, beside)
         };
         let index = match found {
             Some(index) => index,
@@ -2503,6 +2536,16 @@ impl Reversals {
                     presented_by,
                     about,
                 )?);
+                if beside {
+                    let mark = self
+                        .standing
+                        .entry(at_key.clone())
+                        .or_default()
+                        .entry(bytes.to_vec())
+                        .or_default();
+                    mark.beside = Some(revision);
+                    mark.tried = Some(revision);
+                }
                 let kept = self.later.entry(at_key.clone()).or_default();
                 kept.push((bytes.to_vec(), step));
                 kept.len() - 1
@@ -3330,6 +3373,8 @@ struct KeptMark {
     here: bool,
     /// The catalogue's state it was last stated again under.
     tried: Option<u64>,
+    /// The catalogue's state it was kept beside a spent copy under.
+    beside: Option<u64>,
     /// The entry it is being stated again in, built and not taken yet.
     again: Option<Step>,
     /// The receipts it was kept under before.

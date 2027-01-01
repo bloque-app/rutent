@@ -134,6 +134,7 @@ impl Catalogue {
         protocol_version: &str,
     ) {
         self.context = Some((deployment, protocol_version.to_owned()));
+        self.changes += 1;
     }
 
     /// Puts an older protocol version in force until `cutover` (an RFC 3339 UTC time in the contract's form): a
@@ -142,6 +143,7 @@ impl Catalogue {
     /// operator's decided setting reaches here (`T-020-49`, `T-020-54`).
     pub fn set_cutover(&mut self, version: &str, cutover: &str) {
         self.older.insert(version.to_owned(), cutover.to_owned());
+        self.changes += 1;
     }
 
     /// Each older protocol version the operator's setting put in force, with its cutover date, in version order.
@@ -165,6 +167,7 @@ impl Catalogue {
     /// ([`DEFAULT_CLOCK_SKEW_SECONDS`] until set).
     pub fn set_clock_skew(&mut self, seconds: u64) {
         self.skew_secs = Some(seconds);
+        self.changes += 1;
     }
 
     /// The skew allowed, in seconds.
@@ -187,6 +190,7 @@ impl Catalogue {
         // A key the operator trusts for advertising is an advertising key from then on, so no provider can list
         // it for statements first and lock the first advertisement out.
         self.advertising_seen.insert(key);
+        self.changes += 1;
         Ok(())
     }
 
@@ -197,6 +201,7 @@ impl Catalogue {
             return Err(super::CatalogueError::KeyIsAnAdvertisingKey);
         }
         self.statements_seen.insert(key.clone());
+        self.changes += 1;
         Ok(())
     }
 
@@ -330,6 +335,7 @@ impl Catalogue {
             (self.publishers, self.declarations) = backup;
             return done;
         }
+        self.changes += 1;
         for entry in &ad.keys {
             match entry.purpose {
                 KeyPurpose::Advertising => self.advertising_seen.insert(entry.public_key.clone()),
@@ -471,11 +477,9 @@ impl Catalogue {
         self.verify_statement_by_key(received, at, versions, begun, true)
     }
 
-    /// A count that grows with every grant, accepted advertisement, key and older version recorded: what verifies is
-    /// unchanged while it is.
+    /// A count that rises with every change to what may verify: what verifies at a time is unchanged while it is.
     pub fn revision(&self) -> u64 {
-        let advertisements: usize = self.ads.values().map(Vec::len).sum();
-        (self.grants.len() + advertisements + self.statements_seen.len() + self.older.len()) as u64
+        self.changes
     }
 
     /// [`Catalogue::verify_statement_under`] for a statement taken and verified before: it is judged with the key its

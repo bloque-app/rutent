@@ -279,7 +279,9 @@ pub fn report_late(
     presented_by: &Actor,
 ) -> Result<Receipt, ReversalError> {
     let part = part_of(ports, order, segment)?;
+    let history = ports.history();
     lent(ports, order, &mut |reversals, parts, _| {
+        reversals.follow(order, &history);
         reversals.later(
             parts,
             At {

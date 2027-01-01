@@ -278,12 +278,25 @@ pub struct Stated {
     /// ([`crate::segments::Late::refused`]): its outcome stays [`Resolved::Unknown`], and a report of the move as
     /// failed may still rest on it.
     refused: bool,
+    /// The receipts the same statement was kept under before, which an earlier report may name.
+    also: Vec<Receipt>,
 }
 
 impl Stated {
     /// The receipt of its stated entry, the evidence a report or a confirmation of the outcome names.
     pub fn receipt(&self) -> &Receipt {
         &self.receipt
+    }
+
+    /// Notes the receipts the same statement was kept under before.
+    pub(crate) fn also_named(mut self, earlier: Vec<Receipt>) -> Self {
+        self.also = earlier;
+        self
+    }
+
+    /// Whether `receipt` is one this statement is or was kept under.
+    pub(crate) fn names(&self, receipt: &Receipt) -> bool {
+        self.receipt == *receipt || self.also.contains(receipt)
     }
 
     /// What it says of the move (see the type's docs).
@@ -303,6 +316,7 @@ impl Stated {
             receipt,
             outcome,
             refused: false,
+            also: Vec::new(),
         }
     }
 }
@@ -319,6 +333,7 @@ impl From<&crate::segments::Late> for Stated {
                 Says::Nothing => None,
             },
             refused: late.refused,
+            also: Vec::new(),
         }
     }
 }
@@ -625,6 +640,7 @@ impl Delivering<'_> {
             receipt,
             outcome,
             refused: false,
+            also: Vec::new(),
         })
     }
 
@@ -1625,6 +1641,7 @@ impl Delivering<'_> {
             receipt,
             outcome,
             refused: false,
+            also: Vec::new(),
         })
     }
 }
