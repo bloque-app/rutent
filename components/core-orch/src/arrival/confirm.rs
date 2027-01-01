@@ -159,8 +159,17 @@ impl Confirming {
         }))
     }
 
-    /// Carries the question on: appended, sent, its answer appended and read, each once.
+    /// Carries the question on: appended, sent, its answer appended and read, each once. A question that comes to no
+    /// answer is given up, and its check closed.
     pub(super) fn go_on(&mut self, desk: &mut Desk<'_, '_>) -> Result<Confirmation, ArrivalError> {
+        let answered = self.carry(desk)?;
+        if matches!(answered, Confirmation::Unanswered) {
+            desk.parts.catalogue.abandon_check(&self.ticket);
+        }
+        Ok(answered)
+    }
+
+    fn carry(&mut self, desk: &mut Desk<'_, '_>) -> Result<Confirmation, ArrivalError> {
         // Appended before it is sent, so the log binds its answer to the order before the answer exists.
         journal::once(
             &mut *desk.parts.log,

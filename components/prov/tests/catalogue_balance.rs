@@ -632,3 +632,35 @@ fn dry_run_answered_as_if_carried_out_is_not_read_as_value_taken() {
         EffectError::NotADryRunAnswer
     );
 }
+
+/// Giving up one check closes it and no other: while another is still unanswered past its time the mark stays, whatever
+/// is answered in time after it.
+// verifies: REQ-CAT-19, INV-9
+#[test]
+fn a_check_given_up_leaves_the_mark_of_another_still_overdue() {
+    let mut catalogue = world();
+    let begin = |catalogue: &mut Catalogue, transaction: &str, at: Instant| {
+        catalogue
+            .begin_check(
+                &balance_op(transaction, "sess-1", "acct-1", "50"),
+                Some("order-7"),
+                at,
+            )
+            .unwrap()
+    };
+    begin(&mut catalogue, "t-left", T0);
+    let given_up = begin(&mut catalogue, "t-given-up", T0);
+    catalogue.abandon_check(&given_up);
+    assert_eq!(catalogue.pending_checks(), 1);
+    let later = begin(&mut catalogue, "t-later", Instant(2_100));
+    assert_eq!(
+        catalogue.answer_check(&later, &answer("t-later", true), Instant(2_101)),
+        Verdict::Yes
+    );
+    assert_eq!(
+        catalogue.reserve_eligibility(RESERVE, Instant(2_101)),
+        Eligibility::TemporarilyUnavailable {
+            since: Instant(2_010)
+        }
+    );
+}
