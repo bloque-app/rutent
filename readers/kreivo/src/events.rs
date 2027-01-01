@@ -282,8 +282,8 @@ impl Layout {
     }
 
     /// Whether the events alone say the block's record holds nothing of its body: every extrinsic up to the last with
-    /// an outcome succeeded and is of the mandatory class, and none moved an asset. Where they don't say so, or don't
-    /// read, the body is needed.
+    /// an outcome succeeded, once, and is of the mandatory class, and none moved an asset. Where they don't say so, or
+    /// don't read, the body is needed.
     pub fn needs_no_body(&self, events: &[u8]) -> bool {
         let mut cursor = events;
         let Ok(records) =
@@ -296,6 +296,7 @@ impl Layout {
         };
         let mut named = BTreeSet::new();
         let mut done = BTreeSet::new();
+        let mut succeeded = BTreeSet::new();
         for record in &records {
             let Some(ValueDef::Variant(phase)) = field(record, "phase").map(|p| &p.value) else {
                 return false;
@@ -309,8 +310,14 @@ impl Layout {
                 return false;
             };
             named.insert(extrinsic);
-            if is_system_event(event, "ExtrinsicSuccess") && class_of(event) == Class::Mandatory {
-                done.insert(extrinsic);
+            if is_system_event(event, "ExtrinsicSuccess") {
+                // A second outcome of an extrinsic: the decoding, with the body, refuses the block.
+                if !succeeded.insert(extrinsic) {
+                    return false;
+                }
+                if class_of(event) == Class::Mandatory {
+                    done.insert(extrinsic);
+                }
             }
             if is_system_event(event, "ExtrinsicFailed") || asset_event_of(event).is_some() {
                 return false;

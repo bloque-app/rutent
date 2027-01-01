@@ -104,6 +104,8 @@ pub enum Content {
     FailedTransfer,
     /// Inherents alone, one of which installed a runtime: `System.CodeUpdated`.
     CodeUpdated,
+    /// The first inherent alone, with its outcome twice: what the decoding refuses.
+    RepeatedOutcome,
 }
 
 /// The content of block `number`, unless a test says otherwise.
@@ -245,6 +247,7 @@ impl Chain {
                     events.push(record(1, transferred(1, 2, u128::from(number))));
                     events.push(record(1, failed()));
                 }
+                Content::RepeatedOutcome => events.push(record(0, success(MANDATORY))),
                 Content::CodeUpdated => events.push(record(0, [vec![0, 2], vec![7; 32]].concat())),
                 Content::General => {
                     extrinsics.push(extrinsic(0x45, number));

@@ -586,6 +586,27 @@ fn a_block_the_failed_extrinsic_rule_refuses_does_not_hold_back_the_ones_below_i
     }
 }
 
+// verifies: DEC-28
+#[test]
+fn a_block_of_inherents_with_a_repeated_outcome_fetches_its_body_and_is_not_kept() {
+    let content = |n| match n {
+        3 => Content::RepeatedOutcome,
+        n => usual(n),
+    };
+    let chain = Chain::with(5, content, |_| SPEC, |_| 0);
+    let mut rig = Rig::new();
+    rig.hold(&chain, [1, 5]);
+    let mut archive = Source::new(chain);
+    rig.run(&mut archive, 60);
+    let hash = Value::String(archive.chain.at(3).hash.clone()).to_string();
+    assert!(
+        archive.asked.get(&("chain_getBlock", hash)).copied() >= Some(1),
+        "its body is asked for"
+    );
+    assert_eq!(rig.block(3), None);
+    assert_eq!(rig.joined(1..=5), [1, 2, 4, 5]);
+}
+
 // The headers file after a restart.
 
 /// Rewrites entry `at` of the headers file with `change`, and the digests from it on.
