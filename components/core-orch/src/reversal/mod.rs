@@ -3003,12 +3003,20 @@ fn confirmer_under(source: &HoldingSource, delivered: Option<Id>, failed: &Id) -
     }
 }
 
-/// The body of a statement in its envelope, which is what it says: the envelope's time and signature aside.
+/// The body of a statement in its envelope, which is what it says: the envelope's time and signature aside, and the
+/// time a refusal says it lifts, which a provider asked again states anew each time.
 fn body_of(bytes: &[u8]) -> Option<serde_json::Value> {
-    serde_json::from_slice::<serde_json::Value>(bytes)
+    let mut body = serde_json::from_slice::<serde_json::Value>(bytes)
         .ok()?
         .get("statement")
-        .cloned()
+        .cloned()?;
+    if let Some(refusal) = body
+        .pointer_mut("/outcome/refusal")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        refusal.remove("lifts_at");
+    }
+    Some(body)
 }
 
 /// What a provider's answer to Core's status question gives Core to keep: the provider's own result of the transaction

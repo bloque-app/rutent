@@ -674,6 +674,10 @@ pub(crate) struct CarriedEntry {
     /// platform hands it over each time it is asked until then, a restart included, and frees nothing of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) late: bool,
+    /// When, in seconds of the world's clock, a refusal that lifts may next be asked about
+    /// ([`Platform::repeat_operation`]). `None` is at Core's own cadence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ask_after: Option<u64>,
 }
 
 /// A segment in flight.
