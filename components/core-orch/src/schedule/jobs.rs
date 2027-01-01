@@ -33,8 +33,8 @@ use rutent_contracts::core_internal::calls::{
     AppendFailure, Authorisations, Comparisons, Measures, Operator, OutcomeDeclines, StuckOrders,
 };
 use rutent_contracts::core_internal::{
-    Actor, Authorisation, Difference, Entry, Frozen, HoldingNotRead, HoldingReading, Receipt, Role,
-    What, Word,
+    Actor, Attribution, Authorisation, Difference, Entry, Frozen, HoldingNotRead, HoldingReading,
+    Receipt, Role, What, Word,
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::{
@@ -57,9 +57,9 @@ use crate::notice::{NoticeKey, Notices, Transport};
 use crate::recalc::{Parts as RecalcParts, Recalculations};
 use crate::reversal::{At, Moving, Parts as ReversalParts, ReversalError, Reversals};
 use crate::segments::{
-    ALSO_FAILED, Balance, BalanceRead, ConfirmedDone, GradingOutcome, Landings, Late as Answer,
-    Live, Parts as SegmentParts, REFUSED_REPEAT, RaiseDesk, RepeatOf, Repeated, Says, Segments,
-    UnbuiltPair,
+    ALSO_FAILED, Against, Balance, BalanceRead, ConfirmedDone, GradingOutcome, KeptWord, Landings,
+    Late as Answer, LateRefused, Live, Parts as SegmentParts, REFUSED_REPEAT, RaiseDesk, RepeatOf,
+    Repeated, Says, Segments, UnbuiltPair,
 };
 use crate::snapshot::Clock;
 use crate::snapshot::Price;
@@ -997,7 +997,7 @@ impl Jobs<'_> {
         // A provider that also said failed settles nothing with no second actor: the move waits for the stuck path.
         let failed = read_kept(self.ports, &one.order, &one.segment)
             .iter()
-            .any(|word| word.says == Says::Failed);
+            .any(|kept| kept.word.says == Says::Failed);
         if failed {
             self.ports.fed();
             return None;
@@ -1073,13 +1073,17 @@ impl Jobs<'_> {
                 }
             });
         }
+        // No failed is reported while a kept statement stands against it, whichever was kept first: nothing of the move
+        // is closed as not having happened on a word the provider also says the opposite of.
+        let against = words.iter().any(|kept| kept.word.against.is_some());
+        let both = answered_both_ways(&words);
         let judged: Vec<Answer> = words
             .into_iter()
-            .filter_map(|word| {
+            .filter_map(|kept| {
                 Some(Answer {
-                    receipt: word.receipt?,
-                    says: word.says,
-                    refused: word.refused,
+                    receipt: kept.receipt?,
+                    says: kept.word.says,
+                    refused: kept.word.refused,
                 })
             })
             .collect();
@@ -1088,19 +1092,15 @@ impl Jobs<'_> {
         let answered = judged
             .iter()
             .any(|late| matches!(late.says, Says::Settled | Says::Failed));
-        // No failed is reported while a settled of the move is kept, whichever was kept first: nothing of the move is
-        // closed as not having happened on a word the provider also says the opposite of.
-        let settled = judged.iter().any(|late| late.says == Says::Settled);
-        let both = answered_both_ways(judged.iter().map(|late| late.says));
         let mut reported = Vec::new();
         for late in judged {
             let outcome = match late.says {
-                Says::Failed if settled => continue,
+                Says::Failed if against => continue,
                 Says::Failed => Resolved::Failed,
                 Says::Settled => Resolved::Done,
                 // A refusal says nothing of the move, and nothing settles on it: it is still put before a second
                 // actor, with its warning, as the only way a move that was really refused is closed.
-                Says::Unknown if late.refused && !answered => Resolved::Failed,
+                Says::Unknown if late.refused && !answered && !against => Resolved::Failed,
                 Says::Unknown | Says::Nothing => continue,
             };
             let history = self.ports.history();
@@ -1147,15 +1147,15 @@ impl Jobs<'_> {
 /// One statement kept of a move, as it is judged now.
 struct KeptSays {
     bytes: Vec<u8>,
-    says: Says,
-    /// A final refusal.
-    refused: bool,
+    word: KeptWord,
     receipt: Option<Receipt>,
 }
 
-/// What every statement kept of the move of `segment` of `order` left unknown says, in the order kept, with nothing of
-/// any taken ([`Segments::says_of`]): taking one again would hand the payer what an old one carried. Read from the
-/// statements kept, which a restarted Core holds from its start, never from what a pass took since.
+/// Every statement kept of the move of `segment` of `order` left unknown, in the order kept, each judged as it is now
+/// ([`Segments::word_of`]), with nothing of any taken: taking one again would hand the payer what an old one carried.
+/// Read from the statements kept, which a restarted Core holds from its start, never from what a pass took since. One
+/// that can't be read back, or doesn't verify now, stands against a `failed` where the log says it verified when it was
+/// kept.
 fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
     let Some(started) = ports.intake().started(order).cloned() else {
         return Vec::new();
@@ -1163,12 +1163,20 @@ fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
     let Some(placed) = started.placed(segment) else {
         return Vec::new();
     };
-    let kept: Vec<(Vec<u8>, Option<Receipt>)> = ports
+    let Some(provider) = ports
+        .segments()
+        .unknown_move(order, segment)
+        .map(|unknown| unknown.provider.clone())
+    else {
+        return Vec::new();
+    };
+    let mut kept: Vec<(Vec<u8>, Option<Receipt>)> = ports
         .reversals()
         .kept_statement_receipts(order, segment)
         .into_iter()
         .map(|(bytes, receipt)| (bytes.to_vec(), receipt.cloned()))
         .collect();
+    let unread = ports.reversals().unread_statements(order, segment).to_vec();
     let actors = ports.actors();
     // The view ends with this block, before a caller asks for another: a view still held would make the log's
     // room-making clone the history on a tick (bloque-app/rutent#699).
@@ -1179,32 +1187,78 @@ fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
     let live = started.live(order, &placed, &actors, entry.as_ref());
     let mut words = Vec::new();
     ports.with_segments(&mut |segments, parts| {
-        words = kept
-            .iter()
-            .filter_map(|(bytes, receipt)| {
-                let (says, refused) = segments.says_of(parts, &live, segment, bytes)?;
-                Some(KeptSays {
-                    bytes: bytes.clone(),
-                    says,
-                    refused,
-                    receipt: receipt.clone(),
-                })
+        words = std::mem::take(&mut kept)
+            .into_iter()
+            .map(|(bytes, receipt)| KeptSays {
+                word: segments.word_of(parts, &live, segment, &bytes),
+                bytes,
+                receipt,
             })
             .collect();
     });
+    words.extend(unread.into_iter().map(|receipt| KeptSays {
+        bytes: Vec::new(),
+        word: KeptWord {
+            against: Some(Against::Unverified),
+            contradicts: true,
+            ..KeptWord::nothing()
+        },
+        receipt: Some(receipt),
+    }));
+    if words
+        .iter()
+        .any(|kept| kept.word.against == Some(Against::Unverified))
+    {
+        let history = ports.history();
+        for kept in &mut words {
+            if kept.word.against == Some(Against::Unverified)
+                && !verified_when_kept(&history, kept.receipt.as_ref(), provider.as_str())
+            {
+                kept.word = KeptWord::nothing();
+            }
+        }
+    }
     words
 }
 
-/// Whether the move's provider has said both `settled` and `failed` of it.
-fn answered_both_ways(said: impl Iterator<Item = Says> + Clone) -> bool {
-    said.clone().any(|says| says == Says::Settled) && said.clone().any(|says| says == Says::Failed)
+/// Whether the entry at `receipt` is a statement the log verified as `provider`'s when it took it.
+fn verified_when_kept(
+    history: &[(Receipt, Entry)],
+    receipt: Option<&Receipt>,
+    provider: &str,
+) -> bool {
+    history.iter().any(|(at, entry)| {
+        Some(at) == receipt
+            && matches!(entry, Entry::Stated(stated)
+                if matches!(&stated.attribution, Attribution::Verified { who } if who.acts.as_str() == provider))
+    })
+}
+
+/// Whether the move's provider has answered both ways: it said `failed` of it, and has a result that stands against
+/// that ([`KeptWord::contradicts`]).
+fn answered_both_ways(words: &[KeptSays]) -> bool {
+    words.iter().any(|kept| kept.word.failed) && words.iter().any(|kept| kept.word.contradicts)
+}
+
+/// Why no `failed` of the move is confirmed, where a kept statement stands against it: the provider's settled answer
+/// first.
+fn stands_against_failed(words: &[KeptSays]) -> Option<NotConfirmed> {
+    let against = || words.iter().filter_map(|kept| kept.word.against);
+    if against().any(|why| why == Against::Settled) {
+        return Some(NotConfirmed::ProviderAnsweredSince(ANSWERED_SINCE));
+    }
+    against().find_map(|why| match why {
+        Against::Settled => None,
+        Against::NotAccepted(why) => Some(NotConfirmed::NotAccepted(why)),
+        Against::Unverified => Some(NotConfirmed::NotAccepted(NOT_VERIFIED_NOW)),
+    })
 }
 
 /// Whether the report resting on the statement kept at `evidence` rests on its provider's refusal.
 fn rests_on_a_refusal(words: &[KeptSays], evidence: &Receipt) -> bool {
     words
         .iter()
-        .any(|word| word.refused && word.receipt.as_ref() == Some(evidence))
+        .any(|kept| kept.word.refused && kept.receipt.as_ref() == Some(evidence))
 }
 
 /// What is shown of the report of `segment` of `order` resting on the statement kept at `evidence`: that its provider
@@ -1216,7 +1270,7 @@ pub fn report_warning(
     evidence: &Receipt,
 ) -> Option<&'static str> {
     let words = read_kept(ports, order, segment);
-    if answered_both_ways(words.iter().map(|word| word.says)) {
+    if answered_both_ways(&words) {
         return Some(ALSO_FAILED);
     }
     rests_on_a_refusal(&words, evidence).then_some(REFUSED_REPEAT)
@@ -1237,10 +1291,17 @@ pub enum NotConfirmed {
     ConfirmerIsProvider,
     /// The report is `failed` and the move's own provider has answered settled ([`ANSWERED_SINCE`]).
     ProviderAnsweredSince(&'static str),
+    /// The report is `failed` and the move's own provider has a result of it Core doesn't accept, or can no longer
+    /// verify or read back: which, and the check it fails.
+    NotAccepted(&'static str),
 }
 
 /// Why a `failed` report isn't confirmed while the provider's settled answer is kept.
 pub const ANSWERED_SINCE: &str = "its provider has since answered: decline this report";
+
+/// Why a `failed` report isn't confirmed while a kept result of the move no longer verifies or can't be read back.
+const NOT_VERIFIED_NOW: &str =
+    "its provider has a result of the move Core can no longer verify or read back";
 
 /// The report a confirmation names (`AC-6`): what the confirmer read in it.
 #[derive(Debug, Clone, Copy)]
@@ -1276,17 +1337,15 @@ pub fn confirm_reported_outcome(
     let actors = ports.actors();
     // A provider doesn't confirm its own word.
     not_the_provider(ports, order, segment, confirmer, &actors)?;
-    // No failed is confirmed while the segment's own provider says it settled, whatever the report rests on. A failed
-    // naming the settled answer itself is no report Core made, and is refused as such below.
+    // No failed is confirmed while a kept statement of the segment's own provider stands against it, whatever the report
+    // rests on. A failed naming the settled answer itself is no report Core made, and is refused as such below.
     if report.outcome == Resolved::Failed {
         let words = read_kept(ports, order, segment);
-        let settled = |word: &KeptSays| word.says == Says::Settled;
-        if words.iter().any(settled)
-            && !words
-                .iter()
-                .any(|word| settled(word) && word.receipt.as_ref() == Some(report.evidence))
-        {
-            return Err(NotConfirmed::ProviderAnsweredSince(ANSWERED_SINCE));
+        let names_the_settled = words.iter().any(|kept| {
+            kept.word.says == Says::Settled && kept.receipt.as_ref() == Some(report.evidence)
+        });
+        if !names_the_settled && let Some(why) = stands_against_failed(&words) {
+            return Err(why);
         }
     }
     // The first view ends with this block, before the second `history()` below (see `report_kept_for`).
@@ -1434,22 +1493,69 @@ fn not_the_provider(
     Ok(())
 }
 
-/// `other`, a signed statement about `segment`'s move, taken as evidence, as a confirmation or a decline names it. It
-/// gives the payer no instruction; one that says the withdrawal ended takes the held instruction away.
+/// `other`, a signed statement about `segment`'s move, taken as evidence, as a confirmation or a decline names it. One
+/// about the move is kept with the move's other statements first, once, whether or not it counts, so the next
+/// confirmation reads it, as a Core that reopens does. It gives the payer no instruction; one that says the withdrawal
+/// ended takes the held instruction away.
 fn taken_as_stated(
     ports: &mut dyn Ports,
     live: &Live<'_>,
     segment: &Id,
     other: &[u8],
 ) -> Result<Stated, NotConfirmed> {
+    let mut of_the_move = false;
+    ports.with_segments(&mut |segments, parts| {
+        of_the_move = segments.of_the_move(parts, live, segment, other);
+    });
+    let kept = if of_the_move {
+        keep_with_the_moves(ports, live, segment, other).map_err(NotConfirmed::NotEvidence)?
+    } else {
+        None
+    };
     let mut late = None;
     ports.with_segments(&mut |segments, parts| {
-        late = Some(segments.late_held(parts, live, segment, other, None));
+        late = Some(segments.late_held(parts, live, segment, other, kept.as_ref()));
     });
     let late = late
         .ok_or(NotConfirmed::NotLent)?
         .map_err(NotConfirmed::NotEvidence)?;
     Ok(Stated::from(&late))
+}
+
+/// Keeps `bytes` with the statements of the move of `segment`, in the log and then in memory, and gives the receipt of
+/// its entry: the one it has already where it, or the same result signed again, is kept. `None` where the move has no
+/// first result yet, and so keeps none.
+fn keep_with_the_moves(
+    ports: &mut dyn Ports,
+    live: &Live<'_>,
+    segment: &Id,
+    bytes: &[u8],
+) -> Result<Option<Receipt>, LateRefused> {
+    let Some(provider) = ports
+        .segments()
+        .unknown_move(live.order, segment)
+        .map(|unknown| unknown.provider.clone())
+    else {
+        return Ok(None);
+    };
+    let history = ports.history();
+    let mut kept = Ok(None);
+    ports.with_reversals(&mut |reversals, parts, _| {
+        reversals.follow(live.order, &history);
+        let presented_by = handed_over_by(parts.catalogue, &provider);
+        let at = At {
+            order: live.order,
+            part: live.part,
+            segment,
+        };
+        kept = match reversals.later(parts, at, bytes, &presented_by) {
+            Ok(receipt) => Ok(Some(receipt)),
+            Err(ReversalError::NotAnswered) => Ok(None),
+            Err(ReversalError::Append(failure)) => Err(LateRefused::Append(failure)),
+            Err(_) => Err(LateRefused::Unreadable),
+        };
+    });
+    kept
 }
 
 /// Confirms the failed outcome a mover reported for the unknown `segment` of `order` (`Stuck::confirm_segment_outcome`,
@@ -1996,18 +2102,12 @@ impl Duties for Jobs<'_> {
         let mut contradicted = Vec::new();
         for one in self.unknown_segments() {
             // Two answers take two statements: a move with fewer is judged only where it is reported.
-            let kept = self
-                .ports
-                .reversals()
+            let reversals = self.ports.reversals();
+            let kept = reversals
                 .kept_statement_receipts(&one.order, &one.segment)
-                .len();
-            if kept > 1
-                && answered_both_ways(
-                    read_kept(self.ports, &one.order, &one.segment)
-                        .iter()
-                        .map(|word| word.says),
-                )
-            {
+                .len()
+                + reversals.unread_statements(&one.order, &one.segment).len();
+            if kept > 1 && answered_both_ways(&read_kept(self.ports, &one.order, &one.segment)) {
                 contradicted.push(one.clone());
             }
             reported.extend(self.report_kept_for(&one));

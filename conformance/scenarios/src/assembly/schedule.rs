@@ -276,7 +276,8 @@ impl Core {
             rutent_core_orch::schedule::NotConfirmed::ConfirmerIsProvider => {
                 super::StepError::NotNow("the confirmer is not the segment's provider")
             }
-            rutent_core_orch::schedule::NotConfirmed::ProviderAnsweredSince(why) => {
+            rutent_core_orch::schedule::NotConfirmed::ProviderAnsweredSince(why)
+            | rutent_core_orch::schedule::NotConfirmed::NotAccepted(why) => {
                 super::StepError::NotNow(why)
             }
             _ => super::StepError::NotNow("the statement is taken as evidence"),

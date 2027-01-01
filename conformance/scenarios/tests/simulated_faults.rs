@@ -4780,7 +4780,7 @@ fn a_kept_result_that_no_longer_verifies_still_stands_against_a_failed() {
         answered.contains("Core can no longer verify or read back"),
         "{answered}"
     );
-    assert_eq!(contradicted, [deposit.clone()]);
+    assert_eq!(contradicted, std::slice::from_ref(&deposit));
     assert!(
         confirm.core.is_unknown(&order, &deposit),
         "nothing closes it"
@@ -4814,7 +4814,7 @@ fn a_kept_result_that_cannot_be_read_back_still_stands_against_a_failed() {
         answered.contains("Core can no longer verify or read back"),
         "{answered}"
     );
-    assert_eq!(contradicted, [deposit.clone()]);
+    assert_eq!(contradicted, std::slice::from_ref(&deposit));
     assert!(
         confirm.core.is_unknown(&order, &deposit),
         "nothing closes it"

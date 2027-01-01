@@ -633,6 +633,8 @@ pub struct Reversals {
     ends: BTreeMap<String, (Step, RecordedInput)>,
     afterwards: BTreeMap<String, Vec<After>>,
     later: BTreeMap<(String, String), Statements>,
+    /// The kept statements of each segment a reopening couldn't read back, by the receipts of their entries.
+    unread: BTreeMap<(String, String), Vec<Receipt>>,
     /// Core's late-status asks that haven't finished, by segment.
     statuses: BTreeMap<(String, String), StatusState>,
     /// The segments whose unknown outcome Core asked the status of once already ([`Reversals::ask_unknown_status`]).
@@ -761,6 +763,11 @@ impl Reversals {
                 continue;
             }
             let Some(bytes) = kept(&stated.commitment) else {
+                reversals
+                    .unread
+                    .entry(at_key)
+                    .or_default()
+                    .push(receipt.clone());
                 continue;
             };
             let mut appended = stated.clone();
@@ -1462,6 +1469,13 @@ impl Reversals {
             .get(&key(order, segment))
             .map(|kept| kept.iter().map(|(bytes, _)| bytes.as_slice()).collect())
             .unwrap_or_default()
+    }
+
+    /// The receipts of the statements kept about `segment` of `order` whose bytes a reopening couldn't read back.
+    pub fn unread_statements(&self, order: &Id, segment: &Id) -> &[Receipt] {
+        self.unread
+            .get(&key(order, segment))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// [`Reversals::kept_statements`], each with the receipt of its stated entry where the log took it: what a
