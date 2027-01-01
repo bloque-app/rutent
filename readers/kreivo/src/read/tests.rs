@@ -56,8 +56,8 @@ fn block(number: u64, extrinsics: Vec<Extrinsic>) -> Logged {
     }
 }
 
-/// The one extrinsic these tests ask about, which they put in two blocks. Any extrinsic can be: an unsigned one, and a
-/// signed one too, once its emptied account's nonce starts again.
+/// The one extrinsic these tests ask about, which they put in two blocks. Any extrinsic can be in two blocks: nothing
+/// here takes a hash as unique.
 fn included(failed: bool) -> Vec<Extrinsic> {
     vec![Extrinsic {
         index: 1,
