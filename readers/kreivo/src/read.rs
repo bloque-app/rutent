@@ -885,6 +885,7 @@ fn final_reading(block: &Logged, extrinsic: &Extrinsic) -> Result<Reading, &'sta
     Ok(Reading::Final {
         block: block.number,
         block_hash: ChainHash::new(block.hash.clone()).ok_or("block_hash_unspelled")?,
+        block_time_ms: block.time_ms,
         index: extrinsic.index,
         outcome,
         transfers,

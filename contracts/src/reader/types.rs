@@ -666,11 +666,14 @@ pub enum Reading {
         block: u64,
         /// The block's hash.
         block_hash: ChainHash,
+        /// The block's time, as the network's state holds it: milliseconds since 1970.
+        block_time_ms: u64,
         /// The extrinsic's index in the block.
         index: u32,
         /// How it ended.
         outcome: Outcome,
-        /// The transfers it made, which may be none: only these say value moved.
+        /// The transfers it made, which may be none. An empty list does not mean no value moved: the native currency
+        /// and assets with no spelling here are not listed.
         transfers: Vec<ReadTransfer>,
     },
     /// No extrinsic of that hash is in the blocks `from..=to`, or it is an inherent. Never final: it grades nothing.

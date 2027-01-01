@@ -26,6 +26,7 @@
       "read": {
         "status": "final",
         "block": 1200,
+        "block_time_ms": 1795773594000,
         "block_hash": "0x1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a",
         "index": 2,
         "outcome": {
