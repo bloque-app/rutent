@@ -90,7 +90,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `module_scenarios.rs` | 1 | internal | the one named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `notices.rs` | 1 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
 | `order_run.rs` | 6 | order | an order quoted and run end to end (`T-030-16`'s later parts, then `T-030-02`'s end-to-end order) |
-| `payer_instruction.rs` | 16 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `payer_instruction.rs` | 23 | internal | Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `person_records.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `person_records.rs` | 2 | internal | the 2 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `presence.rs` | 3 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
@@ -122,7 +122,8 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `sim_chain_reader.rs` | 1 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `sim_providers.rs` | 16 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `sim_readers.rs` | 12 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `simulated_faults.rs` | 55 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `simulated_faults.rs` | 70 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `simulated_faults.rs` | 3 | internal | the 3 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck.rs` | 65 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `stuck.rs` | 14 | internal | the 14 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck_clock_restart.rs` | 3 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
@@ -167,6 +168,13 @@ register of linked routes directly, or reopen Core in-process: no transport equi
 call's transport is tested on the core host (`components/core-host/tests/accept_linked.rs`).
 
 - `assembly_real_wallet.rs`: `customers_accept_linked_call_hands_a_stuck_part_on_and_the_linked_order_completes`, `second_accept_linked_call_for_the_same_stuck_part_opens_no_second_linked_order`, `accept_linked_call_from_another_customer_is_refused`, `accept_linked_call_is_refused_off_a_stuck_part_at_its_holder`, `accept_linked_call_then_a_reopen_then_the_hand_on_carries_out_once`, `accept_linked_call_policy_refuses_records_nothing_and_an_authorised_retry_links_once`
+
+#### Internal from the start (a refused repeat)
+
+The scenarios of a refused repeat added three to `simulated_faults.rs` that read Core's segments or reversals directly, or
+drive its platform in-process: no transport equivalent, covered in-process.
+
+- `simulated_faults.rs`: `a_late_answer_not_yet_kept_is_not_replaced`, `no_repeat_is_written_while_a_late_answer_is_not_kept`, `a_refusal_lifting_far_off_is_asked_again_after_a_day`
 
 ### The row's named tests that wait
 
