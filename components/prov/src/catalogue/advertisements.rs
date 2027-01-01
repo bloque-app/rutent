@@ -468,6 +468,39 @@ impl Catalogue {
         versions: &rutent_contracts::provider_role::ProtocolVersions,
         begun: Instant,
     ) -> Result<(), StatementRefusal> {
+        self.verify_statement_by_key(received, at, versions, begun, true)
+    }
+
+    /// [`Catalogue::verify_statement_under`] for a statement taken and verified before: it is judged with the key its
+    /// maker listed when it says it was made, without asking that the key be in force now, so a key retired since
+    /// changes nothing of it. Only for bytes the log holds under an entry it verified as its maker's: that entry records
+    /// when they were taken, so they can't have been dated back since.
+    ///
+    /// A catalogue rebuilt at a start holds each provider's last accepted advertisement alone. Where it holds none as old
+    /// as the statement, the key record is the log's: the log verified the entry under the key listed then, and verifies
+    /// it again each time it is opened. Only the signature is checked here.
+    ///
+    /// # Errors
+    ///
+    /// As [`Catalogue::verify_statement_under`].
+    pub fn verify_statement_kept_under(
+        &self,
+        received: &[u8],
+        at: Instant,
+        versions: &rutent_contracts::provider_role::ProtocolVersions,
+        begun: Instant,
+    ) -> Result<(), StatementRefusal> {
+        self.verify_statement_by_key(received, at, versions, begun, false)
+    }
+
+    fn verify_statement_by_key(
+        &self,
+        received: &[u8],
+        at: Instant,
+        versions: &rutent_contracts::provider_role::ProtocolVersions,
+        begun: Instant,
+        in_force_now: bool,
+    ) -> Result<(), StatementRefusal> {
         let unreadable = |what: &str| StatementRefusal::Unreadable(what.to_owned());
         let text = |path: &[&str]| -> Result<String, StatementRefusal> {
             let bytes = rutent_contracts::provider_role::member(received, path)
@@ -502,11 +535,14 @@ impl Catalogue {
             return Err(StatementRefusal::DatedTooFarAhead);
         }
         let history = self.ads.get(&maker).map(Vec::as_slice).unwrap_or(&[]);
-        let then = history
-            .iter()
-            .rev()
-            .find(|a| a.made_at <= made_at)
-            .ok_or(StatementRefusal::NoAdvertisementThen)?;
+        let then = history.iter().rev().find(|a| a.made_at <= made_at);
+        let Some(then) = then else {
+            // The log's own record of the key stands in for one the catalogue no longer holds.
+            if in_force_now {
+                return Err(StatementRefusal::NoAdvertisementThen);
+            }
+            return verify_envelope(&key, &value, received).map_err(StatementRefusal::BadSignature);
+        };
         let accepted = history.last().expect("one exists, since one was found");
         let purpose = if shape == ADVERTISEMENT_SHAPE
             || shape == rutent_contracts::module_interface::RELEASE_ASSERTION_SHAPE
@@ -525,7 +561,7 @@ impl Catalogue {
                 .iter()
                 .any(|k| k.public_key == key && k.purpose == purpose)
         };
-        if !listed(accepted) || !listed(then) {
+        if (in_force_now && !listed(accepted)) || !listed(then) {
             return Err(StatementRefusal::KeyNotInForce);
         }
         verify_envelope(&key, &value, received).map_err(StatementRefusal::BadSignature)

@@ -4102,9 +4102,10 @@ impl Segments {
     ) -> bool {
         match self.judged_late(parts, live, segment, bytes) {
             Ok(_) | Err(LateRefused::NotCounted) => true,
-            Err(LateRefused::Unreadable) => {
-                self.word_of(parts, live, segment, bytes).against.is_some()
-            }
+            Err(LateRefused::Unreadable) => self
+                .word_of(parts, live, segment, bytes, false)
+                .against
+                .is_some(),
             Err(_) => false,
         }
     }
@@ -4116,15 +4117,18 @@ impl Segments {
     ///
     /// Any result of the move's own provider about the move's own transaction stands against a `failed`, unless its body
     /// reads and says plainly `failed`, `refused` or `unknown`. One that can't be verified now stands against it too
-    /// ([`Against::Unverified`]); the caller holds that to its having verified when it was kept.
+    /// ([`Against::Unverified`]); the caller holds that to its having verified when it was kept. With `verified_then`,
+    /// for one the log verified as its maker's when it took it, it is judged with the key as it was then
+    /// ([`Catalogue::verify_statement_kept_under`]).
     pub(crate) fn word_of(
         &self,
         parts: &Parts<'_>,
         live: &Live<'_>,
         segment: &Id,
         bytes: &[u8],
+        verified_then: bool,
     ) -> KeptWord {
-        let (why, not_counted) = match self.judged_why(parts, live, segment, bytes) {
+        let (why, not_counted) = match self.judged_why(parts, live, segment, bytes, verified_then) {
             Ok(judged) => {
                 let against = (judged.says == Says::Settled).then_some(Against::Settled);
                 return KeptWord {
@@ -4176,7 +4180,7 @@ impl Segments {
         segment: &Id,
         bytes: &[u8],
     ) -> Result<Judged, LateRefused> {
-        self.judged_why(parts, live, segment, bytes)
+        self.judged_why(parts, live, segment, bytes, false)
             .map_err(|(why, _)| why)
     }
 
@@ -4187,6 +4191,7 @@ impl Segments {
         live: &Live<'_>,
         segment: &Id,
         bytes: &[u8],
+        verified_then: bool,
     ) -> Result<Judged, (LateRefused, Option<NotCounted>)> {
         if self.unknown_move(live.order, segment).is_none() {
             return Err((LateRefused::NotUnknown, None));
@@ -4206,10 +4211,19 @@ impl Segments {
             )
         };
         let at_instant = parts.clock.now().floor();
-        parts
-            .catalogue
-            .verify_statement_under(bytes, at_instant, &began.versions, began.at)
-            .map_err(|_| (LateRefused::Unattributable, None))?;
+        let verified = if verified_then {
+            parts.catalogue.verify_statement_kept_under(
+                bytes,
+                at_instant,
+                &began.versions,
+                began.at,
+            )
+        } else {
+            parts
+                .catalogue
+                .verify_statement_under(bytes, at_instant, &began.versions, began.at)
+        };
+        verified.map_err(|_| (LateRefused::Unattributable, None))?;
         let body: serde_json::Value =
             serde_json::from_slice(bytes).map_err(|_| (LateRefused::Unreadable, None))?;
         if body["shape"] != rutent_contracts::provider_role::RESULT_SHAPE {
@@ -4238,9 +4252,7 @@ impl Segments {
         let withdrawal =
             place == 0 && operation.kind == rutent_contracts::router_api::OperationKind::Withdrawal;
         let mut retires = true;
-        let (says, refused, counted) = match judge(
-            parts.catalogue,
-            (at_instant, &began),
+        let (says, refused, counted) = match judge::judge_verified(
             &provider,
             &statement,
             cited.terms,

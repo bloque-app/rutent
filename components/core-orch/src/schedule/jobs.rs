@@ -38,7 +38,7 @@ use rutent_contracts::core_internal::{
 };
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::{
-    Denomination, HoldingBalanceOutcome, ResultBody, Statement, Tracking,
+    Denomination, HoldingBalanceOutcome, RESULT_SHAPE, ResultBody, Statement, Tracking,
 };
 use rutent_contracts::router_api::{Amount, DecisionRecord, Id, PolicyBounds, PositiveAmount};
 use rutent_prov::catalogue::Catalogue;
@@ -1038,6 +1038,45 @@ impl Jobs<'_> {
         settled
     }
 
+    /// Writes each statement kept of the move `one` that the log didn't take when it was kept, the same entry tried
+    /// again, so that a restarted Core holds it too.
+    fn write_unwritten(&mut self, one: &Unknown) {
+        let unwritten: Vec<Vec<u8>> = self
+            .ports
+            .reversals()
+            .kept_statement_receipts(&one.order, &one.segment)
+            .into_iter()
+            .filter(|(_, receipt)| receipt.is_none())
+            .map(|(bytes, _)| bytes.to_vec())
+            .collect();
+        if unwritten.is_empty() {
+            return;
+        }
+        let Some(started) = self.ports.intake().started(&one.order).cloned() else {
+            return;
+        };
+        let Some(placed) = started.placed(&one.segment) else {
+            return;
+        };
+        let actors = self.ports.actors();
+        let entry = {
+            let history = self.ports.history();
+            record_entry(&history, &started.record)
+        };
+        let live = started.live(&one.order, &placed, &actors, entry.as_ref());
+        for bytes in unwritten {
+            // One the log still can't take waits for the next round.
+            let Ok(Some(receipt)) = keep_with_the_moves(self.ports, &live, &one.segment, &bytes)
+            else {
+                continue;
+            };
+            self.ports.with_segments(&mut |segments, parts| {
+                // One that doesn't count is no evidence to hold, and is kept all the same.
+                let _ = segments.late_held(parts, &live, &one.segment, &bytes, Some(&receipt));
+            });
+        }
+    }
+
     /// The stuck move `one` reported to its mover from what Core kept of its provider's answers (`AC-6`, `REQ-ORD-1`):
     /// only a segment of a part Core declared stuck, only an answer the segments judge the move's own provider's and
     /// saying failed or settled (typed, `L5`), the move's mover as the reporter, and the statement named by the entry
@@ -1055,24 +1094,7 @@ impl Jobs<'_> {
         let Some(moved) = self.ports.segments().unknown_move(&one.order, &one.segment) else {
             return Vec::new();
         };
-        let mut words = read_kept(self.ports, &one.order, &one.segment);
-        // A statement kept with no entry yet is written, once, so the report can name it.
-        if words.iter().any(|word| word.receipt.is_none()) {
-            let actors = self.ports.actors();
-            let entry = {
-                let history = self.ports.history();
-                record_entry(&history, &started.record)
-            };
-            let live = started.live(&one.order, &placed, &actors, entry.as_ref());
-            self.ports.with_segments(&mut |segments, parts| {
-                for word in words.iter_mut().filter(|word| word.receipt.is_none()) {
-                    word.receipt = segments
-                        .late_held(parts, &live, &one.segment, &word.bytes, None)
-                        .ok()
-                        .map(|late| late.receipt);
-                }
-            });
-        }
+        let words = read_kept(self.ports, &one.order, &one.segment);
         // No failed is reported while a kept statement stands against it, whichever was kept first: nothing of the move
         // is closed as not having happened on a word the provider also says the opposite of.
         let against = words.iter().any(|kept| kept.word.against.is_some());
@@ -1190,7 +1212,7 @@ fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
         words = std::mem::take(&mut kept)
             .into_iter()
             .map(|(bytes, receipt)| KeptSays {
-                word: segments.word_of(parts, &live, segment, &bytes),
+                word: segments.word_of(parts, &live, segment, &bytes, false),
                 bytes,
                 receipt,
             })
@@ -1209,14 +1231,30 @@ fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
         .iter()
         .any(|kept| kept.word.against == Some(Against::Unverified))
     {
-        let history = ports.history();
-        for kept in &mut words {
-            if kept.word.against == Some(Against::Unverified)
-                && !verified_when_kept(&history, kept.receipt.as_ref(), provider.as_str())
-            {
-                kept.word = KeptWord::nothing();
+        let verified: Vec<bool> = {
+            let history = ports.history();
+            words
+                .iter()
+                .map(|kept| {
+                    kept.word.against == Some(Against::Unverified)
+                        && verified_when_kept(&history, kept.receipt.as_ref(), provider.as_str())
+                })
+                .collect()
+        };
+        ports.with_segments(&mut |segments, parts| {
+            for (kept, verified) in words.iter_mut().zip(&verified) {
+                if kept.word.against != Some(Against::Unverified) {
+                    continue;
+                }
+                // One the log never verified stands against nothing; one it did is judged with its key as it was then,
+                // and stands as unverified only where its bytes can't be read back or don't verify even so.
+                if !verified {
+                    kept.word = KeptWord::nothing();
+                } else if !kept.bytes.is_empty() {
+                    kept.word = segments.word_of(parts, &live, segment, &kept.bytes, true);
+                }
             }
-        }
+        });
     }
     words
 }
@@ -1294,6 +1332,8 @@ pub enum NotConfirmed {
     /// The report is `failed` and the move's own provider has a result of it Core doesn't accept, or can no longer
     /// verify or read back: which, and the check it fails.
     NotAccepted(&'static str),
+    /// The statement handed in is no result, or names no transaction: which. Nothing of it is kept.
+    NotHandedIn(&'static str),
 }
 
 /// Why a `failed` report isn't confirmed while the provider's settled answer is kept.
@@ -1493,6 +1533,20 @@ fn not_the_provider(
     Ok(())
 }
 
+/// Why what a person hands in is no statement to name a move by, where it reads: it is no result, or names no
+/// transaction. Of another shape a reopening would not read it back, and one naming no transaction may be of another
+/// move.
+fn no_result_of_a_transaction(bytes: &[u8]) -> Option<&'static str> {
+    let body: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    if body["shape"] != RESULT_SHAPE {
+        return Some("the statement handed in is not a result");
+    }
+    body["statement"]["transaction"]
+        .as_str()
+        .is_none()
+        .then_some("the statement handed in names no transaction")
+}
+
 /// `other`, a signed statement about `segment`'s move, taken as evidence, as a confirmation or a decline names it. One
 /// about the move is kept with the move's other statements first, once, whether or not it counts, so the next
 /// confirmation reads it, as a Core that reopens does. It gives the payer no instruction; one that says the withdrawal
@@ -1503,6 +1557,9 @@ fn taken_as_stated(
     segment: &Id,
     other: &[u8],
 ) -> Result<Stated, NotConfirmed> {
+    if let Some(why) = no_result_of_a_transaction(other) {
+        return Err(NotConfirmed::NotHandedIn(why));
+    }
     let mut of_the_move = false;
     ports.with_segments(&mut |segments, parts| {
         of_the_move = segments.of_the_move(parts, live, segment, other);
@@ -2101,6 +2158,7 @@ impl Duties for Jobs<'_> {
         let mut reported = Vec::new();
         let mut contradicted = Vec::new();
         for one in self.unknown_segments() {
+            self.write_unwritten(&one);
             // Two answers take two statements: a move with fewer is judged only where it is reported.
             let reversals = self.ports.reversals();
             let kept = reversals
