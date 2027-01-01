@@ -5,7 +5,7 @@ name: CI
 # now the gate: it needs every other job and fails unless each succeeded, so the required check of that name still gates
 # all of them. `rederive` and `deployment-settings` are as they were.
 #
-# Only `main` and `m4` run on a push; every other branch runs through its pull request, once. A draft pull request
+# Only `main`, `develop` and `m4` run on a push; every other branch runs through its pull request, once. A draft pull request
 # whose head is `m4` runs nothing here: every push to `m4` already runs this workflow, so its pull_request run would
 # only repeat it. Marking it ready for review runs it. A new milestone branch is added to the push list and to the
 # jobs' `if` in place of `m4`.
@@ -20,6 +20,7 @@ on:
   push:
     branches:
       - main
+      - develop
       - m4
 
 permissions:
@@ -28,13 +29,15 @@ permissions:
 # One group for each workflow and ref, so a new run waits for or replaces the one before it on the same ref instead of
 # joining a queue of twelve-job runs for the repository's runners (after the split, a push run to `m4` sat queued for
 # 45 minutes, and again with several pull requests open).
-# - A pull request's run cancels the older run of the same pull request: the older head is pointless.
+# - A new commit on a pull request (`synchronize`) cancels the older run: the older head is pointless. A second run at
+#   the same commit (ready for review, reopened) waits for the first instead, because a cancelled run's checks stay
+#   in the commit's rollup.
 # - A push to `m4`, `develop` or `main` never cancels a run in progress, so a run that has started always finishes.
 #   GitHub keeps only the newest run waiting in a group, so while one run is in progress, a second push waits and a
 #   third replaces the second: a commit skipped that way has no run of its own, and the newest commit's run covers it.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 env:
   CARGO_TERM_COLOR: always

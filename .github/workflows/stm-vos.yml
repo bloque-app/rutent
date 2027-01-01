@@ -3,8 +3,8 @@ name: STM on VOS
 # T-010-05: CMP-STM as a VOS program, tested on real VOS nodes, one and three, with the JIT (the host-contract suite
 # and the leader killed mid-submit). The nodes run on the runner host, never in a container or a Docker step, whose
 # default seccomp profile blocks userfaultfd. Every binary is built on the runner that runs it, with no cache.
-# It never runs on a pull request. A push to `m4` or `main` starts it when the program, the contracts or the suite it
-# runs change.
+# A pull request, or a push to `m4`, `develop` or `main`, starts it when the program, the contracts or the suite it runs
+# change.
 # T-010-08 adds, as steps of the vos job: the production-host check (G-37, host-check.sh) on the runner, its tests, a
 # node built without native codegen with the host-contract suite run on it, and the recovery drill (a test of
 # vos_node.rs, so the full-suite step runs it). The default build and `cargo test --workspace` never need VOS;
@@ -29,7 +29,22 @@ on:
   push:
     branches:
       - main
+      - develop
       - m4
+    paths:
+      - "components/stm/**"
+      - "components/core-orch/**"
+      - "components/core-authz/**"
+      - "components/core-audit/**"
+      - "components/prov/**"
+      - "components/router/**"
+      - "components/evidence/**"
+      - "contracts/**"
+      - "conformance/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/stm-vos.yml"
+  pull_request:
     paths:
       - "components/stm/**"
       - "components/core-orch/**"
@@ -45,10 +60,11 @@ on:
       - ".github/workflows/stm-vos.yml"
   workflow_dispatch:
 
-# A newer push to the same pull request cancels the older run; a push run is never cancelled once started.
+# A newer commit on the same pull request cancels the older run. A second run at the same commit (ready for review,
+# reopened) waits instead: a cancelled run's checks stay in the commit's rollup. A push run is never cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 permissions:
   contents: read

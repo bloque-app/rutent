@@ -11,12 +11,11 @@ name: Standalone deployment
 # binary is built on the runner that runs it, with no cache, and the release manifest of their digests is written
 # once they are built, for the test that holds each running process to it. The deployment's own workspace's format,
 # lint and documentation (`-D warnings`) are checked here: no other job sees it (T-024-24).
-# A pull request starts it when the deployment, the core host, Core, the contracts or this file change, so a change that
-# breaks a run shows before it merges. A push to `m4` or `main` starts it when the deployment, a component or the
-# contracts change. This file is a DEC-20 path. A workflow_dispatch runs only for a workflow file on the default
-# branch, so until this file reaches main a branch's run is its pull request's. T-030-06 adds its branches: the three
-# replicas, their spare and each node's host
-# check (rutent-stm-vos-host-check, built beside the host server and listed in the release manifest). T-030-07's links to
+# A pull request, or a push to `m4`, `develop` or `main`, starts it when the deployment, a component, the scenarios or the
+# contracts change, so a change that breaks a run shows before it merges. This file is a DEC-20 path. A
+# workflow_dispatch runs only for a workflow file on the default branch, so until this file reaches main a branch's run
+# is its pull request's. T-030-06 adds its branches: the three replicas, their spare and each node's host check
+# (rutent-stm-vos-host-check, built beside the host server and listed in the release manifest). T-030-07's links to
 # the reader host are exercised by the listed run (T-030-11), whose network list lists T-031-03's EVM reader
 # (rutent-evm-reader, in the manifest) at a pool that never resolves. T-030-08 adds its branches: the
 # protocol cutover runner, rutent-cutover, a member of the deployment's workspace, which every step here builds, lints
@@ -25,6 +24,7 @@ on:
   push:
     branches:
       - main
+      - develop
       - m4
     paths:
       - "deployment/**"
@@ -40,18 +40,24 @@ on:
       - ".github/actions/key-store-image/**"
   pull_request:
     paths:
-      - "contracts/**"
-      - "components/core-host/**"
-      - "components/core-orch/**"
       - "deployment/**"
+      # F-032's notes hold the table the suite's named test reads, and the scenarios it counts.
+      - "features/F-032-verification-evidence/**"
+      - "conformance/scenarios/**"
+      - "components/**"
+      - "contracts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".github/workflows/deployment.yml"
       - ".github/actions/key-store-image/**"
   workflow_dispatch:
 
-# A newer push to the same pull request cancels the older run; a push run is never cancelled once started.
+# A newer commit on the same pull request cancels the older run. A second run at the same commit (ready for review,
+# reopened) waits instead: a cancelled run's checks stay in the commit's rollup. A push run is never cancelled.
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 # T-030-22: `actions: read` is read-only, and is the workflow's because it has one job: it lets the step that downloads
 # the git database's artifact, from a run of m4's, list it.

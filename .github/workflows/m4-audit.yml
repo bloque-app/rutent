@@ -23,10 +23,11 @@ on:
   workflow_dispatch:
 
 # One audit at a time: a second would open the same issues. Pull request runs open none, so each pull request has its
-# own group, where a newer push cancels the older run, and it can never cancel a queued push audit.
+# own group, where a newer commit cancels the older run (a second run at the same commit waits), and it can never
+# cancel a queued push audit.
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('m4-audit-pr-{0}', github.event.number) || 'm4-audit' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 permissions:
   contents: read
