@@ -1107,6 +1107,20 @@ impl Jobs<'_> {
     }
 }
 
+/// What is shown of the report of `segment` of `order` resting on the statement kept at `evidence`: the warning where
+/// that statement is its provider's refusal ([`REFUSED_REPEAT`]).
+pub fn refusal_warning(
+    ports: &mut dyn Ports,
+    order: &Id,
+    segment: &Id,
+    evidence: &Receipt,
+) -> Option<&'static str> {
+    ports
+        .segments()
+        .rests_on_a_refusal(order, segment, evidence)
+        .then_some(REFUSED_REPEAT)
+}
+
 /// Why a mover's reported failure wasn't confirmed.
 #[derive(Debug)]
 pub enum NotConfirmed {

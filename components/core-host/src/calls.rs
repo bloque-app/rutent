@@ -48,10 +48,10 @@ use rutent_core_audit::measures::trail::{Handed, TrailRequest, hand_trail};
 use rutent_core_orch::erasure::{Erasure, erase_statement};
 use rutent_core_orch::restored::{Release, release_held};
 use rutent_core_orch::rounds::Fresh as _;
-use rutent_core_orch::schedule::{Ports as _, ReportNamed, confirm_reported_outcome};
+use rutent_core_orch::schedule::{ReportNamed, confirm_reported_outcome, refusal_warning};
+use rutent_core_orch::segments::Promotion;
 use rutent_core_orch::segments::lifecycle::{Judged, ReleaseAsked, ReleaseChange};
 use rutent_core_orch::segments::roll_back::RollBackAsked;
-use rutent_core_orch::segments::{Promotion, REFUSED_REPEAT};
 use rutent_core_orch::settings::{SettingAsked, Targets};
 use rutent_core_orch::snapshot::Clock as _;
 use rutent_core_orch::stuck::{
@@ -790,10 +790,7 @@ impl CoreHost {
             evidence: &report.evidence,
         };
         // Read before the confirmation, which ends what is held of the segment where it is taken.
-        let warning = Due(self)
-            .segments()
-            .rests_on_a_refusal(&order, &segment, &report.evidence)
-            .then_some(REFUSED_REPEAT);
+        let warning = refusal_warning(&mut Due(self), &order, &segment, &report.evidence);
         let confirmed =
             confirm_reported_outcome(&mut Due(self), &order, &segment, caller, named, &statement);
         let answered = match &confirmed {

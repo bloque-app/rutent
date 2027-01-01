@@ -3714,17 +3714,225 @@ fn reported_once(core: &mut Core, deposit: &Id) -> rutent_core_orch::schedule::R
     taken.remove(0)
 }
 
-/// The original moved and only the repeat is refused, until a known time: the move stays unknown, and the report a
-/// second actor reads says the refusal tells nothing of the original.
+/// The provider's settled answer to the deposit arriving after the repeat's refusal, signed by it and kept by Core:
+/// its receipt. The platform holds the refusal as the operation's answer and gives it again, so what the provider says
+/// settled is taken from the same order run with no fault, under this move's transaction.
+fn settled_arrives(
+    core: &mut Core,
+    order: &Id,
+    deposit: &Id,
+) -> rutent_contracts::core_internal::Receipt {
+    let (mut clean, session) = core_with("AC-5", &[IN, EXCHANGE, QUICK, OUT_UNTRACKED]);
+    let (other_order, ran) = run(&mut clean, across_untracked("req-refused-repeat", &session));
+    let other = segments_of(&ran)[3].segment.clone();
+    let settled: serde_json::Value =
+        serde_json::from_slice(&clean.kept_result(&other_order, &other).expect("kept"))
+            .expect("JSON");
+    assert_eq!(settled["statement"]["outcome"]["status"], "succeeded");
+    let mut word: serde_json::Value =
+        serde_json::from_slice(&core.kept_result(order, deposit).expect("kept")).expect("JSON");
+    let moved = word["statement"]["transaction"]
+        .as_str()
+        .expect("named")
+        .to_owned();
+    let cleanly = settled["statement"]["transaction"]
+        .as_str()
+        .expect("named")
+        .to_owned();
+    word["statement"]["outcome"] = serde_json::from_str(
+        &settled["statement"]["outcome"]
+            .to_string()
+            .replace(&cleanly, &moved),
+    )
+    .expect("JSON");
+    word["made_at"] = core.clock.timestamp().as_str().into();
+    rutent_conformance::signing::sign_value(&mut word, &statements_key(OUT_UNTRACKED));
+    let word = serde_json::to_vec(&word).unwrap();
+    core.late_delivery(order, deposit, &word).expect("kept")
+}
+
+/// The report as another actor reads it, to confirm on `maker`'s statement.
+fn to_confirm(
+    core: Core,
+    order: &Id,
+    deposit: &Id,
+    report: &rutent_core_orch::schedule::Reported,
+    outcome: rutent_core_orch::stuck::Resolved,
+) -> Reported {
+    Reported {
+        version: report.taken.clone().expect("taken"),
+        statement: report.statement.clone(),
+        outcome,
+        maker: IN,
+        ramp: deposit.clone(),
+        order: order.clone(),
+        core,
+    }
+}
+
+/// The done report confirmed by another actor, the segment settled.
+fn confirmed_done(mut confirm: Reported) {
+    floor_on(
+        &mut confirm.core,
+        OUT_UNTRACKED,
+        rutent_contracts::provider_role::EvidenceGrade::Statement,
+    );
+    let bob = desk("desk-b", "bob");
+    listed(&confirm.core, &bob, true);
+    let moved = confirm.confirm_as(&bob).expect("confirmed");
+    assert!(
+        matches!(
+            moved,
+            rutent_core_orch::stuck::Moved::CarriedOut {
+                resolved: rutent_core_orch::stuck::Resolved::Done,
+                ..
+            }
+        ),
+        "{moved:?}"
+    );
+    assert!(
+        !confirm.core.is_unknown(&confirm.order, &confirm.ramp),
+        "closed"
+    );
+    admitted(&confirm.core);
+}
+
+/// A refusal that lifts at a known time is a pause: it files no report, so the move stays unknown and the one report
+/// it has stays free for the answer, which is reported when it arrives.
 // verifies: REQ-ORD-1, INV-4
 #[test]
-fn a_repeat_refused_until_a_known_time_leaves_a_move_that_went_out_unknown() {
+fn a_repeat_refused_until_a_known_time_files_no_report_and_leaves_its_place_for_the_answer() {
     let (mut core, order, deposit) =
         carried_out_again(ran_unanswered(), Behaviour::act(Act::RefuseLifting));
+    core.clock.advance(2 * kit::DECLARED + 5);
+    let round = core.tick();
+    assert_eq!(state(&mut core, &order), OrderState::Stuck);
+    assert!(round.reported.is_empty(), "{:?}", round.reported);
+    assert!(core.is_unknown(&order, &deposit), "still unknown");
+    let settled = settled_arrives(&mut core, &order, &deposit);
+    core.clock.advance(10);
+    let mut reported = core.tick().reported;
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    let report = reported.remove(0);
+    assert_eq!((report.statement.clone(), report.warning), (settled, None));
+    confirmed_done(to_confirm(
+        core,
+        &order,
+        &deposit,
+        &report,
+        rutent_core_orch::stuck::Resolved::Done,
+    ));
+}
+
+/// Where a refusal and the provider's settled answer are both kept before the report is made, the answer is reported,
+/// whichever came first.
+// verifies: REQ-ORD-1, INV-4
+#[test]
+fn a_settled_answer_is_reported_before_a_refusal_kept_ahead_of_it() {
+    let (mut core, order, deposit) =
+        carried_out_again(ran_unanswered(), Behaviour::act(Act::Refuse));
+    let settled = settled_arrives(&mut core, &order, &deposit);
+    let report = reported_once(&mut core, &deposit);
+    assert_eq!((report.statement.clone(), report.warning), (settled, None));
+    confirmed_done(to_confirm(
+        core,
+        &order,
+        &deposit,
+        &report,
+        rutent_core_orch::stuck::Resolved::Done,
+    ));
+}
+
+/// A report resting on a refusal is not confirmed once the move's provider has answered settled: it is declined, and
+/// the answer is then reported by itself.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_refusals_report_is_not_confirmed_once_the_provider_has_answered() {
+    use rutent_core_orch::schedule::Ports as _;
+    use rutent_core_orch::stuck::{DecliningSegment, Resolved, Stated};
+    let (mut core, order, deposit) =
+        carried_out_again(ran_unanswered(), Behaviour::act(Act::Refuse));
     let report = reported_once(&mut core, &deposit);
     assert_eq!(report.warning, Some(REFUSED_REPEAT), "{report:?}");
+    let settled = settled_arrives(&mut core, &order, &deposit);
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    let refusal = confirm.confirm_as(&bob).expect_err("refused");
+    refused(
+        &refusal,
+        "its provider has since answered: decline this report",
+    );
+    let mut core = confirm.core;
     assert!(core.is_unknown(&order, &deposit), "nothing closes it");
-    admitted(&core);
+    // Declined, on another maker's statement.
+    core.registers()
+        .permit(&bob, rutent_core_authz::roles::Permission::DeclineOutcome);
+    let other = by_maker(&mut core, &order, &deposit, IN);
+    let other = core.late_delivery(&order, &deposit, &other).expect("kept");
+    let evidence = Stated::for_tests(other, None);
+    let part = id(core.followed(&order).expect("followed").parts[0]
+        .part_id
+        .as_str());
+    let mut ports = core.ports();
+    let history = ports.history().to_vec();
+    let mut declined = None;
+    ports.with_mover(&mut |stuck, parts, policy, _| {
+        declined = Some(stuck.decline_segment_outcome(
+            parts,
+            policy,
+            DecliningSegment {
+                order: &order,
+                part: &part,
+                segment: &deposit,
+                decliner: &bob,
+                outcome: Resolved::Failed,
+                report: confirm.version,
+                reported_with: &report.statement,
+                evidence: &evidence,
+            },
+            &history,
+        ));
+    });
+    assert!(matches!(declined, Some(Ok(_))), "declined: {declined:?}");
+    core.clock.advance(10);
+    let mut reported = core.tick().reported;
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    let done = reported.remove(0);
+    assert_eq!((done.statement.clone(), done.warning), (settled, None));
+    confirmed_done(to_confirm(core, &order, &deposit, &done, Resolved::Done));
+}
+
+/// Right after a restart, before any tick, the warning and the guard still stand: both read the statements kept.
+// verifies: REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn right_after_a_restart_a_refusals_report_keeps_its_warning_and_its_guard() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit) =
+        carried_out_again(ran_unanswered(), Behaviour::act(Act::Refuse));
+    let report = reported_once(&mut core, &deposit);
+    settled_arrives(&mut core, &order, &deposit);
+    let given = execution_support::given(&[IN, EXCHANGE, QUICK, OUT_UNTRACKED]);
+    let mut core = Scenario::new("execution", "AC-5", given).restart(core, 1, &mut Reference);
+    let warning = rutent_core_orch::schedule::refusal_warning(
+        &mut core.ports(),
+        &order,
+        &deposit,
+        &report.statement,
+    );
+    assert_eq!(warning, Some(REFUSED_REPEAT));
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    let refusal = confirm.confirm_as(&bob).expect_err("refused");
+    refused(
+        &refusal,
+        "its provider has since answered: decline this report",
+    );
+    assert!(
+        confirm.core.is_unknown(&order, &deposit),
+        "nothing closes it"
+    );
 }
 
 /// The same where the repeat is refused for good.
@@ -3756,8 +3964,7 @@ fn a_repeat_that_answers_failed_is_reported_failed() {
 // verifies: REQ-ORD-1, NFR-6, INV-4
 #[test]
 fn a_refused_repeat_judged_after_a_restart_still_leaves_the_move_unknown() {
-    let (core, order, deposit) =
-        carried_out_again(ran_unanswered(), Behaviour::act(Act::RefuseLifting));
+    let (core, order, deposit) = carried_out_again(ran_unanswered(), Behaviour::act(Act::Refuse));
     let given = execution_support::given(&[IN, EXCHANGE, QUICK, OUT_UNTRACKED]);
     let mut core = Scenario::new("execution", "AC-5", given).restart(core, 1, &mut Reference);
     let report = reported_once(&mut core, &deposit);
