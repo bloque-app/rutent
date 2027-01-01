@@ -5137,3 +5137,271 @@ fn a_result_core_does_not_accept_named_by_a_confirmation_stands_against_the_next
         "nothing closes it"
     );
 }
+
+// ---- A copy that doesn't verify hides no result that does -------------------------------------------------------------------
+
+/// `bytes`, a signed statement, made again now and signed with `signer`'s key. Another maker's key makes a copy of the
+/// same body that doesn't verify.
+fn signed_again(core: &mut Core, bytes: &[u8], signer: &str) -> Vec<u8> {
+    core.clock.advance(1);
+    let mut word: serde_json::Value = serde_json::from_slice(bytes).expect("JSON");
+    word["made_at"] = core.clock.timestamp().as_str().into();
+    rutent_conformance::signing::sign_value(&mut word, &statements_key(signer));
+    serde_json::to_vec(&word).unwrap()
+}
+
+/// The provider's settled result of the deposit, and a badly signed copy of it.
+fn settled_and_its_bad_copy(core: &mut Core, order: &Id, deposit: &Id) -> (Vec<u8>, Vec<u8>) {
+    let good = signed_result(core, order, deposit, (OUT_UNTRACKED, 3), |_| {});
+    let bad = signed_again(core, &good, IN);
+    (good, bad)
+}
+
+fn no_failed_is_confirmed(mut confirm: Reported, by_in: &[u8]) {
+    let bob = desk("desk-b", "bob");
+    let answered = format!("{:?}", confirm.confirm_naming(&bob, confirm.version, by_in));
+    assert!(
+        answered.contains("its provider has since answered: decline this report"),
+        "{answered}"
+    );
+    assert!(
+        confirm.core.is_unknown(&confirm.order, &confirm.ramp),
+        "nothing closes it"
+    );
+}
+
+/// The badly signed copy arrives first, then the result itself by itself or `handed` in by a person: no `failed` is
+/// confirmed.
+fn good_after_a_bad_copy(handed: bool, restarted: bool) {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let (good, bad) = settled_and_its_bad_copy(&mut core, &order, &deposit);
+    core.late_delivery(&order, &deposit, &bad).expect("kept");
+    if !handed {
+        core.late_delivery(&order, &deposit, &good).expect("kept");
+    }
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    if handed {
+        assert!(
+            confirm
+                .confirm_naming(&bob, confirm.version, &good)
+                .is_err(),
+            "a success bears out no failed"
+        );
+    }
+    if restarted {
+        confirm.core = reopened_untracked(confirm.core);
+    }
+    no_failed_is_confirmed(confirm, &by_in);
+}
+
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_result_arriving_late_after_a_badly_signed_copy_blocks_a_failed() {
+    good_after_a_bad_copy(false, false);
+}
+
+// verifies: REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_result_arriving_late_after_a_badly_signed_copy_blocks_a_failed_after_a_restart() {
+    good_after_a_bad_copy(false, true);
+}
+
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_result_handed_in_after_a_badly_signed_copy_blocks_the_next_failed() {
+    good_after_a_bad_copy(true, false);
+}
+
+// verifies: REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_result_handed_in_after_a_badly_signed_copy_blocks_the_next_failed_after_a_restart() {
+    good_after_a_bad_copy(true, true);
+}
+
+/// The ramp's answer to Core's status question, its result's signature that of no key it lists.
+fn badly_signed_answer(world: &rutent_scenarios::sim::SimWorld, bytes: Vec<u8>) -> Vec<u8> {
+    let mut answer: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+    let nested = &mut answer["statement"]["outcome"]["result"];
+    assert!(nested.is_object(), "{answer}");
+    rutent_conformance::signing::sign_value(nested, &statements_key(IN));
+    assert!(world.sign_as(QUICK, &mut answer));
+    serde_json::to_vec(&answer).expect("JSON")
+}
+
+/// The badly signed copy is what Core's status question is answered with first: the answer itself, asked after it, is
+/// kept beside it and the move settles on it, so no `failed` of it is left to confirm.
+fn status_answer_after_a_bad_copy(restarted: bool) {
+    let Failed {
+        mut core,
+        order,
+        ramp,
+        ..
+    } = ramp_unknown_then_answering("req-answer-after-bad-copy", Behaviour::act(Act::Unknown));
+    core.faults.status_answer = Some(badly_signed_answer);
+    let bad = asked_again(&mut core, &ramp);
+    assert!(bad.kept.is_some(), "{bad:?}");
+    assert!(core.is_unknown(&order, &ramp), "a bad copy settles nothing");
+    core.faults.status_answer = None;
+    if restarted {
+        let given = execution_support::given(&[IN, EXCHANGE, QUICK, OUT]);
+        core = Scenario::new("execution", "AC-5", given).restart(core, 1, &mut Reference);
+        core.set_status_cadence(QUICK, 10);
+    }
+    let good = asked_again(&mut core, &ramp);
+    assert!(
+        !core.is_unknown(&order, &ramp),
+        "settled on the answer: {good:?}"
+    );
+}
+
+// verifies: REQ-ORD-1, INV-4
+#[test]
+fn a_status_answer_after_a_badly_signed_copy_is_not_hidden_by_it() {
+    status_answer_after_a_bad_copy(false);
+}
+
+// verifies: REQ-ORD-1, NFR-6, INV-4
+#[test]
+fn a_status_answer_after_a_badly_signed_copy_is_not_hidden_by_it_after_a_restart() {
+    status_answer_after_a_bad_copy(true);
+}
+
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_badly_signed_copy_arriving_after_the_result_adds_no_entry() {
+    let (mut core, order, deposit, _) = reported_failed_by_its_repeat();
+    let kept = kept_of(&mut core, &order, &deposit);
+    let (good, bad) = settled_and_its_bad_copy(&mut core, &order, &deposit);
+    core.late_delivery(&order, &deposit, &good).expect("kept");
+    core.late_delivery(&order, &deposit, &bad).expect("kept");
+    assert_eq!(kept_of(&mut core, &order, &deposit), kept + 1);
+}
+
+// verifies: REQ-AUD-2, REQ-AUD-5
+#[test]
+fn ten_copies_of_a_result_signed_again_add_one_entry() {
+    let (mut core, order, deposit, _) = reported_failed_by_its_repeat();
+    let kept = kept_of(&mut core, &order, &deposit);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    for _ in 0..10 {
+        let again = signed_again(&mut core, &good, OUT_UNTRACKED);
+        core.late_delivery(&order, &deposit, &again).expect("kept");
+    }
+    assert_eq!(kept_of(&mut core, &order, &deposit), kept + 1);
+}
+
+// verifies: REQ-AUD-2, REQ-AUD-5
+#[test]
+fn ten_badly_signed_copies_of_one_body_add_one_entry() {
+    let (mut core, order, deposit, _) = reported_failed_by_its_repeat();
+    let kept = kept_of(&mut core, &order, &deposit);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    for _ in 0..10 {
+        let bad = signed_again(&mut core, &good, IN);
+        core.late_delivery(&order, &deposit, &bad).expect("kept");
+    }
+    assert_eq!(kept_of(&mut core, &order, &deposit), kept + 1);
+}
+
+// ---- A done report resting on a key since retired -------------------------------------------------------------------------
+
+/// A settled answer kept before its provider retired the key it signed with is reported done and confirmed, whether the
+/// key was retired before the report or after it.
+fn done_with_the_key_retired(after_the_report: bool, restarted: bool) {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, _) = unknown_at(3);
+    settled_arrives(&mut core, &order, &deposit);
+    // Retired later than anything kept was made.
+    core.clock.advance(10);
+    if !after_the_report {
+        core.retire_statements_key(OUT_UNTRACKED).expect("listed");
+    }
+    if restarted {
+        core = reopened_untracked(core);
+    }
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, 1);
+    let report = reported_once(&mut core, &deposit);
+    if after_the_report {
+        core.retire_statements_key(OUT_UNTRACKED).expect("listed");
+    }
+    confirmed_done(to_confirm(core, &order, &deposit, &report, Resolved::Done));
+}
+
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_done_resting_on_a_key_retired_before_its_report_is_confirmed() {
+    done_with_the_key_retired(false, false);
+}
+
+// verifies: REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_done_resting_on_a_key_retired_before_its_report_is_confirmed_after_a_restart() {
+    done_with_the_key_retired(false, true);
+}
+
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_done_resting_on_a_key_retired_after_its_report_is_confirmed() {
+    done_with_the_key_retired(true, false);
+}
+
+/// A named statement the log didn't verify as its provider's, signed with a key retired before it arrived, is not taken
+/// under that key, and the confirmation says which statement it couldn't take.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_named_statement_the_log_did_not_verify_is_not_taken_under_a_retired_key() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, _) = unknown_at(3);
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    core.clock.advance(10);
+    core.retire_statements_key(OUT_UNTRACKED).expect("listed");
+    let receipt = core.late_delivery(&order, &deposit, &good).expect("kept");
+    let named = rutent_core_orch::schedule::ReportNamed {
+        outcome: Resolved::Done,
+        version: 1,
+        evidence: &receipt,
+    };
+    let answered = format!(
+        "{:?}",
+        core.confirm_reported_outcome_as_core_answers(&order, &deposit, &bob, named, &by_in)
+    );
+    assert!(answered.contains("ReportStatementNotHeld"), "{answered}");
+    assert!(core.is_unknown(&order, &deposit), "nothing closes it");
+}
+
+// ---- A result the log hasn't taken, its key since retired ------------------------------------------------------------------
+
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_result_not_yet_written_blocks_a_failed_after_its_key_is_retired() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    core.refuse_log_appends(rutent_contracts::provider_role::RESULT_SHAPE, 100);
+    assert!(
+        core.late_delivery(&order, &deposit, &good).is_err(),
+        "the log took nothing"
+    );
+    core.clock.advance(10);
+    core.retire_statements_key(OUT_UNTRACKED).expect("listed");
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    let answered = format!(
+        "{:?}",
+        confirm.confirm_naming(&bob, confirm.version, &by_in)
+    );
+    assert!(answered.contains("no longer verify"), "{answered}");
+    assert!(
+        confirm.core.is_unknown(&order, &deposit),
+        "nothing closes it"
+    );
+}
