@@ -5685,8 +5685,9 @@ fn entries_signed_with(core: &mut Core, key: &ed25519_dalek::SigningKey) -> usiz
         .count()
 }
 
-/// A report rests only on an entry the log verified, and only such an entry is never stated again: a report can name
-/// no entry that a later one replaces.
+/// A report must never rest on an entry the log took unverified: only such an entry is ever stated again, so a report
+/// names no entry a later one replaces. Should that change, Core has to know a statement under each of its entries
+/// (a declined report, and a confirmation on the report's own statement).
 // verifies: REQ-AUD-2, REQ-AUZ-4, INV-4
 #[test]
 fn no_report_rests_on_an_entry_the_log_took_unverified() {
@@ -5862,4 +5863,105 @@ fn a_statement_dated_ahead_is_stated_again_once_the_clock_passes_it() {
     listed(&core, &bob, true);
     let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
     failed_stays_unconfirmed(&mut confirm, &by_in);
+}
+
+// ---- A copy that verifies joins only an entry the log took verified ---------------------------------------------------------
+
+/// The provider's `succeeded` signed with a key the catalogue lists and the log doesn't yet, then again once the log
+/// has taken a later advertisement listing it: the log never verifies the first, made before that advertisement. With
+/// `log_down`, the log takes no result while both arrive. The key is then retired and Core restarts.
+fn a_second_copy_the_log_verifies(log_down: bool) {
+    use rutent_contracts::provider_role::RESULT_SHAPE;
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let key = core.other_statements_key(0);
+    core.catalogue_takes_statements_key(OUT_UNTRACKED, 0)
+        .expect("listed");
+    if log_down {
+        core.refuse_log_appends(RESULT_SHAPE, 1_000);
+    }
+    let first = signed_now(&core, &good, &key);
+    assert_eq!(
+        core.late_delivery(&order, &deposit, &first).is_err(),
+        log_down
+    );
+    core.clock.advance(10);
+    let advertisement = core
+        .catalogue_takes_statements_key(OUT_UNTRACKED, 0)
+        .expect("listed");
+    core.append_advertisement(&advertisement).expect("taken");
+    core.clock.advance(10);
+    let second = signed_now(&core, &good, &key);
+    assert_eq!(
+        core.late_delivery(&order, &deposit, &second).is_err(),
+        log_down
+    );
+    core.refuse_log_appends(RESULT_SHAPE, 0);
+    core.clock.advance(10);
+    core.tick();
+    core.take_statements_key(OUT_UNTRACKED, 1).expect("listed");
+    core = reopened_untracked(core);
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+}
+
+/// A copy arriving as the first entry is about to be stated again is its own entry: that restatement can come out
+/// unverified.
+// verifies: REQ-AUD-2, REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_copy_arriving_as_an_entry_is_stated_again_is_kept_beside_it() {
+    a_second_copy_the_log_verifies(false);
+}
+
+/// As above, the first entry not yet written for want of the log.
+// verifies: REQ-AUD-2, REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_copy_arriving_while_the_first_is_unwritten_is_kept_beside_it() {
+    a_second_copy_the_log_verifies(true);
+}
+
+/// A provider signing its result again and again, while the log takes none and after, adds one entry beside the first
+/// for a state of the catalogue.
+// verifies: REQ-AUD-2, NFR-6
+#[test]
+fn copies_signed_again_add_one_entry_beside_the_first() {
+    use rutent_contracts::provider_role::RESULT_SHAPE;
+    use rutent_core_orch::schedule::Ports as _;
+    let (mut core, order, deposit, _) = reported_failed_by_its_repeat();
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let key = core.other_statements_key(0);
+    core.catalogue_takes_statements_key(OUT_UNTRACKED, 0)
+        .expect("listed");
+    core.refuse_log_appends(RESULT_SHAPE, 1_000);
+    for _ in 0..6 {
+        core.clock.advance(1);
+        let copy = signed_now(&core, &good, &key);
+        assert!(core.late_delivery(&order, &deposit, &copy).is_err());
+    }
+    core.refuse_log_appends(RESULT_SHAPE, 0);
+    core.clock.advance(10);
+    core.tick();
+    for _ in 0..3 {
+        core.clock.advance(10);
+        let copy = signed_now(&core, &good, &key);
+        core.late_delivery(&order, &deposit, &copy).expect("kept");
+        core.tick();
+    }
+    let public = rutent_conformance::signing::public_key(&key);
+    let kept = core
+        .ports()
+        .reversals()
+        .kept_statement_receipts(&order, &deposit)
+        .iter()
+        .filter(|(bytes, _)| {
+            serde_json::from_slice::<serde_json::Value>(bytes)
+                .is_ok_and(|v| v["signature"]["key"] == public.as_str())
+        })
+        .count();
+    assert_eq!(kept, 2);
 }
