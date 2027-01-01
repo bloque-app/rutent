@@ -50,15 +50,8 @@ pub const RETAIN: u64 = 30 * 86_400 * 100 / 209 + 1;
 /// A file's first bytes, before the number of its format.
 const MAGIC: &[u8; 4] = b"RKBL";
 
-/// The format of a file of ordinary records: one block each, as the walk and the filler read it.
+/// The format this version writes and reads.
 const FORMAT: u8 = 1;
-
-/// The format of a file of replacement records, each the block that applied a runtime upgrade read again with the
-/// runtime that ran it ([`Log::replace_upgrade`]). It begins with [`UPGRADE_BLOCK`].
-const FORMAT_REPLACING: u8 = 2;
-
-/// The kind of a replacement record, the only one there is.
-const UPGRADE_BLOCK: u8 = 1;
 
 /// The bytes of a file's header: [`MAGIC`], [`FORMAT`] and a digest.
 const HEADER: usize = 37;
@@ -274,18 +267,6 @@ fn same(held: &Logged, read: &Logged) -> bool {
 }
 
 impl Stored {
-    /// The block a record of a file of `format` holds.
-    fn read(format: u8, mut body: &[u8]) -> Option<Self> {
-        if format == FORMAT_REPLACING {
-            let (&kind, rest) = body.split_first()?;
-            if kind != UPGRADE_BLOCK {
-                return None;
-            }
-            body = rest;
-        }
-        Stored::decode(&mut body).ok()
-    }
-
     fn of(block: &Logged) -> Option<Self> {
         let transfers = block
             .transfers
@@ -624,8 +605,7 @@ impl Log {
             }
             return self.set_aside(&name, BAD_RECORD);
         };
-        let format = head[4];
-        if head[..4] != MAGIC[..] || !(format == FORMAT || format == FORMAT_REPLACING) {
+        if head[..4] != MAGIC[..] || head[4] != FORMAT {
             return self.set_aside(&name, "is of another format");
         }
         let mut tip: Hash = [0; 32];
@@ -637,7 +617,7 @@ impl Log {
         while !rest.is_empty() {
             match record(rest, &tip) {
                 Found::Record(body, stated, length) => {
-                    let Some(stored) = Stored::read(format, body) else {
+                    let Ok(stored) = Stored::decode(&mut &body[..]) else {
                         return self.set_aside(&name, BAD_RECORD);
                     };
                     records.push((stored, offset as u32, stated));
@@ -670,10 +650,6 @@ impl Log {
         let count = records.len() as u64;
         for (stored, at, stated) in records {
             match self.by_number.get(stored.number) {
-                Some(held) if format == FORMAT_REPLACING && held.hash == stored.hash => {
-                    self.last = Some((stored.number, stored.hash, stated));
-                    self.replace_entry(&stored, held, sequence, at, false)?;
-                }
                 Some(held) if held.hash != stored.hash => {
                     return Err(Fault::Conflict(stored.number));
                 }
@@ -691,7 +667,7 @@ impl Log {
             }
         }
         self.tip = tip;
-        if newest && format == FORMAT {
+        if newest {
             self.current = Some(Current {
                 sequence,
                 file,
@@ -837,58 +813,6 @@ impl Log {
         std::mem::take(&mut self.notes)
     }
 
-    /// Keeps `block`, the block that applied a runtime upgrade read again with the runtime that ran it, in place of its
-    /// record, in a file of the second format: the record it replaces is not touched.
-    pub fn replace_upgrade(&mut self, block: &Logged) -> Result<(), Fault> {
-        let n = block.number;
-        let stored = Stored::of(block)
-            .ok_or_else(|| Fault::Io(format!("block {n} has a hash that isn't one")))?;
-        let Some(held) = self.by_number.get(n).filter(|at| at.hash == stored.hash) else {
-            return Err(Fault::Conflict(n));
-        };
-        self.roll_as(FORMAT_REPLACING)?;
-        let mut body = vec![UPGRADE_BLOCK];
-        body.extend(stored.encode());
-        let (sequence, offset) = self.write(&body)?;
-        self.last = Some((n, stored.hash, self.tip));
-        // Appends go on in a file of the first format.
-        self.sync()?;
-        self.current = None;
-        self.replace_entry(&stored, held, sequence, offset, true)?;
-        Ok(())
-    }
-
-    /// Points the entry of `stored`'s block, held at `was`, to another record of it.
-    fn replace_entry(
-        &mut self,
-        stored: &Stored,
-        was: At,
-        file: u32,
-        offset: u32,
-        joined: bool,
-    ) -> Result<(), Fault> {
-        let n = stored.number;
-        for hash in self.stored(n, was)?.transactions() {
-            self.by_transaction.remove(&(start(&hash), n));
-        }
-        for hash in stored.transactions() {
-            self.by_transaction.insert((start(&hash), n));
-        }
-        if let Some(at) = self.by_number.get_mut(n) {
-            *at = At {
-                hash: stored.hash,
-                file,
-                offset,
-                joined,
-            };
-        }
-        self.unjoined = self.unjoined + u64::from(!joined) - u64::from(!was.joined);
-        if let Some(held) = self.files.back_mut() {
-            held.highest = held.highest.max(n);
-        }
-        Ok(())
-    }
-
     /// The hash of block `number`, if held.
     pub fn hash_of(&self, number: u64) -> Option<String> {
         self.by_number.get(number).map(|at| hex(&at.hash))
@@ -1012,19 +936,14 @@ impl Log {
         Ok((body, digest))
     }
 
-    fn format_of(&self, sequence: u32) -> Result<u8, Fault> {
-        let mut head = [0; 5];
-        File::open(self.dir.join(file_name(sequence)))?.read_exact(&mut head)?;
-        Ok(head[4])
-    }
-
     fn digest_of(&self, at: At) -> io::Result<Hash> {
         self.body_and_digest(at).map(|(_, digest)| digest)
     }
 
     fn stored(&self, number: u64, at: At) -> Result<Stored, Fault> {
         let (body, _) = self.body_and_digest(at)?;
-        Stored::read(self.format_of(at.file)?, &body)
+        Stored::decode(&mut &body[..])
+            .ok()
             .filter(|stored| stored.number == number && stored.hash == at.hash)
             .ok_or(Fault::Conflict(number))
     }
@@ -1172,17 +1091,12 @@ impl Log {
 
     /// Syncs the file being appended to, and starts the next.
     fn roll(&mut self) -> Result<(), Fault> {
-        self.roll_as(FORMAT)
-    }
-
-    /// [`roll`](Self::roll) with a file of `format`.
-    fn roll_as(&mut self, format: u8) -> Result<(), Fault> {
         self.sync()?;
         let sequence = self.next_sequence;
         let path = self.dir.join(file_name(sequence));
         let mut file = private().create_new(true).open(&path)?;
         let mut head = MAGIC.to_vec();
-        head.push(format);
+        head.push(FORMAT);
         head.extend_from_slice(&self.tip);
         let written = file
             .write_all(&head)

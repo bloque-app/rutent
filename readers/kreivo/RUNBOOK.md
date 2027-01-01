@@ -149,12 +149,11 @@ all unreadable.
   given is different: the block below it needs that proof, so the reading does not go past it.
 - **Going back to an earlier reader version.** It starts from the same `state.json` and leaves the log files alone.
   Remove `read_from_block`, `history_in_flight`, `history_calls_per_window` and the trust rule's `history` from the
-  host's settings first: an earlier version refuses a setting it doesn't know. It also sets aside a log file that
-  holds an upgrade block's replacement record, whose blocks it then answers as unread. Once the earlier version has
-  saved, `state.json` holds no top for the log, so on coming forward again no logged block is taken on trust. The way
-  out is the same as after any restart: what is not joined is answered again only once it has been read from the
-  network, which for now reaches the 200 blocks below the finalised head; until then a question about it is answered
-  as unreadable, and Core waits.
+  host's settings first: an earlier version refuses a setting it doesn't know. Once the earlier version has saved,
+  `state.json` holds no top for the log, so on coming forward again no logged block is taken on trust. The way out is
+  the same as after any restart: what is not joined is answered again only once it has been read from the network,
+  which for now reaches the 200 blocks below the finalised head; until then a question about it is answered as
+  unreadable, and Core waits.
 
 ## What the reader does not read
 

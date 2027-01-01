@@ -526,8 +526,7 @@ impl Filler {
         }
     }
 
-    /// A block that reads another way than its record: never a conflict before its body is read, and at the block of a
-    /// runtime upgrade a replacement of the record.
+    /// A block that reads another way than its record: never a conflict before its body is read.
     fn differs(
         &mut self,
         log: &Mutex<Log>,
@@ -536,34 +535,16 @@ impl Filler {
         block: &Read,
         body: Option<Vec<Vec<u8>>>,
     ) -> Result<(), Failure> {
-        let had = body.is_some();
-        let body = match body {
-            Some(body) => body,
-            None => self
-                .ask(archive, now, &[body_call(&block.header.hash)])
-                .remove(0)
-                .and_then(|v| checked_body(&v, &block.header.extrinsics_root))
-                .map_err(source)?,
-        };
-        let kept = self.decode(block, &body, true)?;
-        let mut log = lock(log);
-        let again = if had {
-            Err(Fault::Conflict(kept.number))
-        } else {
-            log.append(&kept)
-        };
-        match again {
-            Ok(()) => Ok(()),
-            Err(Fault::Conflict(n)) if block.after != block.proven.upgrade => {
-                log.replace_upgrade(&kept)?;
-                self.notes.push(format!(
-                    "block log: block {n} applied a runtime upgrade and reads another way with the runtime that ran \
-                     it: its record is replaced"
-                ));
-                Ok(())
-            }
-            Err(fault) => Err(fault.into()),
+        if body.is_some() {
+            return Err(Fault::Conflict(block.header.number).into());
         }
+        let body = self
+            .ask(archive, now, &[body_call(&block.header.hash)])
+            .remove(0)
+            .and_then(|v| checked_body(&v, &block.header.extrinsics_root))
+            .map_err(source)?;
+        let kept = self.decode(block, &body, true)?;
+        Ok(lock(log).append(&kept)?)
     }
 
     /// The record of `block` as the runtime that ran it reads it; `body` is empty where `with_body` is not, and the

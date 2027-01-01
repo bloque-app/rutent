@@ -433,12 +433,7 @@ impl Chain {
             time_ms,
         };
         // A block that can't be kept is not read: the walk ends at it, and the next refresh reads it again.
-        let appended = self.on_log(|log| match log.append(&kept) {
-            // The block of an upgrade, read with the runtime that ran it, replaces a record that says otherwise.
-            Err(Fault::Conflict(n)) if ran != spec => log.replace_upgrade(&kept).map(|()| Some(n)),
-            done => done.map(|()| None),
-        });
-        match appended {
+        match self.on_log(|log| log.append(&kept)) {
             Some(Err(fault)) if fault.label().is_none() => {
                 return Err(format!("block {} not kept: {fault}", kept.number));
             }
@@ -446,10 +441,6 @@ impl Chain {
                 self.faulted(&fault);
                 return Err(fault.to_string());
             }
-            Some(Ok(Some(n))) => self.log.push(format!(
-                "block log: block {n} applied a runtime upgrade and reads another way with the runtime that ran it: \
-                 its record is replaced"
-            )),
             _ => {}
         }
         if let Some(notes) = self.on_log(Log::take_notes) {
