@@ -123,7 +123,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `sim_providers.rs` | 16 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `sim_readers.rs` | 12 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `simulated_faults.rs` | 100 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `simulated_faults.rs` | 22 | internal | the 22 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `simulated_faults.rs` | 36 | internal | the 36 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck.rs` | 65 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `stuck.rs` | 14 | internal | the 14 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck_clock_restart.rs` | 3 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
@@ -175,6 +175,13 @@ The scenarios of a refused repeat added twenty-two to `simulated_faults.rs` that
 drive its platform in-process: no transport equivalent, covered in-process.
 
 - `simulated_faults.rs`: `a_late_answer_not_yet_kept_is_not_replaced`, `no_repeat_is_written_while_a_late_answer_is_not_kept`, `a_refusal_lifting_far_off_is_asked_again_after_a_day`, `a_kept_result_that_cannot_be_read_back_still_stands_against_a_failed`, `a_success_a_confirmation_named_stands_against_the_next_confirmation`, `a_success_a_confirmation_named_stands_against_the_next_one_after_a_restart`, `a_result_the_log_could_not_take_is_written_once_by_the_next_round`, `a_statement_handed_in_that_is_no_result_is_refused_and_not_kept`, `a_result_handed_in_that_names_no_transaction_is_refused_and_not_kept`, `a_badly_signed_copy_arriving_after_the_result_adds_no_entry`, `ten_copies_of_a_result_signed_again_add_one_entry`, `ten_badly_signed_copies_of_one_body_add_one_entry`, `a_success_written_late_holds_a_failed`, `a_success_core_verified_holds_a_failed_though_the_log_took_it_after_its_key_was_retired`, `copies_that_dont_verify_block_no_result`, `a_copy_arriving_after_the_attempt_is_spent_is_kept_beside_and_holds_a_failed`, `no_report_rests_on_an_entry_the_log_took_unverified`, `another_makers_statement_under_another_shape_is_not_read_back`, `an_unreadable_statement_of_the_provider_under_another_shape_holds_a_failed`, `a_copy_arriving_as_an_entry_is_stated_again_is_kept_beside_it`, `a_copy_arriving_while_the_first_is_unwritten_is_kept_beside_it`, `copies_signed_again_add_one_entry_beside_the_first`
+
+#### Internal from the start (keys and the log)
+
+Keeping statements and their keys right added fourteen to `simulated_faults.rs` that read Core's log or reversals directly, make its
+log refuse appends, or drive its catalogue in-process: no transport equivalent, covered in-process.
+
+- `simulated_faults.rs`: `a_statement_a_confirmation_verified_holds_a_failed_after_its_key_is_retired`, `a_statement_arriving_again_for_a_move_that_waits_for_nothing_adds_no_entry`, `a_statement_arriving_again_while_a_reversal_is_open_is_stated_again`, `a_report_on_an_entry_the_log_took_unverified_is_refused_as_outside_the_order`, `a_done_is_not_confirmed_on_the_receipt_of_another_moves_statement`, `a_copy_arriving_after_the_log_takes_the_key_late_is_kept_beside_the_unverified`, `a_pending_statement_is_written_before_its_release_is_revoked`, `a_pending_statement_is_written_before_a_cutover`, `an_answer_of_the_advertisements_shape_is_unknown_and_reaches_no_log`, `a_handed_in_statement_of_the_advertisements_shape_is_refused_and_reaches_no_log`, `while_the_log_is_down_neither_the_pending_result_nor_the_advertisement_goes_in`, `a_pending_statement_the_log_refuses_for_good_does_not_stop_the_others_or_the_retirement`, `a_pending_statement_refused_for_good_no_longer_verifies_once_its_key_is_retired`, `pending_statements_are_written_in_the_order_they_were_received`
 
 ### The row's named tests that wait
 
