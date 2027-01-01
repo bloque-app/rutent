@@ -1,6 +1,7 @@
-# The runtime metadata of the runtime before the one of `METADATA`, for the blocks that runtime ran. Read at start-up,
-# with `previous-metadata.scale`: that file's bytes must be the ones the line names, or the reader refuses every
-# question with `layout_failed`. Changing either is a reviewed commit. With no line, no previous layout is pinned and
+# The runtime metadata of the runtime before the one of `METADATA` (that of Kreivo block 40163712, spec_version 134),
+# for the blocks that runtime ran. Read at start-up, with `previous-metadata.scale`: that file's bytes must be the
+# ones the line names, or the reader refuses every question with `layout_failed`. Changing either is a reviewed commit. With no line, no previous layout is pinned and
 # `previous-metadata.scale` is not read.
 #
 # sha256  length-in-bytes  spec_version  transaction_version
+8c6df85e4e746d66c598968899e512fb7a2839df1b771ec7a0498818c3c256f3 375130 134 13

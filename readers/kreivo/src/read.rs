@@ -414,8 +414,13 @@ impl Chain {
         let decoded = layout
             .decode(block.number, &block.events, &block.extrinsics)
             .map_err(|e| format!("block {}: {e}", block.number))?;
-        let time_ms = self
-            .layout
+        if ran != spec {
+            self.log.push(format!(
+                "block {} applied a runtime upgrade: decoded with the layout of spec_version {ran}, which ran it",
+                block.number
+            ));
+        }
+        let time_ms = layout
             .time(&block.now, &block.extrinsics)
             .map_err(|e| format!("block {}: {e}", block.number))?;
         let kept = Logged {
