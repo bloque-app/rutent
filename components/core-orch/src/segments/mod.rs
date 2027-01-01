@@ -3929,7 +3929,8 @@ impl Segments {
 
     /// [`Segments::late_statement`] for a reader of what is kept: held as evidence a report or a confirmation can name,
     /// its entry written once where it has none yet (`kept` is `None`), and nothing of it handed to the payer. A
-    /// statement kept earlier may carry an instruction a later one, or a reopening, dropped.
+    /// statement kept earlier may carry an instruction a later one, or a reopening, dropped. One that says the
+    /// withdrawal ended still takes the held instruction away.
     ///
     /// # Errors
     ///
@@ -4112,8 +4113,9 @@ impl Segments {
         };
         // The withdrawal's later word, or its answer to Core's status question, counted as its reserve's own (its
         // signature verified): it hands the payer the instruction it carries, or says the withdrawal ended and retires
-        // the one held (provider-role 5.0.0).
-        if withdrawal && tell {
+        // the one held (provider-role 5.0.0). Only handing one over needs `tell`: one that says the withdrawal ended
+        // takes the held instruction away whoever brings it.
+        if withdrawal && (tell || retires) {
             // A final or lifting refusal retires the instruction held, whatever it says of the move: the payer is
             // asked for nothing more.
             self.take_payer_instruction(live, &at, bytes, retires);

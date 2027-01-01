@@ -1434,7 +1434,8 @@ fn not_the_provider(
     Ok(())
 }
 
-/// `other`, a signed statement about `segment`'s move, taken as evidence, as a confirmation or a decline names it.
+/// `other`, a signed statement about `segment`'s move, taken as evidence, as a confirmation or a decline names it. It
+/// gives the payer no instruction; one that says the withdrawal ended takes the held instruction away.
 fn taken_as_stated(
     ports: &mut dyn Ports,
     live: &Live<'_>,
@@ -1443,7 +1444,7 @@ fn taken_as_stated(
 ) -> Result<Stated, NotConfirmed> {
     let mut late = None;
     ports.with_segments(&mut |segments, parts| {
-        late = Some(segments.late_statement(parts, live, segment, other));
+        late = Some(segments.late_held(parts, live, segment, other, None));
     });
     let late = late
         .ok_or(NotConfirmed::NotLent)?
