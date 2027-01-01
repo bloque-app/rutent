@@ -901,6 +901,11 @@ impl Log {
         found
     }
 
+    /// `Err` with the fault met while filling the log, if there was one: nothing is answered from the log then.
+    pub fn sound(&self) -> Result<(), Fault> {
+        self.failed.clone().map_or(Ok(()), Err)
+    }
+
     /// Records a fault met while filling the log, which stops the reader.
     pub fn fail(&mut self, fault: Fault) {
         self.failed.get_or_insert(fault);
@@ -1063,8 +1068,10 @@ impl Log {
         Ok(found)
     }
 
-    /// What the log says of `hash` and of what it holds, as of one moment.
+    /// What the log says of `hash` and of what it holds, as of one moment. A log found in conflict says nothing: its
+    /// fault is the answer.
     pub fn snapshot(&self, hash: &str) -> Result<Snapshot, Fault> {
+        self.sound()?;
         Ok(Snapshot {
             included: self.included(hash)?,
             transfers: self.transaction(hash)?,

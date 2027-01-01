@@ -857,7 +857,7 @@ impl Chain {
         let Some((number, _, _)) = parse_id(movement.as_str()) else {
             return unreadable("non_canonical_spelling");
         };
-        let logged = match self.on_log(|log| log.answerable(number)) {
+        let logged = match self.on_log(|log| log.sound().and_then(|()| log.answerable(number))) {
             Some(Ok(held)) => held,
             Some(Err(fault)) => return unreadable(self.unread(&fault)),
             None => None,

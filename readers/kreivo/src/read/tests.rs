@@ -223,3 +223,46 @@ fn a_report_that_moved_something_else_is_not_none_while_a_block_is_missing() {
         }
     ));
 }
+
+/// Has the filler find its conflict, after the refresh and before the answer.
+fn conflict_found(chain: &Chain) {
+    locked(&chain.shared_log().unwrap()).fail(Fault::Conflict(2));
+}
+
+// verifies: DEC-28
+#[test]
+fn a_log_the_filler_found_in_conflict_answers_no_transaction_read() {
+    let dir = Dir::new();
+    let mut chain = reader(&dir, &[block(1, included(false))]);
+    conflict_found(&chain);
+    let why = Fault::Conflict(2).label().unwrap();
+    assert_eq!(label(&chain.read_of(&the_extrinsic())), why);
+    assert!(chain.stopped().is_some());
+}
+
+// verifies: DEC-28
+#[test]
+fn a_log_the_filler_found_in_conflict_answers_no_report() {
+    let dir = Dir::new();
+    let mut chain = reader(&dir, &[block(1, Vec::new()), moved_five()]);
+    conflict_found(&chain);
+    assert_eq!(
+        label(&chain.answer_refreshed(&report())),
+        Fault::Conflict(2).label().unwrap()
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_log_the_filler_found_in_conflict_answers_no_movement_status() {
+    let dir = Dir::new();
+    let mut chain = reader(&dir, &[block(1, Vec::new()), moved_five()]);
+    conflict_found(&chain);
+    let status = Asked::MovementStatus {
+        movement: movement_id(2, 1, 0).unwrap(),
+    };
+    assert_eq!(
+        label(&chain.answer_refreshed(&status)),
+        Fault::Conflict(2).label().unwrap()
+    );
+}
