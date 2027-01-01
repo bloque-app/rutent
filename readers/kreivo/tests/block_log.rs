@@ -829,7 +829,7 @@ fn a_bad_digest_that_is_no_cut_short_tail_sets_the_file_aside_whole() {
 
 // verifies: DEC-28
 #[test]
-fn a_file_of_another_format_is_left_where_it_is_and_not_read() {
+fn a_file_of_another_format_is_set_aside_whole_and_not_read() {
     let (dir, chain) = (Dir::new(), chain_at(500));
     read_to_500(&dir, &chain);
     let file = log_files(&dir.0)[0].clone();
@@ -845,7 +845,8 @@ fn a_file_of_another_format_is_left_where_it_is_and_not_read() {
     );
     assert_eq!(reader.said("another format"), 1, "{:?}", reader.log);
     reader.stop();
-    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    let aside = format!("{}.set-aside", file.display());
+    assert_eq!(std::fs::read(aside).unwrap(), bytes);
 }
 
 fn from_block(number: u64) -> Option<LightClientRule> {
@@ -1061,5 +1062,5 @@ fn a_log_of_thirty_days_opens_within_the_start_limit() {
     let opened = started.elapsed();
     println!("{RETAIN} blocks, {bytes} bytes: written in {wrote:?}, opened in {opened:?}");
     assert_eq!(log.runs(), [(1, RETAIN)]);
-    assert!(opened < std::time::Duration::from_secs(15), "{opened:?}");
+    assert!(opened < std::time::Duration::from_secs(5), "{opened:?}");
 }
