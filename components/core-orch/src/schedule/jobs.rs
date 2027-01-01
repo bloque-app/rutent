@@ -1090,6 +1090,7 @@ impl Jobs<'_> {
             reported.push(Reported {
                 unknown: one.clone(),
                 statement: late.receipt.clone(),
+                warning: None,
                 taken: taken
                     .map_err(|why| format!("{why:?}"))
                     .and_then(|moved| match moved {

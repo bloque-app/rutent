@@ -10,7 +10,7 @@ mod failure_support;
 
 use execution_support::*;
 use failure_support::*;
-use rutent_conformance::sim::{Act, Behaviour};
+use rutent_conformance::sim::{Act, Behaviour, Crash};
 use rutent_contracts::core_internal::{Action, Carrier as Recorded, What};
 use rutent_contracts::provider_role::Fault;
 use rutent_contracts::router_api::Id;
@@ -3651,4 +3651,152 @@ fn a_shelf_with_an_erasure_is_refused_and_the_disk_is_left_as_it_was() {
         before,
         "the shelf as it was"
     );
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A move left unknown and carried out again: what the repeat's answer can say of it (`REQ-ORD-1`).
+// ---------------------------------------------------------------------------------------------------------------------
+
+const REFUSED_REPEAT: &str =
+    "the provider refused a repeat: that doesn't say what became of the original";
+
+/// The operation takes effect, and nothing says so.
+fn ran_unanswered() -> Behaviour {
+    Behaviour {
+        crash: Some(Crash::AfterSettle),
+        ..Behaviour::default()
+    }
+}
+
+/// No value moves, though the operation ended with no answer: the network records none.
+fn nothing_moved() -> Behaviour {
+    Behaviour {
+        unrecorded: true,
+        ..ran_unanswered()
+    }
+}
+
+/// The across order's last deposit, at a reserve with a safe repeat and no status query, left unknown as `first`
+/// says and carried out again once by Core's schedule, which the provider answers as `repeat` says. Nothing is asked
+/// of it again after.
+fn carried_out_again(first: Behaviour, repeat: Behaviour) -> (Core, Id, Id) {
+    use rutent_core_orch::schedule::Job;
+    let (mut core, session) = core_with("AC-5", &[IN, EXCHANGE, QUICK, OUT_UNTRACKED]);
+    core.world().script_for(OUT_UNTRACKED, "deposit", first);
+    let (order, ran) = run(&mut core, across_untracked("req-refused-repeat", &session));
+    let segments = segments_of(&ran);
+    assert!(
+        matches!(segments[3].outcome, SegmentOutcome::Unknown(_)),
+        "the deposit's outcome is not known: {segments:?}"
+    );
+    let deposit = segments[3].segment.clone();
+    core.world().script_for(OUT_UNTRACKED, "deposit", repeat);
+    core.set_cadence(Job::StuckReports, u64::MAX);
+    let round = core.tick();
+    assert_eq!(repeats(&core), 1, "carried out again");
+    assert_eq!(round.late.len(), 1, "the repeat's answer: {:?}", round.late);
+    assert!(round.late[0].kept.is_ok(), "{:?}", round.late[0]);
+    core.set_status_cadence(OUT_UNTRACKED, u64::MAX);
+    core.set_cadence(Job::StuckReports, 1);
+    (core, order, deposit)
+}
+
+/// The order declared stuck past its time, and the one report its schedule made of the deposit.
+fn reported_once(core: &mut Core, deposit: &Id) -> rutent_core_orch::schedule::Reported {
+    core.clock.advance(2 * kit::DECLARED + 5);
+    let round = core.tick();
+    let mut taken: Vec<_> = round
+        .reported
+        .into_iter()
+        .filter(|r| r.taken.is_ok() && r.unknown.segment == *deposit)
+        .collect();
+    assert_eq!(taken.len(), 1, "one report: {taken:?}");
+    taken.remove(0)
+}
+
+/// The original moved and only the repeat is refused, until a known time: the move stays unknown, and the report a
+/// second actor reads says the refusal tells nothing of the original.
+// verifies: REQ-ORD-1, INV-4
+#[test]
+fn a_repeat_refused_until_a_known_time_leaves_a_move_that_went_out_unknown() {
+    let (mut core, order, deposit) =
+        carried_out_again(ran_unanswered(), Behaviour::act(Act::RefuseLifting));
+    let report = reported_once(&mut core, &deposit);
+    assert_eq!(report.warning, Some(REFUSED_REPEAT), "{report:?}");
+    assert!(core.is_unknown(&order, &deposit), "nothing closes it");
+    admitted(&core);
+}
+
+/// The same where the repeat is refused for good.
+// verifies: REQ-ORD-1, INV-4
+#[test]
+fn a_repeat_refused_for_good_leaves_a_move_that_went_out_unknown() {
+    let (mut core, order, deposit) =
+        carried_out_again(ran_unanswered(), Behaviour::act(Act::Refuse));
+    let report = reported_once(&mut core, &deposit);
+    assert_eq!(report.warning, Some(REFUSED_REPEAT), "{report:?}");
+    assert!(core.is_unknown(&order, &deposit), "nothing closes it");
+    admitted(&core);
+}
+
+/// The original moved nothing and the repeat answers failed: that is the provider's word on the operation, reported as
+/// failed with no warning.
+// verifies: REQ-ORD-1
+#[test]
+fn a_repeat_that_answers_failed_is_reported_failed() {
+    let (mut core, order, deposit) = carried_out_again(nothing_moved(), Behaviour::act(Act::Fail));
+    let report = reported_once(&mut core, &deposit);
+    assert_eq!(report.warning, None, "{report:?}");
+    assert!(core.is_unknown(&order, &deposit), "reported, not confirmed");
+    admitted(&core);
+}
+
+/// Core restarts between the repeat's refusal and any grading of it: the kept answer is judged as before, and the move
+/// is still unknown.
+// verifies: REQ-ORD-1, NFR-6, INV-4
+#[test]
+fn a_refused_repeat_judged_after_a_restart_still_leaves_the_move_unknown() {
+    let (core, order, deposit) =
+        carried_out_again(ran_unanswered(), Behaviour::act(Act::RefuseLifting));
+    let given = execution_support::given(&[IN, EXCHANGE, QUICK, OUT_UNTRACKED]);
+    let mut core = Scenario::new("execution", "AC-5", given).restart(core, 1, &mut Reference);
+    let report = reported_once(&mut core, &deposit);
+    assert_eq!(report.warning, Some(REFUSED_REPEAT), "{report:?}");
+    assert!(core.is_unknown(&order, &deposit), "nothing closes it");
+    admitted(&core);
+}
+
+/// A move that was really refused still has its way out: another actor, on another maker's statement, confirms the
+/// report failed.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn another_actor_still_closes_a_really_refused_move_as_failed() {
+    let (mut core, order, deposit) =
+        carried_out_again(nothing_moved(), Behaviour::act(Act::Refuse));
+    let report = reported_once(&mut core, &deposit);
+    assert_eq!(report.warning, Some(REFUSED_REPEAT), "{report:?}");
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let mut confirm = Reported {
+        version: report.taken.clone().expect("taken"),
+        statement: report.statement.clone(),
+        outcome: rutent_core_orch::stuck::Resolved::Failed,
+        maker: IN,
+        ramp: deposit.clone(),
+        order: order.clone(),
+        core,
+    };
+    let moved = confirm.confirm_as(&bob).expect("confirmed");
+    assert!(
+        matches!(
+            moved,
+            rutent_core_orch::stuck::Moved::CarriedOut {
+                resolved: rutent_core_orch::stuck::Resolved::Failed,
+                ..
+            }
+        ),
+        "{moved:?}"
+    );
+    assert!(!confirm.core.is_unknown(&order, &deposit), "closed");
+    admitted(&confirm.core);
 }
