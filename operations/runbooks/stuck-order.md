@@ -191,7 +191,7 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   unknown: an answer doesn't say which run of the operation made it, and a provider may refuse only a repeat.
   - A refusal that lifts at a known time files no report: the move stays unknown.
   - A final refusal is reported as failed, so that a move that was really refused can be closed, only while no settled
-    or failed answer is kept. Core writes, with the report and again with its confirmation: `the provider refused a
+    or failed answer is kept, and no result of the move's provider that Core doesn't accept. Core writes, with the report and again with its confirmation: `the provider refused a
     repeat: that doesn't say what became of the original`. Before confirming such a report, check what became of the
     original; where the value may have moved, **stop and escalate**.
 - **A failed report is never confirmed while the move's own provider says it settled**, whatever the report rests on:
@@ -199,11 +199,24 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   `decline_segment_outcome`: the body of `confirm_segment_outcome`, naming the same report, on another maker's
   statement, by a login permitted `DeclineOutcome` that is neither the mover nor the segment's provider. The `done` is
   then reported by itself.
+- **A result Core doesn't accept stands against a failed report too.** Any result of the move's own provider about the
+  move's transaction does, unless it says plainly `failed`, `refused` or `unknown`: a settled one that fails a check
+  (amounts, fee asset, remainder, quote and slippage), one whose body can't be read, and one kept earlier that can no
+  longer be verified or read back (after its provider retired the key it signed with, say). It settles nothing. No
+  `failed` is reported, and confirming one answers `not_done` with its own reason, naming the check, for example `its
+  provider says it settled, but on terms Core doesn't accept: its fee is in another asset than the one taken in`. A
+  statement named by a confirmation or a decline counts here as one the provider sent.
 - **A move its provider answered both `failed` and `settled`.** No `failed` is reported, whichever was kept first, and
   the status answer settles nothing by itself: the move waits for a second actor. The report's line, the confirmation's
   and the decline's say `its provider also said failed: check the movement outside the provider`. Check where the value
   is before confirming. The metric `rutent_contradictory_answers_total` and the alert `ContradictoryAnswers` count
   these moves (`operations/slos.md`). A `failed` report made before the `settled` arrived still stands: decline it.
+- **Moves with no way out today.** A move whose value did not move, and which its provider answered both `failed` and
+  `settled`, or settled on terms Core doesn't accept: no `failed` is reported or confirmed for it, and there is no
+  movement a `done` should rest on. One settled only on terms Core doesn't accept has no way out where the value did
+  move either, until its provider sends a result that counts: a `done` is reported only on such a result. **Stop and
+  escalate.** Nobody declines or confirms to gain time. Declining a report that rests on a final refusal doesn't get it
+  made again: the same refusal is the same kept statement, and a final refusal ends the repeats.
 - **Who may call it.** An operator login, listed in the register of actors, that holds `ConfirmOutcome` for that login.
   The confirmer is another actor than the mover (another party and another login) and than the segment's provider (not
   the provider's module, and not an actor of the party that publishes it).
