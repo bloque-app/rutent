@@ -226,6 +226,30 @@ fn a_range_covering_only_the_azure_platform_address_refuses_the_host_start() {
     assert_covering_refused("168.63.129.16/32");
 }
 
+// Each of the first two covers no listed address in any form held, and connect refuses both prefixes whole.
+// verifies: REQ-MDL-7, THR-79
+#[test]
+fn a_range_overlapping_a_nat64_prefix_refuses_the_host_start() {
+    for block in [
+        "64:ff9b::808:808/128",
+        "64:ff9b:1:a9fe:a9:fe00::/128",
+        "64:ff9b:1:abcd::/64",
+    ] {
+        let why = start_refusal(|setting| setting["ranges"] = json!([block]));
+        assert!(
+            why.as_deref()
+                .is_some_and(|w| w.contains("a range overlaps a NAT64 prefix")),
+            "{block}: {why:?}"
+        );
+    }
+}
+
+// verifies: REQ-MDL-7, THR-79
+#[test]
+fn a_range_covering_only_the_scaleway_ipv4_metadata_address_refuses_the_host_start() {
+    assert_covering_refused("169.254.42.42/32");
+}
+
 // An IPv4-mapped address is no block at all, so a range written as one is refused before it is compared.
 // verifies: REQ-MDL-7, THR-79
 #[test]
