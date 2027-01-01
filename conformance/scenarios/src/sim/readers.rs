@@ -705,7 +705,7 @@ pub struct Plan {
     /// Every reader ties a deposit by its destination and amount (`Core::tie_payments_by_destination`).
     pub ties: bool,
     /// The hostile acts planted in each network's reader, by network: `crash`, `malformed`, `other-movement`,
-    /// `undeclared`.
+    /// `undeclared`, `no-receipt`.
     pub hostile: BTreeMap<String, Vec<String>>,
     /// The networks whose light client reads a real peer endpoint, by network: a sim chain service as a process of its
     /// own (`T-030-02`), which alone keeps its network's record. The reader's peer address, which the world serves, is

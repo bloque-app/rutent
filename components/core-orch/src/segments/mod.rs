@@ -565,6 +565,7 @@ impl GradingOutcome {
         let reason = match short {
             Short::NoPublicRecord(_) => "no_public_record",
             Short::MovementShared => "movement_shared",
+            Short::NoSourceAccount => "no_source_account",
             Short::Unreadable => "result_unreadable",
             Short::Refused(_) => "evidence_refused",
             Short::ReaderUnreadable { network, why } => {
@@ -2533,6 +2534,18 @@ impl Segments {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// A test's plant: `part` of `order` recalculated under `record`, once its first segment had settled.
+    #[cfg(test)]
+    pub(crate) fn plant_recalculated(&mut self, order: &Id, part: &Id, record: &Id) {
+        if let Some((_, later)) = self.routes_ran.get_mut(order.as_str()) {
+            later.push(Recalculated {
+                part: part.clone(),
+                record: record.clone(),
+                settled_before: 1,
+            });
         }
     }
 

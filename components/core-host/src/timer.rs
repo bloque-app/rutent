@@ -180,8 +180,8 @@ impl Grading {
     /// [`rutent_core_orch::closing::Unreadable::token`] spells it (`not_listed`, `not_started`, `unreachable`, …).
     /// `network` and `asset` are `-` where the reason names neither. The reasons: `settled`; for `waits`,
     /// `no_spelling` (the network's listing spells no such asset, `network` and `asset` filled in), and for a status
-    /// answer or evidence `reader_unreadable`, `no_public_record`, `movement_shared`, `result_unreadable` or
-    /// `evidence_refused`, for a reversal `reader_unreadable`, `not_returned`, `not_final`, `reading_not_kept`,
+    /// answer or evidence `reader_unreadable`, `no_public_record`, `movement_shared`, `no_source_account`,
+    /// `result_unreadable` or `evidence_refused`, for a reversal `reader_unreadable`, `not_returned`, `not_final`, `reading_not_kept`,
     /// `unanswered` or `unasked`; `below_floor`; for `not_settled`, a status answer's `stuck`, `not_settled` or
     /// `not_counted`, a reversal confirmation's reason in snake case
     /// ([`rutent_core_orch::segments::GradingOutcome::of_not_counted`]); `unrecorded`. Every value is an identifier or a
@@ -498,8 +498,9 @@ pub fn gradings(round: &Round) -> Vec<Grading> {
 type OrderSegments<'a> = Vec<(&'a Id, &'a Id)>;
 
 /// The segments of `round` whose grading lines the timer no longer keeps (finding 4 of #639's clean review): each of an
-/// order closed or whose wait ended, each declared stuck (from then on a report settles it, never a grading), and each
-/// whose evidence came to something else than a wait. A settled line is never kept ([`Timer::turn`]).
+/// order closed or whose wait ended, each declared stuck in this round, and each whose evidence came to something else
+/// than a wait. A settled line is never kept ([`Timer::turn`]). A segment declared stuck may still be graded: what it
+/// carried out is graded while its part is stuck, and a later wait is written and kept anew.
 fn done_with(round: &Round) -> (Vec<&Id>, OrderSegments<'_>, OrderSegments<'_>) {
     let orders = round.closed.iter().chain(&round.ended).collect();
     let stuck = round
@@ -590,7 +591,8 @@ pub struct Timer {
     signals: Signals,
     running: RunningTick,
     /// The last grading line written for each segment, by what was graded ([`gradings`]): only while the segment may
-    /// still be graded, never once it settled, its order closed or ended, or it was declared stuck.
+    /// still be graded, never once it settled or its order closed or ended. One is dropped when its segment is declared
+    /// stuck, and kept anew if the segment is graded again.
     told: BTreeMap<(String, String, GradedBy), String>,
     /// The reversals a closure line was written for, by order and segment, while the order is open: written once.
     closed: std::collections::BTreeSet<(String, String)>,
@@ -908,8 +910,8 @@ impl Timer {
     }
 
     /// How many segments' grading lines the timer keeps, to write each again only when it changes: each segment that
-    /// may still be graded, by what was graded, and none that settled, was declared stuck, or whose order closed or
-    /// ended.
+    /// may still be graded, by what was graded, and none that settled or whose order closed or ended. A segment declared
+    /// stuck is dropped, and counted again if it is graded again.
     pub fn graded_kept(&self) -> usize {
         self.told.len()
     }

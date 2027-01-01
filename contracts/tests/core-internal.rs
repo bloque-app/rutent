@@ -390,7 +390,7 @@ type SchemaRule = (
 /// The rule a listing's spellings are held to (`SPELLING_RULE`).
 const RULE_SPELLING: &str = "a listed network spells each asset as its reader takes it: an EVM network's as a lower-case 0x token address of 40 hexadecimal characters, a Substrate network's as its asset number in decimal";
 
-const SCHEMA_RULES: [SchemaRule; 193] = [
+const SCHEMA_RULES: [SchemaRule; 194] = [
     (
         "grant-terms-for-no-effect",
         &[("/effects", "minItems")],
@@ -1127,6 +1127,11 @@ const SCHEMA_RULES: [SchemaRule; 193] = [
         "raise-of-an-unlisted-network-without-its-network",
         &[("/difference", "required")],
         "missing field `network`",
+    ),
+    (
+        "raise-of-a-rail-deposit-not-tied-without-its-reason",
+        &[("/difference", "required")],
+        "missing field `why`",
     ),
     (
         "raise-of-an-unread-segment-without-its-part",

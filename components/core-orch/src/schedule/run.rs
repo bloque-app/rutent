@@ -1237,6 +1237,9 @@ impl Jobs<'_> {
                 )
                 .map_err(|why| format!("{why:?}"));
         });
+        if recorded.is_ok() {
+            self.tell_overdue_of(order, &core);
+        }
         self.ports_mut().fed();
         match recorded {
             Ok(_) => Err(format!(

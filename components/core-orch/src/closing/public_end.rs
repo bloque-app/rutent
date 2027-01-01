@@ -15,10 +15,12 @@
 //! recorded when it can, as built, and none is raised twice. After a restart, [`Unraised::rebuilt`] reads the log:
 //! a mismatch it holds with no raise citing it is raised, and one raised is not.
 
+use std::collections::BTreeMap;
+
 use rutent_contracts::core_internal::calls::{AppendFailure, Delivery, GeneralEntry, Log};
 use rutent_contracts::core_internal::{
-    Actor, Difference, Entry, Outcome, PublicEndMismatch, PublicFigures, Raise, Receipt,
-    TimeSource, VerifiedEntry, VerifiedKind, Violation, What, When,
+    Actor, Difference, Entry, Outcome, PublicEndMismatch, PublicFigures, RailNotTied, Raise,
+    Receipt, TimeSource, VerifiedEntry, VerifiedKind, Violation, What, When,
 };
 use rutent_contracts::provider_role::{NodeRef, OuterNode};
 use rutent_contracts::router_api::{Id, Operation};
@@ -89,6 +91,8 @@ enum Of {
     },
     /// The segment's evidence waits on a network no listing names (`UnlistedNetwork`).
     Unlisted { network: Id },
+    /// A final deposit into a private rail tied to no movement on the network (`RailDepositNotTied`).
+    Rail { network: Id, why: RailNotTied },
 }
 
 impl Of {
@@ -98,6 +102,7 @@ impl Of {
             Of::Mismatch { .. } => Kind::Mismatch,
             Of::Ambiguous { .. } => Kind::Ambiguous,
             Of::Unlisted { .. } => Kind::Unlisted,
+            Of::Rail { why, .. } => Kind::Rail(*why),
         }
     }
 }
@@ -108,6 +113,7 @@ enum Kind {
     Mismatch,
     Ambiguous,
     Unlisted,
+    Rail(RailNotTied),
 }
 
 /// A mismatch or an ambiguous movement graded or read from the log, and whether its raise is made.
@@ -143,9 +149,40 @@ pub(super) struct Unraised {
     /// The raises the log refused, with why: kept readable, since a refusal is deterministic and the raise is
     /// advisory, so it stops nothing ([`Closing::refused_raises`](super::Closing::refused_raises)).
     refused: Vec<(Id, Id, Violation)>,
+    /// The private rail deposits waiting with no matching transfer read, by order and segment, each with the network
+    /// and its result's receipt. In memory: a reopened Core holds one again when it grades the segment again.
+    held: BTreeMap<(String, String), (Id, Receipt)>,
 }
 
 impl Unraised {
+    /// A final deposit into a private rail with no matching transfer read on `network`: held, and raised only if
+    /// [`Unraised::overdue`] finds it still so.
+    pub(super) fn hold(&mut self, (order, segment): (Id, Id), network: Id, result: Receipt) {
+        self.held.insert(
+            (order.as_str().to_owned(), segment.as_str().to_owned()),
+            (network, result),
+        );
+    }
+
+    /// Nothing is held of `segment` of `order`: its movement was read since.
+    pub(super) fn release(&mut self, order: &Id, segment: &Id) {
+        self.held
+            .remove(&(order.as_str().to_owned(), segment.as_str().to_owned()));
+    }
+
+    /// The stuck watch found `segment` of `order` past its time: what is held of it is raised.
+    pub(super) fn overdue(&mut self, order: &Id, segment: &Id) {
+        let key = (order.as_str().to_owned(), segment.as_str().to_owned());
+        if let Some((network, result)) = self.held.remove(&key) {
+            self.rail(
+                (order.clone(), segment.clone()),
+                network,
+                RailNotTied::NoMatchingTransfer,
+                result,
+            );
+        }
+    }
+
     /// A mismatch graded, its entry the `index`th the grading answered. Ignored where this segment's mismatch is
     /// pending already (a segment graded again after a restart rebuilt it from the log) or raised.
     pub(super) fn expect(
@@ -244,6 +281,36 @@ impl Unraised {
         });
     }
 
+    /// A final deposit into a private rail tied to no movement on `network`, for `why` (`RailDepositNotTied`): raised
+    /// once per segment and reason, citing its result's receipt `result`; ignored where it is pending or raised already.
+    pub(super) fn rail(
+        &mut self,
+        (order, segment): (Id, Id),
+        network: Id,
+        why: RailNotTied,
+        result: Receipt,
+    ) {
+        let kind = Kind::Rail(why);
+        if self
+            .settled
+            .contains(&(order.clone(), segment.clone(), kind))
+            || self
+                .pending
+                .iter()
+                .any(|p| p.order == order && p.segment == segment && p.of.kind() == kind)
+        {
+            return;
+        }
+        self.pending.push(Pending {
+            order,
+            segment,
+            of: Of::Rail { network, why },
+            index: None,
+            receipt: Some(result),
+            raised: None,
+        });
+    }
+
     /// The receipts of the entries the grading answered for `segment` of `order`, once appended.
     pub(super) fn bind(&mut self, order: &Id, segment: &Id, receipts: &[Receipt]) {
         for pending in &mut self.pending {
@@ -292,6 +359,14 @@ impl Unraised {
                             .settled
                             .push((order.clone(), segment.clone(), Kind::Ambiguous))
                     }
+                    Difference::RailDepositNotTied {
+                        order,
+                        segment,
+                        why,
+                        ..
+                    } => rebuilt
+                        .settled
+                        .push((order.clone(), segment.clone(), Kind::Rail(*why))),
                     // A segment whose wait on an unlisted network the log holds a raise of is never raised again.
                     Difference::UnlistedNetwork { order, segment, .. } => {
                         rebuilt
@@ -388,6 +463,12 @@ impl Unraised {
                             segment: pending.segment.clone(),
                             network: network.clone(),
                             candidates: candidates.clone(),
+                        },
+                        Of::Rail { network, why } => Difference::RailDepositNotTied {
+                            order: pending.order.clone(),
+                            segment: pending.segment.clone(),
+                            network: network.clone(),
+                            why: *why,
                         },
                         Of::Unlisted { network } => Difference::UnlistedNetwork {
                             order: pending.order.clone(),

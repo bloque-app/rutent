@@ -855,6 +855,9 @@ pub enum Short {
     /// The final deposit's public movement already evidences another order's segment: one movement evidences one
     /// segment (`REQ-ORD-38`), so it closes neither a second time.
     MovementShared,
+    /// A part's final deposit into a private rail, from a node with no holding account in force: Core knows no sender
+    /// to hold a movement to, so it closes on none until there is one (`REQ-ORD-33`, `REQ-CAT-23`).
+    NoSourceAccount,
     /// The result can't be read for its settlement and evidence.
     Unreadable,
     /// `CMP-EVIDENCE` refused the outcome's evidence: a claim above the provider's declared grade, or one movement or
@@ -951,6 +954,12 @@ pub trait Grading {
     /// Called again, with the same receipts, where the segment's settling is run again.
     fn recorded(&mut self, settled: &ToGrade<'_>, receipts: &[Receipt]) {
         let _ = (settled, receipts);
+    }
+
+    /// The stuck watch declared `segment` of `order`: it has waited past its time (`REQ-ORD-29`). A grading that holds
+    /// something to raise only once a segment has waited that long raises it at its next [`Grading::raise`].
+    fn overdue(&mut self, order: &Id, segment: &Id) {
+        let _ = (order, segment);
     }
 
     /// Raises to the operator what the grading found that it raises, and records each raise: a difference and nothing

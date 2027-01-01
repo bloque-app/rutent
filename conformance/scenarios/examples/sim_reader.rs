@@ -282,6 +282,12 @@ impl Reader {
                         },
                     })
             }
+            // A reader planted to have no receipt of the reported transaction answers no movement, as one does of a
+            // transaction its node has not seen yet.
+            Asked::MovementOf { .. } if self.hostile("no-receipt") => Ok(Answered::MovementOf {
+                movement: None,
+                ambiguous: None,
+            }),
             Asked::MovementOf { .. } => self.movement_of(asked).map(|found| match found {
                 Found::Tied(movement) => Answered::MovementOf {
                     movement,

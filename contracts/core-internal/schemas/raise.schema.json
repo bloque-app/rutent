@@ -55,6 +55,7 @@
             "reader_started",
             "ambiguous_movement",
             "unlisted_network",
+            "rail_deposit_not_tied",
             "segment_not_read",
             "reserve_holding"
           ]
@@ -254,6 +255,21 @@
           },
           "then": {
             "$ref": "#/$defs/difference_unlisted_network"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "rail_deposit_not_tied"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/difference_rail_deposit_not_tied"
           }
         },
         {
@@ -652,6 +668,40 @@
         "network": {
           "description": "The network grading read.",
           "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "difference_rail_deposit_not_tied": {
+      "description": "A final deposit into a private rail that Core can't tie to a movement it may close on (REQ-ORD-33, REQ-ORD-39). Advisory: it moves nothing, takes no input and never fails the segment, which waits (ADR-0009). A missing holding account is raised at once; no matching transfer only once the stuck watch declares the segment past its time. Raised once per segment and reason, including across a restart; it cites the segment's result. Several matching transfers are an ambiguous_movement.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order",
+        "segment",
+        "network",
+        "why"
+      ],
+      "properties": {
+        "kind": {
+          "const": "rail_deposit_not_tied"
+        },
+        "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "segment": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "network": {
+          "description": "The source network the movement would be on.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "why": {
+          "description": "no_source_account: the node the value leaves has no holding account in force. no_matching_transfer: the reported transaction holds no transfer of the asset and exact amount from that account.",
+          "enum": [
+            "no_source_account",
+            "no_matching_transfer"
+          ]
         }
       }
     },

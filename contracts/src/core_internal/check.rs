@@ -481,6 +481,7 @@ impl Raise {
             | Difference::ReserveHolding { .. }
             | Difference::AmbiguousMovement { .. }
             | Difference::UnlistedNetwork { .. }
+            | Difference::RailDepositNotTied { .. }
             | Difference::SegmentNotRead { .. } => false,
             Difference::PublicEnd {
                 found,

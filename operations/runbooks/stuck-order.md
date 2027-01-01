@@ -31,6 +31,41 @@ the metrics carry no stuck figure, and no transport call lists stuck orders. Tod
 operator learns of a stuck part from its warning and its declaration, read with `read_trail`, and takes the order id
 from there.
 
+### A stuck deposit into a private rail
+
+A part's final deposit into a private rail closes only on the movement into the rail: one transfer of the asset and exact
+amount, from the holding account in force of the node the value leaves, in the transaction the provider reported.
+Resolving such a part too early could pay the same value twice. Take these in order.
+
+1. **The deposit can still settle on its own.** The part stays declared stuck, and Core still grades its waiting deposit.
+   Check **both** causes, whatever Core has raised:
+   - **No source account in force** (`no_source_account`). Is there a holding account in force at the node the value
+     leaves?
+   - **No matching transfer** (`no_matching_transfer`). Look up the reported transaction on the network: does it hold a
+     transfer of the asset and exact amount from that account? Several such transfers are raised as
+     `ambiguous_movement`.
+
+   Put the cause right where it is yours to, and let Core grade the deposit again. When it settles, the part completes
+   and there is nothing to decide.
+
+   The raise naming the cause (`rail_deposit_not_tied`) may be missing: after a restart that spans the segment's whole
+   time, where the reader answers that it can't read the transaction, or where the cause was first found after the part
+   was already declared stuck (the stuck watch tells once). You then get the stuck alert without the rail's own reason.
+   The core host's grading lines for the segment say what it waited on.
+2. **Nobody decides or moves anything while the reported transaction may still land, or has landed.** The value may
+   already be in the rail, and the provider may still pay it out. Core refuses a decision while the deposit has no final
+   outcome (`ValueInMotion`); do not look for a way round it.
+3. **Only when it is shown that the value did not enter the rail** does the part go to "Resolving it, in two steps".
+   Core takes no decision until the deposit has a final outcome, so it gets one first, by "A stuck segment's reported
+   outcome: `confirm_segment_outcome`".
+   - **Nobody confirms `failed` because Core raised `no_matching_transfer` or `no_source_account`, or because the reader
+     sees nothing.** None of those shows that the value did not enter the rail. A wrong `failed` is what would pay twice.
+   - A `failed` takes **both**: the provider's own final word that it received nothing and will not pay out, **and** the
+     reported transaction looked up on the network (it failed, or holds no such transfer). If either is missing,
+     escalate.
+   - That call takes only a segment whose outcome is unknown. A deposit the provider answered, which waits for its
+     evidence, is not one: Core reports nothing to confirm, so escalate.
+
 ## Resolving it, in two steps
 
 1. **The decider decides** (`decide_stuck`, body `order`, `resolution`, `evidence`). It names where the value goes
