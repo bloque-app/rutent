@@ -6206,6 +6206,65 @@ fn a_copy_arriving_after_the_log_takes_the_key_late_is_kept_beside_the_unverifie
     failed_stays_unconfirmed(&mut confirm, &by_in);
 }
 
+/// A result the log took no entry of while it was down, then `change`, which can retire a key it is signed with, once
+/// the log takes entries again: the result goes in before the change's effect.
+fn a_pending_result_goes_in_before(
+    change: rutent_contracts::core_internal::CatalogueChange,
+    make: impl FnOnce(&mut Core),
+) {
+    use rutent_contracts::core_internal::{Action, Entry, What};
+    use rutent_contracts::provider_role::RESULT_SHAPE;
+    let (mut core, order, deposit, _) = unknown_at(3);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    core.refuse_log_appends(RESULT_SHAPE, 1_000);
+    assert!(core.late_delivery(&order, &deposit, &good).is_err());
+    let before = core.log().entries().len();
+    core.refuse_log_appends(RESULT_SHAPE, 0);
+    make(&mut core);
+    let entries = core.log().entries().to_vec();
+    let effect = entries
+        .iter()
+        .position(|(_, e)| {
+            matches!(e, Entry::Verified(v) if matches!(&v.what, What::Effect {
+                action: Action::ChangeCatalogue { change: c, .. }, ..
+            } if *c == change))
+        })
+        .expect("the change's effect");
+    let result = entries.iter().skip(before).position(
+        |(_, e)| matches!(e, Entry::Stated(s) if s.what.statement.as_str() == RESULT_SHAPE),
+    );
+    assert!(
+        result.is_some_and(|at| before + at < effect),
+        "the result at {result:?} after {before}, the effect at {effect}"
+    );
+}
+
+// verifies: REQ-AUD-2, REQ-MDL-20, INV-4
+#[test]
+fn a_pending_statement_is_written_before_its_release_is_revoked() {
+    use rutent_contracts::core_internal::CatalogueChange;
+    use rutent_core_orch::segments::lifecycle::ReleaseChange;
+    a_pending_result_goes_in_before(CatalogueChange::RevokeRelease, |core| {
+        let version = rutent_contracts::router_api::Id::new("1.0.0").expect("a version");
+        core.change_release(OUT_UNTRACKED, ReleaseChange::Revoke { version: &version })
+            .expect("revoked");
+    });
+}
+
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_pending_statement_is_written_before_a_cutover() {
+    use rutent_contracts::core_internal::{CatalogueChange, OperatorSetting};
+    use rutent_contracts::router_api::{ProtocolVersion, Timestamp};
+    a_pending_result_goes_in_before(CatalogueChange::SetSetting, |core| {
+        core.set_setting(&OperatorSetting::Cutover {
+            version: ProtocolVersion::new("3.0.0").expect("a version"),
+            cutover: Timestamp::new("2030-01-01T00:00:00Z").expect("a time"),
+        })
+        .expect("set");
+    });
+}
+
 /// How many entries of the advertisement's shape the log holds, and the advertisement its register accepted last from
 /// `provider`.
 fn advertisements_on_the_log(
