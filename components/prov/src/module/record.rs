@@ -772,6 +772,40 @@ mod tests {
         whole_lines(&fs::read_to_string(path).expect("reads"))
     }
 
+    /// An earlier build can't open a record holding `ask_after`, so the runbook names the command that shows whether
+    /// one does: the key it looks for is the one a lifting refusal writes, and no other line has it.
+    // verifies: NFR-6
+    #[test]
+    fn the_runbooks_command_finds_the_records_that_hold_an_ask_after() {
+        const KEY: &str = r#""ask_after":"#;
+        let operation = serde_json::from_str(include_str!(
+            "../../../../contracts/provider-role/fixtures/valid/operation-withdrawal-from-a-bank-reserve.json"
+        ))
+        .expect("an operation");
+        let mut carried = CarriedEntry {
+            transaction: "t".to_owned(),
+            scope: String::new(),
+            provider: "p".to_owned(),
+            operation,
+            answer: None,
+            free_at: None,
+            version: None,
+            late: false,
+            ask_after: None,
+        };
+        let line = |carried: &CarriedEntry| {
+            Entry::Carried(Box::new(carried.clone()))
+                .line()
+                .expect("a line")
+        };
+        assert!(!line(&carried).contains(KEY));
+        carried.ask_after = Some(1);
+        assert!(line(&carried).contains(KEY));
+        let runbook = include_str!("../../../../operations/runbooks/restart-and-reopen.md");
+        let command = format!("grep -c '{KEY}' <platform.record>");
+        assert!(runbook.contains(&command), "the runbook gives: {command}");
+    }
+
     /// A record opened through a directory link holds on to the directory the link named when it was opened: its
     /// replacement, and every append after it, land in that record and not wherever the link points by then, so a
     /// platform's entries never split across two files.
