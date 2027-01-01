@@ -28,13 +28,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{
-    Answered, Asked, ChainHash, DispatchErrorBytes, Movement, Outcome, ReadTransfer, Reading,
-    Reason, Standing,
+    Answered, Asked, ChainHash, DispatchErrorBytes, MOST_TRANSFERS, Movement, Outcome,
+    ReadTransfer, Reading, Reason, Standing,
 };
 use rutent_contracts::router_api::Id;
 
 use crate::address;
-use crate::blocklog::{Class, Extrinsic, Fault, Log, Logged, Mark};
+use crate::blocklog::{Extrinsic, Fault, Log, Logged, Mark};
 use crate::events::Layout;
 use crate::movement::{Ask, Transfer, movement_of};
 use crate::startup::{Block, Node};
@@ -748,8 +748,8 @@ impl Chain {
         })
     }
 
-    /// What the transaction `hash` did, from the log's record of its block. A hash two extrinsics have is never read,
-    /// and one no block held has is "not seen" only where no block is missing.
+    /// What the transaction `hash` did, from the log's record of its block. A hash two extrinsics have is never read;
+    /// while a block is missing, one no block held has is not "not seen", and a failure is not final.
     fn read_of(&mut self, hash: &str) -> Answered {
         let found = match self.on_log(|log| log.included(hash)) {
             Some(Ok(found)) => found,
@@ -764,6 +764,10 @@ impl Chain {
                     Some((from, to)) if !self.has_gap() => Reading::NotSeen { from, to },
                     _ => return unreadable(self.history_label()),
                 }
+            }
+            // A block missing may hold the same hash having succeeded.
+            [(_, extrinsic)] if extrinsic.error.is_some() && self.has_gap() => {
+                return unreadable(self.history_label());
             }
             [(block, extrinsic)] => match final_reading(block, extrinsic) {
                 Ok(read) => read,
@@ -853,10 +857,6 @@ impl Chain {
 
 /// The reading of `extrinsic`, which is in `block`.
 fn final_reading(block: &Logged, extrinsic: &Extrinsic) -> Result<Reading, &'static str> {
-    // With no outcome event, neither outcome is known.
-    if extrinsic.class == Class::Unseen {
-        return Err("outcome_unseen");
-    }
     let outcome = match &extrinsic.error {
         None => Outcome::Succeeded(NoDetail {}),
         Some(error) => {
@@ -866,7 +866,7 @@ fn final_reading(block: &Logged, extrinsic: &Extrinsic) -> Result<Reading, &'sta
             }
         }
     };
-    let transfers = block
+    let transfers: Vec<ReadTransfer> = block
         .transfers
         .iter()
         .filter(|t| parse_id(t.id.as_str()).is_some_and(|(_, index, _)| index == extrinsic.index))
@@ -879,6 +879,9 @@ fn final_reading(block: &Logged, extrinsic: &Extrinsic) -> Result<Reading, &'sta
             to: t.to.clone(),
         })
         .collect();
+    if transfers.len() > MOST_TRANSFERS {
+        return Err("too_many_transfers");
+    }
     Ok(Reading::Final {
         block: block.number,
         block_hash: ChainHash::new(block.hash.clone()).ok_or("block_hash_unspelled")?,

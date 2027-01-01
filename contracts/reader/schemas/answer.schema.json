@@ -356,6 +356,7 @@
             "transfers": {
               "description": "The transfers it made, which may be none: only these say value moved.",
               "type": "array",
+              "maxItems": 256,
               "items": {
                 "$ref": "#/$defs/read_transfer"
               }
