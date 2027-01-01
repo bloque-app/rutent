@@ -65,8 +65,10 @@ checkpoint use each other's state, within the age bounds above. Where their chec
 - **Before the new release's first save**, the old state is still on disk and the previous release would use it, within
   the age bounds above.
 
-Before going back, check:
+Before going back, do step 0, then check the rest:
 
+0. Stop the new reader before reading anything from its state directory, so that no hourly save lands between the check
+   and the stop.
 1. The age of the previous binary's checkpoint: the time on the `kusama-light.json` line of `specs/PINS` at the commit it
    was built from.
 2. Which checkpoint the saved state records: `checkpoint.generated` in the state directory's `state.json`, in seconds
