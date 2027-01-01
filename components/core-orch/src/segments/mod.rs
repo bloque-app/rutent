@@ -440,6 +440,11 @@ pub struct UnknownMove {
 pub const REFUSED_REPEAT: &str =
     "the provider refused a repeat: that doesn't say what became of the original";
 
+/// What is shown beside a report, a confirmation or a decline of a move its own provider answered both `failed` and
+/// `settled`: the log can't say which is right, so it is checked where the value would have moved (`INV-4`).
+pub const ALSO_FAILED: &str =
+    "its provider also said failed: check the movement outside the provider";
+
 /// A late statement Core took about a move whose outcome was unknown ([`Segments::late_statement`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Late {
@@ -3963,6 +3968,21 @@ impl Segments {
             }
             _ => false,
         }
+    }
+
+    /// What `bytes` says of the move of `segment`, and whether it is a final refusal, judged as
+    /// [`Segments::late_statement`] judges it and nothing of it taken: no entry, and no change to what the payer is
+    /// told. `None` where it isn't evidence of the move.
+    pub(crate) fn says_of(
+        &self,
+        parts: &Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        bytes: &[u8],
+    ) -> Option<(Says, bool)> {
+        self.judged_late(parts, live, segment, bytes)
+            .ok()
+            .map(|judged| (judged.says, judged.refused))
     }
 
     /// A later statement about `segment` of `live`'s order, judged ([`Segments::late_statement`]). Nothing is recorded.

@@ -97,7 +97,7 @@ pub struct Alert {
 }
 
 /// Every alert, in the order `operations/slos.md` lists them.
-pub const ALERTS: [Alert; 10] = [
+pub const ALERTS: [Alert; 11] = [
     Alert {
         name: "TickLate",
         says: "The last tick ran longer than its bound: check what the tick is waiting on.",
@@ -138,6 +138,10 @@ pub const ALERTS: [Alert; 10] = [
         name: "StateJournalLong",
         says: "The providers' state journal holds more records than its bound: every state write re-reads each replica's whole file, so writes slow as it grows (see the state-journal runbook).",
     },
+    Alert {
+        name: "ContradictoryAnswers",
+        says: "A provider answered both failed and settled of one move: check the movement outside the provider before anything is confirmed (see the stuck-order runbook).",
+    },
 ];
 
 impl Snapshot {
@@ -161,6 +165,7 @@ impl Snapshot {
                 .any(|r| !r.started || r.streak >= READER_UNREADABLE_STREAK),
             self.state_journal_records
                 .is_some_and(|records| records > STATE_JOURNAL_RECORDS_BOUND),
+            self.contradictory_answers > 0,
         ];
         ALERTS
             .iter()
@@ -282,6 +287,16 @@ impl Snapshot {
                 Some(STATE_JOURNAL_RECORDS_BOUND as f64),
             );
         }
+        let _ = writeln!(
+            out,
+            "# HELP rutent_contradictory_answers_total Moves left unknown, since the host started, whose provider answered both failed and settled."
+        );
+        let _ = writeln!(out, "# TYPE rutent_contradictory_answers_total counter");
+        let _ = writeln!(
+            out,
+            "rutent_contradictory_answers_total {}",
+            self.contradictory_answers
+        );
         if !self.reader_signals.is_empty() {
             let _ = writeln!(
                 out,

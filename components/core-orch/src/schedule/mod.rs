@@ -462,8 +462,9 @@ pub trait Duties {
     fn ask_status_again(&mut self, unknown: &Unknown) -> StatusTried;
     /// Times each followed order's part; the parts declared stuck now, or that couldn't be timed.
     fn watch(&mut self) -> Vec<Watched>;
-    /// Hands what Core kept of a provider's answer about a stuck move to its mover's report.
-    fn report_kept_answers(&mut self) -> Vec<Reported>;
+    /// Hands what Core kept of a provider's answer about a stuck move to its mover's report; with it, each move left
+    /// unknown that its provider answered both `failed` and `settled`.
+    fn report_kept_answers(&mut self) -> (Vec<Reported>, Vec<Unknown>);
     /// Ends the waits for a customer past their lifetime; the orders ended.
     fn end_expired(&mut self) -> Vec<Id>;
     /// The pairs a restart dropped or that couldn't be built, with why.
@@ -704,7 +705,7 @@ impl Schedule {
                     true
                 }
                 Job::StuckReports => {
-                    round.reported = duties.report_kept_answers();
+                    (round.reported, round.contradicted) = duties.report_kept_answers();
                     true
                 }
                 Job::EndExpired => {
@@ -856,8 +857,8 @@ mod tests {
         fn watch(&mut self) -> Vec<Watched> {
             Vec::new()
         }
-        fn report_kept_answers(&mut self) -> Vec<Reported> {
-            Vec::new()
+        fn report_kept_answers(&mut self) -> (Vec<Reported>, Vec<Unknown>) {
+            (Vec::new(), Vec::new())
         }
         fn end_expired(&mut self) -> Vec<Id> {
             Vec::new()

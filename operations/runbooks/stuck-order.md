@@ -199,6 +199,11 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   `decline_segment_outcome`: the body of `confirm_segment_outcome`, naming the same report, on another maker's
   statement, by a login permitted `DeclineOutcome` that is neither the mover nor the segment's provider. The `done` is
   then reported by itself.
+- **A move its provider answered both `failed` and `settled`.** No `failed` is reported, whichever was kept first, and
+  the status answer settles nothing by itself: the move waits for a second actor. The report's line, the confirmation's
+  and the decline's say `its provider also said failed: check the movement outside the provider`. Check where the value
+  is before confirming. The metric `rutent_contradictory_answers_total` and the alert `ContradictoryAnswers` count
+  these moves (`operations/slos.md`). A `failed` report made before the `settled` arrived still stands: decline it.
 - **Who may call it.** An operator login, listed in the register of actors, that holds `ConfirmOutcome` for that login.
   The confirmer is another actor than the mover (another party and another login) and than the segment's provider (not
   the provider's module, and not an actor of the party that publishes it).
