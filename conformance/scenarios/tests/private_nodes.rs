@@ -24,7 +24,7 @@ use rutent_core_orch::stuck::ResolveError;
 use rutent_evidence::replay::{NodeRecord, RecordedSegment, Replay, RouteEnd, replay_route};
 use rutent_prov::catalogue::LeftOutReason;
 use rutent_scenarios::assembly::Core;
-use rutent_scenarios::kit::{self, AMOUNT, id};
+use rutent_scenarios::kit::{self, AMOUNT};
 use rutent_scenarios::on_tick::OnTick;
 use serde_json::json;
 

@@ -5408,6 +5408,14 @@ fn deposit_after_withdrawal(
     grade_reporting(part, 1, position, catalogue, chain, closing)
 }
 
+/// The deposit was graded and still waits, for this reason.
+macro_rules! assert_waits {
+    ($graded:expr, $why:pat) => {{
+        let (graded, _) = $graded;
+        assert!(matches!(graded, Graded::Waits($why)), "{graded:?}");
+    }};
+}
+
 fn closed(graded: &(Graded, Result<(), String>)) -> bool {
     matches!(graded.0, Graded::Settles { .. }) && graded.1.is_ok()
 }
@@ -5719,7 +5727,7 @@ fn a_private_rail_deposit_without_a_source_account_waits_and_is_raised_at_once()
     )];
     assert_eq!(told(&log), once);
     deposit.reopen(&log);
-    deposit.graded(&part, 1, true);
+    assert_waits!(deposit.graded(&part, 1, true), Short::NoSourceAccount);
     assert_eq!(told(&log), once);
 }
 
@@ -5751,7 +5759,7 @@ fn a_private_rail_deposit_unread_past_its_time_is_raised_once_across_a_restart()
     let (route, log) = (through_polygon_into("bank-rail"), Log::default());
     let part = rail_part(&route, &log);
     let mut deposit = RailDeposit::new(true, Vec::new());
-    deposit.graded(&part, 2, false);
+    assert_waits!(deposit.graded(&part, 2, false), Short::NoPublicRecord(_));
     assert_eq!(told(&log), []);
     let once = [not_tied(
         rutent_contracts::core_internal::RailNotTied::NoMatchingTransfer,
@@ -5760,7 +5768,7 @@ fn a_private_rail_deposit_unread_past_its_time_is_raised_once_across_a_restart()
     deposit.tell(&log, true);
     assert_eq!(told(&log), once);
     deposit.reopen(&log);
-    deposit.graded(&part, 1, true);
+    assert_waits!(deposit.graded(&part, 1, true), Short::NoPublicRecord(_));
     assert_eq!(told(&log), once);
 }
 
@@ -5784,7 +5792,7 @@ fn a_private_rail_deposit_with_no_matching_transfer_is_raised_once_past_its_time
         );
         assert_eq!(told(&log), []);
         deposit.tell(&log, true);
-        deposit.graded(&part, 1, true);
+        assert_waits!(deposit.graded(&part, 1, true), Short::NoPublicRecord(_));
         assert_eq!(
             told(&log),
             [not_tied(
@@ -5802,10 +5810,10 @@ fn a_private_rail_deposit_whose_source_account_goes_out_of_force_is_raised_for_t
     let (route, log) = (through_polygon_into("bank-rail"), Log::default());
     let part = rail_part(&route, &log);
     let mut deposit = RailDeposit::new(true, vec![sent(0, OTHER, ELSEWHERE)]);
-    deposit.graded(&part, 1, false);
+    assert_waits!(deposit.graded(&part, 1, false), Short::NoPublicRecord(_));
     assert_eq!(told(&log), []);
     deposit.catalogue = private_rail_world(false);
-    deposit.graded(&part, 1, false);
+    assert_waits!(deposit.graded(&part, 1, false), Short::NoSourceAccount);
     deposit.tell(&log, true);
     assert_eq!(
         told(&log),
@@ -5823,7 +5831,7 @@ fn a_private_rail_deposit_whose_later_read_fails_is_still_raised_past_its_time()
     let (route, log) = (through_polygon_into("bank-rail"), Log::default());
     let part = rail_part(&route, &log);
     let mut deposit = RailDeposit::new(true, vec![sent(0, OTHER, ELSEWHERE)]);
-    deposit.graded(&part, 1, false);
+    assert_waits!(deposit.graded(&part, 1, false), Short::NoPublicRecord(_));
     deposit.chain.failing.set(true);
     let (graded, _) = deposit.graded(&part, 1, false);
     assert!(
