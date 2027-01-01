@@ -1047,6 +1047,33 @@ impl Log {
         Ok(found)
     }
 
+    /// Where the extrinsic of `hash` is in the joined blocks: each block with it and its entry there, two at most,
+    /// which is enough to say the hash isn't one extrinsic's.
+    pub fn included(&self, hash: &str) -> Result<Vec<(Logged, Extrinsic)>, Fault> {
+        let mut found = Vec::new();
+        let Some(wanted) = unhex(hash) else {
+            return Ok(found);
+        };
+        let first = start(&wanted);
+        for &(_, number) in self.by_transaction.range((first, 0)..=(first, u64::MAX)) {
+            let Some(block) = self.answerable(number)? else {
+                continue;
+            };
+            let entries: Vec<Extrinsic> = block
+                .extrinsics
+                .iter()
+                .filter(|e| e.hash == hash)
+                .take(2 - found.len())
+                .cloned()
+                .collect();
+            found.extend(entries.into_iter().map(|e| (block.clone(), e)));
+            if found.len() == 2 {
+                break;
+            }
+        }
+        Ok(found)
+    }
+
     /// Appends `block`, read from the chain, unless it is held already. A block that doesn't fit the ones held is not
     /// taken.
     pub fn append(&mut self, block: &Logged) -> Result<(), Fault> {

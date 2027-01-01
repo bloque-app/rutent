@@ -1089,7 +1089,9 @@ impl Worker {
                             && !agreed
                             && matches!(
                                 body.answer,
-                                Answered::MovementStatus { .. } | Answered::MovementOf { .. }
+                                Answered::MovementStatus { .. }
+                                    | Answered::MovementOf { .. }
+                                    | Answered::TransactionRead { .. }
                             ) =>
                     {
                         Err("trust_rule_not_met")
