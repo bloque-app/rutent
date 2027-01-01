@@ -34,18 +34,28 @@ from there.
 ### A stuck deposit into a private rail
 
 A part's final deposit into a private rail closes only on the movement into the rail: one transfer of the asset and exact
-amount, from the holding account in force of the node the value leaves, in the transaction the provider reported. Where
-such a part is stuck, check **both** causes, whatever Core has raised. The raise naming the cause
-(`rail_deposit_not_tied`) may be missing: after a restart that spans the segment's whole time, you get the stuck alert
-without the rail's own reason. The core host's grading lines for the segment say what it waited on.
+amount, from the holding account in force of the node the value leaves, in the transaction the provider reported.
+Resolving such a part too early could pay the same value twice. Take these in order.
 
-1. **No source account in force** (`no_source_account`). Is there a holding account in force at the node the value
-   leaves?
-2. **No matching transfer** (`no_matching_transfer`). Look up the reported transaction on the network: does it hold a
-   transfer of the asset and exact amount from that account? Several such transfers are raised as `ambiguous_movement`.
+1. **The deposit can still settle on its own.** The part stays declared stuck, and Core still grades its waiting deposit.
+   Check **both** causes, whatever Core has raised:
+   - **No source account in force** (`no_source_account`). Is there a holding account in force at the node the value
+     leaves?
+   - **No matching transfer** (`no_matching_transfer`). Look up the reported transaction on the network: does it hold a
+     transfer of the asset and exact amount from that account? Several such transfers are raised as
+     `ambiguous_movement`.
 
-A stuck part is not graded again, so putting a cause right afterwards does not close it. Before you decide, find out
-whether the value already entered the rail, then resolve the part as below.
+   Put the cause right where it is yours to, and let Core grade the deposit again. When it settles, the part completes
+   and there is nothing to decide.
+
+   The raise naming the cause (`rail_deposit_not_tied`) may be missing: after a restart that spans the segment's whole
+   time, or where the reader answers that it can't read the transaction, you get the stuck alert without the rail's own
+   reason. The core host's grading lines for the segment say what it waited on.
+2. **Nobody decides or moves anything while the reported transaction may still land, or has landed.** The value may
+   already be in the rail, and the provider may still pay it out. Core refuses a decision while the deposit has no final
+   outcome (`ValueInMotion`); do not look for a way round it.
+3. **Only when it is shown that the value did not enter the rail** does the part go to "Resolving it, in two steps". If
+   the deposit still has no final outcome then, Core refuses the decision: escalate.
 
 ## Resolving it, in two steps
 
