@@ -11,13 +11,16 @@ mod execution_support;
 
 use execution_support::*;
 use rutent_conformance::sim::Behaviour;
-use rutent_contracts::core_internal::{Difference, Direction, ReplayFound, What, Word};
+use rutent_contracts::core_internal::{
+    Actor, Difference, Direction, RailNotTied, ReplayFound, Resolution, What, Word,
+};
 use rutent_contracts::provider_role::{EvidenceGrade, NodeRef, Operation};
 use rutent_contracts::router_api::{Id, OperationKind};
 use rutent_contracts::state_machine::OrderState;
 use rutent_core_orch::intake::{OrderRequest, Status, Told};
 use rutent_core_orch::schedule::Job;
 use rutent_core_orch::segments::{Accounted, Ran, SegmentOutcome};
+use rutent_core_orch::stuck::ResolveError;
 use rutent_evidence::replay::{NodeRecord, RecordedSegment, Replay, RouteEnd, replay_route};
 use rutent_prov::catalogue::LeftOutReason;
 use rutent_scenarios::assembly::Core;
@@ -1560,37 +1563,75 @@ fn listing_the_catalogue_took_is_completed_done_on_reopen() {
 }
 
 /// A final deposit into a private rail whose transaction no reader has a receipt of waits with nothing raised. Once the
-/// stuck watch finds it past its time, the part is declared stuck, for the operator, and the deposit is raised once
-/// (`REQ-ORD-29`, `REQ-ORD-33`).
-// verifies: REQ-ORD-29, REQ-ORD-33
+/// stuck watch finds it past its time, the part is declared stuck and the deposit is raised once, as tied to no transfer.
+/// While it waits nothing is decided for the part; once the transaction is read the deposit settles, though the part was
+/// stuck, the order completes, and there is nothing left to decide (`REQ-ORD-29`, `REQ-ORD-33`, `AC-6`).
+// verifies: REQ-ORD-29, REQ-ORD-33, AC-6
 #[test]
-fn private_rail_deposit_unread_past_its_time_is_stuck_and_raised_once() {
+fn private_rail_deposit_stuck_unread_settles_once_read_and_nothing_is_decided() {
     let names = [IN, EXCHANGE, RAMP, OUT_PRIVATE];
     let (mut core, session) = core_with("AC-35", &names);
-    core.plant_readers(&rutent_scenarios::sim::readers::Plan::default().with(CHAIN, "no-receipt"));
+    let honest = core.reader_plan();
+    core.plant_readers(&honest.clone().with(CHAIN, "no-receipt"));
     let (order, ran) = run(&mut core, across("req-join", &session, OUT_PRIVATE, RAIL));
     let deposit = accounted(&ran)[3].clone();
     assert!(
         matches!(deposit.outcome, SegmentOutcome::AwaitsEvidence(_)),
         "{deposit:?}"
     );
-    let told = |core: &Core| {
+    let told = |core: &Core| -> Vec<RailNotTied> {
         core.raised()
-            .iter()
-            .filter(|r| {
-                matches!(&r.difference, Difference::RailDepositNotTied { segment, .. } if *segment == deposit.segment)
+            .into_iter()
+            .filter_map(|r| match r.difference {
+                Difference::RailDepositNotTied { segment, why, .. }
+                    if segment == deposit.segment =>
+                {
+                    Some(why)
+                }
+                _ => None,
             })
-            .count()
+            .collect()
     };
     core.tick();
-    assert_eq!(told(&core), 0, "{:?}", core.raised());
+    assert_eq!(told(&core), [], "{:?}", core.raised());
 
     core.clock.advance(86_400);
     core.tick();
     let part = id("p1");
     assert!(core.is_stuck(&order, &part));
-    assert_eq!(told(&core), 1, "{:?}", core.raised());
+    assert_eq!(told(&core), [RailNotTied::NoMatchingTransfer]);
     core.clock.advance(86_400);
     core.tick();
-    assert_eq!(told(&core), 1, "{:?}", core.raised());
+    assert_eq!(told(&core), [RailNotTied::NoMatchingTransfer]);
+
+    // No decision is taken while the deposit has no final outcome.
+    let decider: Actor = serde_json::from_value(json!({
+        "party": "operator", "acts": "alice", "role": "operator", "kind": "person",
+    }))
+    .expect("an actor");
+    let resolution: Resolution = serde_json::from_value(json!({
+        "kind": "hand_on", "by": OUT_PRIVATE, "linked_order": "linked-1",
+        "asset": { "id": "USDC", "decimals": 6 }, "amount": "1",
+    }))
+    .expect("a resolution");
+    let decided = core.decide_stuck_in_core(&order, &decider, &resolution, &[]);
+    assert!(
+        matches!(decided, Err(ResolveError::ValueInMotion(ref s)) if *s == deposit.segment),
+        "{decided:?}"
+    );
+
+    // The transaction is read: the deposit settles while the part is stuck.
+    core.plant_readers(&honest);
+    core.clock.advance(3600);
+    core.tick();
+    core.tick();
+    assert!(
+        evidence_of(&core, &order)
+            .iter()
+            .any(|e| e.segment == deposit.segment && e.movement.is_some())
+    );
+    assert_eq!(state(&mut core, &order), OrderState::Complete);
+    let decided = core.decide_stuck_in_core(&order, &decider, &resolution, &[]);
+    assert_eq!(decided.err(), Some(ResolveError::NotStuck));
+    assert_eq!(told(&core), [RailNotTied::NoMatchingTransfer]);
 }

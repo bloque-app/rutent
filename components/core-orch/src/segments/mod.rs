@@ -2537,6 +2537,18 @@ impl Segments {
         }
     }
 
+    /// A test's plant: `part` of `order` recalculated under `record`, once its first segment had settled.
+    #[cfg(test)]
+    pub(crate) fn plant_recalculated(&mut self, order: &Id, part: &Id, record: &Id) {
+        if let Some((_, later)) = self.routes_ran.get_mut(order.as_str()) {
+            later.push(Recalculated {
+                part: part.clone(),
+                record: record.clone(),
+                settled_before: 1,
+            });
+        }
+    }
+
     /// Whether `segment` of `order` failed and owes a reversal that can come, as the order Core follows has it: a
     /// failed deposit's reversal never applies (its value rests where it was, for the customer to choose,
     /// `REQ-ORD-43`), so it is never timed here.

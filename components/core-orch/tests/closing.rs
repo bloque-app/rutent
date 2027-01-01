@@ -5230,6 +5230,8 @@ struct ByReport {
     transfers: Vec<Transfer>,
     /// The transaction's receipt isn't there yet: as the reader answers then, no movement.
     unread: Cell<bool>,
+    /// The read fails outright.
+    failing: Cell<bool>,
 }
 
 impl ByReport {
@@ -5244,6 +5246,7 @@ impl ByReport {
             nets,
             transfers,
             unread: Cell::new(false),
+            failing: Cell::new(false),
         }
     }
 }
@@ -5267,6 +5270,9 @@ impl PublicRecords for ByReport {
         else {
             return Ok(None);
         };
+        if self.failing.get() {
+            return Err(Unreadable::Unreachable);
+        }
         if self.unread.get() {
             return Ok(None);
         }
@@ -5786,6 +5792,51 @@ fn a_private_rail_deposit_with_no_matching_transfer_is_raised_once_past_its_time
             )]
         );
     }
+}
+
+/// The holding account goes out of force after a read that found no transfer: only the missing account is raised, past
+/// the deposit's time too.
+// verifies: REQ-ORD-33, REQ-ORD-39
+#[test]
+fn a_private_rail_deposit_whose_source_account_goes_out_of_force_is_raised_for_that_alone() {
+    let (route, log) = (through_polygon_into("bank-rail"), Log::default());
+    let part = rail_part(&route, &log);
+    let mut deposit = RailDeposit::new(true, vec![sent(0, OTHER, ELSEWHERE)]);
+    deposit.graded(&part, 1, false);
+    assert_eq!(told(&log), []);
+    deposit.catalogue = private_rail_world(false);
+    deposit.graded(&part, 1, false);
+    deposit.tell(&log, true);
+    assert_eq!(
+        told(&log),
+        [not_tied(
+            rutent_contracts::core_internal::RailNotTied::NoSourceAccount
+        )]
+    );
+}
+
+/// A read that fails outright after one that found no transfer leaves what was found: it is raised past the deposit's
+/// time.
+// verifies: REQ-ORD-33, REQ-ORD-39
+#[test]
+fn a_private_rail_deposit_whose_later_read_fails_is_still_raised_past_its_time() {
+    let (route, log) = (through_polygon_into("bank-rail"), Log::default());
+    let part = rail_part(&route, &log);
+    let mut deposit = RailDeposit::new(true, vec![sent(0, OTHER, ELSEWHERE)]);
+    deposit.graded(&part, 1, false);
+    deposit.chain.failing.set(true);
+    let (graded, _) = deposit.graded(&part, 1, false);
+    assert!(
+        matches!(graded, Graded::Waits(Short::ReaderUnreadable { .. })),
+        "{graded:?}"
+    );
+    deposit.tell(&log, true);
+    assert_eq!(
+        told(&log),
+        [not_tied(
+            rutent_contracts::core_internal::RailNotTied::NoMatchingTransfer
+        )]
+    );
 }
 
 /// Two matching transfers in the reported transaction tie none: the deposit waits and the operator is told at once.

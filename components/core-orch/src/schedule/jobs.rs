@@ -1951,6 +1951,8 @@ mod tests {
         /// What each provider's module answers to a balance read, by provider: the balance, or none where it answers
         /// nothing. A deployment with no script lends no segments, so no balance is read (`REQ-AUZ-5`).
         answers: Option<BTreeMap<String, Option<String>>>,
+        /// The segments (order, segment) the grading lent was told are past their time.
+        overdue: Vec<(String, String)>,
         /// The balance reads the platform was asked: the provider asked, and the node the question names.
         asked: std::rc::Rc<std::cell::RefCell<Vec<(String, String)>>>,
         /// The log `history()` is a frozen view of, where a test wants the deployment to hold one.
@@ -2085,6 +2087,7 @@ mod tests {
                 answers,
                 asked: std::rc::Rc::clone(&self.asked),
             };
+            let mut grading = Recording(&mut self.overdue);
             let mut parts = SegmentParts {
                 clock: &self.clock,
                 catalogue: &self.catalogue,
@@ -2093,7 +2096,7 @@ mod tests {
                 decisions: &mut policy,
                 modules: &mut platform,
                 uses: &mut crate::segments::NoProxy,
-                grading: &mut crate::segments::ProvidersWord,
+                grading: &mut grading,
                 operator_key: &mut key,
                 fresh: &mut fresh,
                 issued: &self.issued,
@@ -2112,11 +2115,19 @@ mod tests {
         fn with_reversal_desk(&mut self, _: &mut ReversalsLent<'_>) {}
         fn with_stuck(&mut self, with: &mut StuckLent<'_>) {
             // The stuck orders and what they reach, over a log, a policy and a channel that take nothing.
-            let (mut log, mut policy, mut channel) = (Refuses, Refuses, Refuses);
+            let (mut refuses, mut takes) = (Refuses, TakesAll(Vec::new()));
+            let (mut policy, mut channel) = (Refuses, Refuses);
+            // The log takes the declarations where the deployment lends its segments.
+            let log: &mut dyn rutent_contracts::core_internal::calls::Log =
+                if self.answers.is_some() {
+                    &mut takes
+                } else {
+                    &mut refuses
+                };
             let mut fresh = Drawn(0);
             let mut parts = StuckParts {
                 clock: &self.clock,
-                log: &mut log,
+                log,
                 fresh: &mut fresh,
                 issued: &self.issued,
                 segments: &mut self.segments,
@@ -2140,6 +2151,20 @@ mod tests {
             &mut self,
             _: &mut dyn FnMut(&mut Notices, &mut dyn NoticeKey, &mut dyn Transport),
         ) {
+        }
+    }
+
+    /// The provider's word, keeping what it is told is past its time.
+    struct Recording<'a>(&'a mut Vec<(String, String)>);
+
+    impl crate::segments::Grading for Recording<'_> {
+        fn grade(&mut self, settled: &crate::segments::ToGrade<'_>) -> crate::segments::Graded {
+            crate::segments::Grading::grade(&mut crate::segments::ProvidersWord, settled)
+        }
+
+        fn overdue(&mut self, order: &Id, segment: &Id) {
+            self.0
+                .push((order.as_str().to_owned(), segment.as_str().to_owned()));
         }
     }
 
@@ -2374,6 +2399,7 @@ mod tests {
             register: true,
             reserve: Vec::new(),
             answers: None,
+            overdue: Vec::new(),
             asked: std::rc::Rc::default(),
             log: None,
         }
@@ -2486,6 +2512,88 @@ mod tests {
         assert!(
             !body.contains("[\"maker\"]"),
             "no maker is read from the bytes"
+        );
+    }
+
+    /// A part Core declares stuck because it can't name the route it runs on now is past its time as much as one the
+    /// watch times out: the grading is told of each of the order's segments, so what it holds for that is raised.
+    // verifies: REQ-ORD-28, REQ-ORD-29
+    #[test]
+    fn a_part_stuck_on_a_route_core_cannot_name_tells_the_grading_its_segments_are_past_their_time()
+    {
+        use rutent_contracts::state_machine::RecordedInput;
+
+        let chosen: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../contracts/state-machine/fixtures/valid/recorded-input-route-chosen-three-parts.json"
+        ))
+        .expect("a route of three parts");
+        let then = |record: &str, observed: serde_json::Value| {
+            let mut input = chosen.clone();
+            input["record_id"] = record.into();
+            input["subject"] =
+                serde_json::json!({ "order": "ord-1", "part": "p1", "segment": "p1-s1" });
+            input["observed"] = observed;
+            serde_json::from_value::<RecordedInput>(input).expect("an input")
+        };
+        let inputs = [
+            serde_json::from_value(chosen.clone()).expect("the route chosen"),
+            then("rec-bound", serde_json::json!({ "kind": "provider_bound" })),
+            then(
+                "rec-settled",
+                serde_json::json!({ "kind": "segment_settled", "evidence": ["ev-1"] }),
+            ),
+        ];
+        let rutent_contracts::state_machine::Observed::RouteChosen { parts, .. } =
+            &inputs[0].observed
+        else {
+            panic!("the route chosen");
+        };
+        let order = id("ord-1").unwrap();
+        let signed: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../contracts/router-api/fixtures/valid/decision-record-split-of-one-part.json"
+        ))
+        .expect("a signed record");
+        let started = Started {
+            record: serde_json::from_value(signed["statement"].clone()).expect("a record"),
+            plan: parts.clone(),
+            authorisation: id("auth-1").unwrap(),
+            origin: id("reserve-bank-co").unwrap(),
+            route: serde_json::from_value(serde_json::json!({
+                "destination": { "reserve": "reserve-wallet", "node": { "network": "polygon" }, "account": "0xabc" },
+                "to_asset": { "id": "USDC", "decimals": 6 },
+                "delivers": "100",
+            }))
+            .expect("the route's end"),
+            session: None,
+            inputs: BTreeMap::new(),
+            floor: None,
+        };
+
+        let mut deployment = bare();
+        deployment.answers = Some(BTreeMap::new());
+        assert!(
+            deployment
+                .segments
+                .follow_recorded(&deployment.clock, &inputs)
+        );
+        deployment.intake.hold_started(&order, started);
+        // Recalculated under a record the deployment doesn't hold.
+        deployment.segments.plant_recalculated(
+            &order,
+            &id("p1").unwrap(),
+            &id("dr-not-held").unwrap(),
+        );
+        let watched = Jobs::new(&mut deployment).watch();
+        assert!(
+            matches!(&watched[0].found, Err(why) if why.contains("declared stuck")),
+            "{watched:?}"
+        );
+        assert!(
+            deployment
+                .overdue
+                .contains(&("ord-1".to_owned(), "p1-s2".to_owned())),
+            "{:?}",
+            deployment.overdue
         );
     }
 
