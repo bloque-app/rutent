@@ -19,6 +19,12 @@ Most often this means **Kreivo's runtime was upgraded**. Do not edit the pin to 
    row), Core will treat the network's movements as unreadable, so orders wait; nothing is failed or refunded because
    of it.
 
+**Before each Kreivo runtime upgrade the new layout must already be pinned**, or the reader stops reading at the first
+block that reports the new runtime. The layout of the runtime being replaced is pinned as the previous one
+(`specs/METADATA.previous` and its bytes, `specs/previous-metadata.scale`), so that the blocks it ran, the upgrade's own
+among them, are still decoded with it. No new runtime is pinned on a reader version that decodes only one runtime: it
+would decode the upgrade's block with the new layout.
+
 A different genesis hash is not an upgrade: it is another chain, and the pin of `specs/PINS` is not changed for it.
 
 ## The relay root a start uses, and re-pinning the checkpoint
