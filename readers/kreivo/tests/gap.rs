@@ -852,6 +852,56 @@ impl Node for Walk {
     }
 }
 
+/// A node whose state holds no `System.LastRuntimeUpgrade` it can give, and which says nothing of a block below the
+/// 200 of the window.
+struct NoUpgradeStorage(Walk);
+
+impl Node for NoUpgradeStorage {
+    fn genesis_hash(&mut self) -> Result<String, String> {
+        self.0.genesis_hash()
+    }
+    fn metadata(&mut self) -> Result<Vec<u8>, String> {
+        self.0.metadata()
+    }
+    fn database(&mut self) -> Result<String, String> {
+        self.0.database()
+    }
+    fn finalized_head(&mut self) -> Result<String, String> {
+        self.0.finalized_head()
+    }
+    fn spec_version(&mut self, hash: &str) -> Result<u32, String> {
+        if self.0.0.find(hash).is_none_or(|b| b.number <= 100) {
+            return Err("the client no longer holds that block".to_owned());
+        }
+        self.0.spec_version(hash)
+    }
+    fn last_runtime_upgrade(&mut self, _hash: &str) -> Result<u32, String> {
+        Err("the storage can't be read".to_owned())
+    }
+    fn block(&mut self, hash: &str) -> Result<Block, String> {
+        self.0.block(hash)
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn the_200_live_blocks_are_read_without_last_runtime_upgrade() {
+    let chain = Chain::with(300, usual, |_| SPEC, |_| 0);
+    let dir = Dir::new();
+    let mut window = Window::new(layout(), SPEC, 200, 50).with_log(Log::open(&dir.0).unwrap());
+    let mut node = NoUpgradeStorage(Walk(chain, 300));
+    for _ in 0..4 {
+        window.refresh(&mut node).unwrap();
+    }
+    assert!(window.is_full(), "{:?}", window.stopped());
+    drop(window);
+    let log = Log::open(&dir.0).unwrap();
+    let kept = (101..=300)
+        .filter(|n| log.block(*n).unwrap().is_some())
+        .count();
+    assert_eq!(kept, 200);
+}
+
 // verifies: DEC-28
 #[test]
 fn the_block_that_applies_an_upgrade_is_decoded_with_the_runtime_that_ran_it() {
