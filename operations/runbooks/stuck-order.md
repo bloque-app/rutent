@@ -31,6 +31,22 @@ the metrics carry no stuck figure, and no transport call lists stuck orders. Tod
 operator learns of a stuck part from its warning and its declaration, read with `read_trail`, and takes the order id
 from there.
 
+### A stuck deposit into a private rail
+
+A part's final deposit into a private rail closes only on the movement into the rail: one transfer of the asset and exact
+amount, from the holding account in force of the node the value leaves, in the transaction the provider reported. Where
+such a part is stuck, check **both** causes, whatever Core has raised. The raise naming the cause
+(`rail_deposit_not_tied`) may be missing: after a restart that spans the segment's whole time, you get the stuck alert
+without the rail's own reason. The core host's grading lines for the segment say what it waited on.
+
+1. **No source account in force** (`no_source_account`). Is there a holding account in force at the node the value
+   leaves?
+2. **No matching transfer** (`no_matching_transfer`). Look up the reported transaction on the network: does it hold a
+   transfer of the asset and exact amount from that account? Several such transfers are raised as `ambiguous_movement`.
+
+A stuck part is not graded again, so putting a cause right afterwards does not close it. Before you decide, find out
+whether the value already entered the rail, then resolve the part as below.
+
 ## Resolving it, in two steps
 
 1. **The decider decides** (`decide_stuck`, body `order`, `resolution`, `evidence`). It names where the value goes
