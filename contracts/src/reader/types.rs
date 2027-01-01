@@ -611,6 +611,10 @@ impl Ambiguous {
     }
 }
 
+/// The most transfers a final reading names: a transaction with more has no reading. Schema:
+/// `urn:rutent:reader:answer#/$defs/reading`.
+pub const MOST_TRANSFERS: usize = 256;
+
 /// A transfer, a mint or a burn a transaction made. Schema: `urn:rutent:reader:answer#/$defs/read_transfer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -679,11 +683,16 @@ pub enum Reading {
 }
 
 impl Reading {
-    /// Checks its rules: a final reading names each transfer once and each with an address it left or reached; a range
-    /// of blocks starts no later than it ends.
+    /// Checks its rules: a final reading names at most [`MOST_TRANSFERS`] transfers, each once and each with an address
+    /// it left or reached; a range of blocks starts no later than it ends.
     pub fn check(&self) -> Result<(), Violation> {
         match self {
             Reading::Final { transfers, .. } => {
+                if transfers.len() > MOST_TRANSFERS {
+                    return Err(Violation(
+                        "a final reading names at most its contract's number of transfers",
+                    ));
+                }
                 if transfers.iter().any(|t| t.from.is_none() && t.to.is_none()) {
                     return Err(Violation("a transfer names an address it left or reached"));
                 }

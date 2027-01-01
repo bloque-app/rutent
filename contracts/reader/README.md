@@ -39,8 +39,11 @@ only Core asks. Each question is read-only:
 - `transaction_read` (5.0.0): what a transaction did, by its hash on the network. `final` names its block, the block's
   hash, its index, how it ended (`succeeded`, or `failed` with the runtime's error) and the transfers it made, which
   may be none: only the transfers say value moved. `not_seen` says no extrinsic of that hash is in the blocks from one
-  to another, or it is an inherent; it is never final and grades nothing. A hash two extrinsics have is unreadable
-  (`hash_not_unique`).
+  to another, or it is an inherent; it is never final and grades nothing. A hash is taken as unique within the
+  reader's window: where two extrinsics the reader holds have it, the answer is unreadable (`hash_not_unique`). While
+  blocks are missing, `final` is given only for one that succeeded: a failure is answered as missing history
+  (`history_unavailable` or `history_gap_long`), since the missing blocks may hold the same hash having succeeded.
+  `final` names at most 256 transfers; a transaction with more is unreadable (`too_many_transfers`), and stays so.
 
 The link needs no sequencer on three conditions Core holds (`DEC-28`): only Core asks; Core draws each request id at
 random, never from a counter, so a host can't compute an answer before it is asked; and an answer's deadline is

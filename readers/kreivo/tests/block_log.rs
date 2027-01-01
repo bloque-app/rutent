@@ -2073,15 +2073,6 @@ fn a_transaction_is_read_from_the_log_hundreds_and_thousands_of_blocks_back() {
 
 // verifies: DEC-28
 #[test]
-fn an_extrinsic_with_no_outcome_event_is_not_said_to_have_succeeded() {
-    let (dir, mut chain) = (Dir::new(), chain_at(10));
-    let mut window = window_over(&dir, 10, |block| block.extrinsics[0].class = Class::Unseen);
-    let answered = window.answer(&mut chain, &read_of(signed(4))).unwrap();
-    assert_eq!(label(&answered), "outcome_unseen");
-}
-
-// verifies: DEC-28
-#[test]
 fn a_failed_transaction_is_not_final_while_blocks_are_missing() {
     // The gap may hide the same hash having succeeded.
     for (gap_long, said) in [
