@@ -25,8 +25,8 @@
 //!
 //! The state is sealed: the host seals its SHA-256 digest with a key it resolves from the key store, which the reader
 //! never holds, and checks the seal on resume ([`Sealer`]). A seal proves the file is the one a reader of this name
-//! had sealed, not that that reader was honest. A state whose seal fails, or whose genesis isn't the pinned one, is
-//! discarded whole.
+//! had sealed, not that that reader was honest. A state whose seal fails, whose genesis isn't the pinned one, or that
+//! was saved under another checkpoint is discarded whole.
 //!
 //! The state sits in a directory of the reader's own, which only the reader may write (`Role::STATE_DIRECTORY` in
 //! the host's jail).

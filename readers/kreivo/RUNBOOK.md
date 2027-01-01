@@ -54,6 +54,33 @@ a checkpoint not yet deployed could name it. So after **any** suspicion about th
 reader (its process, its binary or its host), **wipe its state directory before it starts again**. That start has no
 saved root, so it needs a compiled checkpoint under seven days old.
 
+## Going back to the previous release
+
+A saved state is used only by a reader compiled with the checkpoint it was saved under. Two releases with the same
+checkpoint use each other's state, within the age bounds above. Where their checkpoints differ:
+
+- **Once the new release has saved** (its first save is an hour after it starts), the previous release refuses that
+  state, all of it (`no saved state used: state_of_another_checkpoint`). It starts only from its **own** compiled
+  checkpoint, which must be under seven days old; otherwise it refuses to start (`pins_stale`).
+- **Before the new release's first save**, the old state is still on disk and the previous release would use it, within
+  the age bounds above.
+
+Before going back, check:
+
+1. The age of the previous binary's checkpoint: the time on the `kusama-light.json` line of `specs/PINS` at the commit it
+   was built from.
+2. Which checkpoint the saved state records: `checkpoint.generated` in the state directory's `state.json`, in seconds
+   since the Unix epoch.
+3. Whether to wipe the state directory:
+   - After any suspicion about either reader, wipe it (above). The previous binary's checkpoint must then be under seven
+     days old.
+   - If the state is the previous release's own (the new one has not saved), keep it: with a checkpoint seven days old
+     or more, it is what can still let that binary start, within the age bounds above.
+   - If the new release has saved, wiping changes nothing for the start: the previous binary does not use that state.
+
+If the previous binary's checkpoint is seven days old or more and it has no usable state of its own, going back does not
+work: release the previous code with a new checkpoint instead.
+
 ## The simulated reader, for a run against a local fork (TEST only)
 
 `examples/sim-kreivo-reader.rs` is **simulated: trusts one local node, checks no proofs**. It exists because a light
