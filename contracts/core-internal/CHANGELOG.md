@@ -8,7 +8,7 @@
   opens, and Core reports it as it reopens. `closes_into_a_rail` says which evidence that is. (DEC-4, REQ-ORD-38)
 - Within the unreleased 6.0.0 (`REQ-ORD-33`, `REQ-ORD-39`): `Difference::RailDepositNotTied {order, segment, network,
   why}` (`rail_deposit_not_tied`), the advisory raise of a final deposit into a private rail Core can't tie to a movement,
-  `why` being `no_source_account` or `no_matching_transfer`. It cites the segment's result. One schema branch, one valid
+  `why` being `no_source_account`, raised at once, or `no_matching_transfer`, raised once the stuck watch declares the segment past its time. It cites the segment's result. One schema branch, one valid
   and one invalid fixture. Ignorable: yes. (DEC-4, REQ-ORD-33, REQ-ORD-39)
 - Breaking, forced by provider-role 7.0.0 (`AMD-025`; the contract guard's major rule): this contract names provider-role's URNs or uses a contract that does, so its shapes changed with that major. No shape, type or rule of its own changed. Stacked after the open provider-role 6.0.0 (#521), which claims this contract's next major too, so this is the major after it (`AMD-025`'s design note). `VERSION` is `6.0.0`. (DEC-4, DEC-20, AMD-025)
 

@@ -15,6 +15,8 @@
 //! recorded when it can, as built, and none is raised twice. After a restart, [`Unraised::rebuilt`] reads the log:
 //! a mismatch it holds with no raise citing it is raised, and one raised is not.
 
+use std::collections::BTreeMap;
+
 use rutent_contracts::core_internal::calls::{AppendFailure, Delivery, GeneralEntry, Log};
 use rutent_contracts::core_internal::{
     Actor, Difference, Entry, Outcome, PublicEndMismatch, PublicFigures, RailNotTied, Raise,
@@ -147,9 +149,40 @@ pub(super) struct Unraised {
     /// The raises the log refused, with why: kept readable, since a refusal is deterministic and the raise is
     /// advisory, so it stops nothing ([`Closing::refused_raises`](super::Closing::refused_raises)).
     refused: Vec<(Id, Id, Violation)>,
+    /// The private rail deposits waiting with no matching transfer read, by order and segment, each with the network
+    /// and its result's receipt. In memory: a reopened Core holds one again when it grades the segment again.
+    held: BTreeMap<(String, String), (Id, Receipt)>,
 }
 
 impl Unraised {
+    /// A final deposit into a private rail with no matching transfer read on `network`: held, and raised only if
+    /// [`Unraised::overdue`] finds it still so.
+    pub(super) fn hold(&mut self, (order, segment): (Id, Id), network: Id, result: Receipt) {
+        self.held.insert(
+            (order.as_str().to_owned(), segment.as_str().to_owned()),
+            (network, result),
+        );
+    }
+
+    /// Nothing is held of `segment` of `order`: its movement was read since.
+    pub(super) fn release(&mut self, order: &Id, segment: &Id) {
+        self.held
+            .remove(&(order.as_str().to_owned(), segment.as_str().to_owned()));
+    }
+
+    /// The stuck watch found `segment` of `order` past its time: what is held of it is raised.
+    pub(super) fn overdue(&mut self, order: &Id, segment: &Id) {
+        let key = (order.as_str().to_owned(), segment.as_str().to_owned());
+        if let Some((network, result)) = self.held.remove(&key) {
+            self.rail(
+                (order.clone(), segment.clone()),
+                network,
+                RailNotTied::NoMatchingTransfer,
+                result,
+            );
+        }
+    }
+
     /// A mismatch graded, its entry the `index`th the grading answered. Ignored where this segment's mismatch is
     /// pending already (a segment graded again after a restart rebuilt it from the log) or raised.
     pub(super) fn expect(

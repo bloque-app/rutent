@@ -41,8 +41,10 @@
 //!   recorded and stops nothing: replay detects, it doesn't prove (`THR-131`).
 //! - **A private rail's close** (`REQ-ORD-33`, `REQ-CAT-23`). The movement into a private rail is tied only where the
 //!   node the value leaves has a holding account in force, which the question names as the sender, and the reported
-//!   transaction holds exactly one transfer of the asset and amount from it; otherwise the deposit waits and the operator
-//!   is told. It rests on the transaction the provider reported.
+//!   transaction holds exactly one transfer of the asset and amount from it; otherwise the deposit waits. The operator is
+//!   told at once of a missing holding account or of several transfers, and of none once the stuck watch finds the
+//!   segment past its time, since a transaction not read yet answers as one holding none. It rests on the transaction
+//!   the provider reported.
 //! - **One movement, one segment** (`REQ-ORD-38`). Each public record names its movement, so the log refuses a second
 //!   segment relying on one (`movement-evidences-one-segment`), and [`Closing`], which keeps across orders which
 //!   segment each movement evidences, is rebuilt from the log after a restart ([`Closing::recorded`]). The movement a
@@ -820,6 +822,10 @@ impl Grading for Evidenced<'_> {
         }
     }
 
+    fn overdue(&mut self, order: &Id, segment: &Id) {
+        self.closing.unraised.overdue(order, segment);
+    }
+
     fn can_close(&self, deposit: &Operation) -> bool {
         closes(self.catalogue, &self.records, deposit)
     }
@@ -1162,6 +1168,9 @@ impl Evidenced<'_> {
                 Ok(moved) => moved,
                 Err(Unreadable::Ambiguous(candidates)) => {
                     // Only this segment waits, and the operator is told once (`T-031-09` (7)).
+                    self.closing
+                        .unraised
+                        .release(settled.order, settled.segment);
                     self.closing.unraised.ambiguous(
                         (settled.order.clone(), settled.segment.clone()),
                         id(&network)?,
@@ -1239,23 +1248,30 @@ impl Evidenced<'_> {
             movement = None;
             tied_to = None;
         }
-        // No transfer of the asset and exact amount from the source account in the reported transaction: the operator
-        // is told once. Several are the reader's ambiguous answer, raised above.
-        if into_private_rail
-            && movement.is_none()
-            && !shared
-            && matches!(
-                why,
-                Some(Unmatched::UnknownMovement | Unmatched::WrongAsset | Unmatched::WrongAmount)
-            )
-            && let Some(side) = side
-        {
-            self.closing.unraised.rail(
-                (settled.order.clone(), settled.segment.clone()),
-                id(node_name(&side.node))?,
-                RailNotTied::NoMatchingTransfer,
-                settled.result.clone(),
-            );
+        // No transfer of the asset and exact amount from the source account read in the reported transaction. A reader
+        // answers the same of a transaction it has not read yet, so nothing is raised now: it is held, and the operator
+        // is told once the stuck watch finds the segment past its time. Several are the reader's ambiguous answer,
+        // raised above.
+        if into_private_rail && let Some(side) = side {
+            let unmatched = movement.is_none()
+                && !shared
+                && matches!(
+                    why,
+                    Some(
+                        Unmatched::UnknownMovement | Unmatched::WrongAsset | Unmatched::WrongAmount
+                    )
+                );
+            if unmatched {
+                self.closing.unraised.hold(
+                    (settled.order.clone(), settled.segment.clone()),
+                    id(node_name(&side.node))?,
+                    settled.result.clone(),
+                );
+            } else {
+                self.closing
+                    .unraised
+                    .release(settled.order, settled.segment);
+            }
         }
 
         // The pieces, graded: a claim of grade 1 or 2 is backed only by the check of this movement, on the piece

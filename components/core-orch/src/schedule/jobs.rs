@@ -58,7 +58,7 @@ use crate::recalc::{Parts as RecalcParts, Recalculations};
 use crate::reversal::{At, Moving, Parts as ReversalParts, ReversalError, Reversals};
 use crate::segments::{
     Balance, BalanceRead, ConfirmedDone, GradingOutcome, Landings, Live, Parts as SegmentParts,
-    RepeatOf, Repeated, Says, Segments, UnbuiltPair,
+    RaiseDesk, RepeatOf, Repeated, Says, Segments, UnbuiltPair,
 };
 use crate::snapshot::Clock;
 use crate::snapshot::Price;
@@ -411,9 +411,27 @@ impl<'p> Jobs<'p> {
                     )
                     .map_err(|why| format!("{why:?}"));
             });
+            if let Ok(Watch::Stuck(called)) = &found {
+                self.tell_overdue(&called.order, &called.segment, &core);
+            }
             self.ports.fed();
             Some(found)
         }
+    }
+
+    /// Tells the grading that `segment` of `order` is past its time, and has it raise what it held for that
+    /// (`REQ-ORD-29`, `REQ-ORD-33`). A raise whose record the log can't take is recorded on a later raise.
+    fn tell_overdue(&mut self, order: &Id, segment: &Id, core: &Actor) {
+        self.ports.with_segments(&mut |_, parts| {
+            parts.grading.overdue(order, segment);
+            let _ = parts.grading.raise(RaiseDesk {
+                log: &mut *parts.log,
+                clock: parts.clock,
+                fresh: &mut *parts.fresh,
+                operator: &mut *parts.channel,
+                core,
+            });
+        });
     }
 }
 

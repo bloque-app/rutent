@@ -956,6 +956,12 @@ pub trait Grading {
         let _ = (settled, receipts);
     }
 
+    /// The stuck watch declared `segment` of `order`: it has waited past its time (`REQ-ORD-29`). A grading that holds
+    /// something to raise only once a segment has waited that long raises it at its next [`Grading::raise`].
+    fn overdue(&mut self, order: &Id, segment: &Id) {
+        let _ = (order, segment);
+    }
+
     /// Raises to the operator what the grading found that it raises, and records each raise: a difference and nothing
     /// that can move value (`REQ-ORD-9`, ADR-0009). Called on every run of a part, so a raise whose record the log
     /// couldn't take is recorded when it can, and none is raised twice.

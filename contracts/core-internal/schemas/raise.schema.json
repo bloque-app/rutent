@@ -672,7 +672,7 @@
       }
     },
     "difference_rail_deposit_not_tied": {
-      "description": "A final deposit into a private rail that Core can't tie to a movement it may close on (REQ-ORD-33, REQ-ORD-39). Advisory: it moves nothing, takes no input and never fails the segment, which waits (ADR-0009). Raised once per segment and reason, including across a restart; it cites the segment's result. Several matching transfers are an ambiguous_movement.",
+      "description": "A final deposit into a private rail that Core can't tie to a movement it may close on (REQ-ORD-33, REQ-ORD-39). Advisory: it moves nothing, takes no input and never fails the segment, which waits (ADR-0009). A missing holding account is raised at once; no matching transfer only once the stuck watch declares the segment past its time. Raised once per segment and reason, including across a restart; it cites the segment's result. Several matching transfers are an ambiguous_movement.",
       "type": "object",
       "additionalProperties": false,
       "required": [
