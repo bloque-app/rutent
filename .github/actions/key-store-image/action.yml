@@ -1,0 +1,91 @@
+name: Key-store image, from the Actions cache
+description: >-
+  Makes a key-store image (OpenBao or Vault) available in the runner's Docker: loaded from the Actions cache, or pulled
+  by its pinned digest and then cached. The registries limit anonymous pulls ("Data limit exceeded"), so a job pulls only
+  when the cache misses. The tarball stays in this repository's own Actions cache and is published nowhere.
+inputs:
+  image:
+    description: The image to pull, as registry/name@sha256:<digest>.
+    required: true
+  ids:
+    description: >-
+      The local image IDs the pin stands for, separated by spaces: the linux/amd64 config digest (Docker's classic image
+      store), and that platform's manifest digest and the pinned digest itself (the containerd image store).
+    required: true
+outputs:
+  image:
+    description: The verified local image ID. Run the container by this, never by a name.
+    value: ${{ steps.verify.outputs.image }}
+runs:
+  using: composite
+  steps:
+    # The same key and path in every workflow, so one job's entry serves the next. A new pin makes a new entry.
+    - name: The key
+      id: pin
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+      run: |
+        digest=${IMAGE##*@sha256:}
+        if [[ ! "$digest" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "::error::the image is not pinned by a sha256 digest: $IMAGE"
+          exit 1
+        fi
+        echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+    - name: The image's tarball, from the cache
+      id: cache
+      uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      with:
+        path: ${{ runner.temp }}/key-store-image-${{ steps.pin.outputs.digest }}.tar
+        key: key-store-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.digest }}
+
+    # Fails closed: a tarball that doesn't load, or an image whose ID the pin doesn't name, stops the job.
+    - name: Load or pull, then verify
+      id: verify
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        IDS: ${{ inputs.ids }}
+        DIGEST: ${{ steps.pin.outputs.digest }}
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
+      run: |
+        tar="$RUNNER_TEMP/key-store-image-$DIGEST.tar"
+        name="localhost/ci-key-store:$DIGEST"
+        if [ "$CACHE_HIT" = true ]; then
+          echo "cache hit: loading $IMAGE from the Actions cache"
+          docker load -i "$tar"
+        else
+          echo "cache miss: pulling $IMAGE"
+          for attempt in 1 2 3; do
+            docker pull "$IMAGE" && break
+            [ "$attempt" -lt 3 ] || exit 1
+            sleep $((attempt * 10))
+          done
+          docker tag "$IMAGE" "$name"
+        fi
+        id=$(docker image inspect --format '{{.Id}}' "$name")
+        case " $(echo $IDS) " in
+          *" $id "*) echo "verified: $IMAGE is local image $id" ;;
+          *)
+            echo "::error::local image $id is not one the pin of $IMAGE names"
+            exit 1
+            ;;
+        esac
+        [ "$CACHE_HIT" = true ] || docker save -o "$tar" "$name"
+        echo "image=$id" >> "$GITHUB_OUTPUT"
+
+    # Saved here, not at the job's end, so a later step's failure doesn't lose it. A job that saves the same key at the
+    # same time only warns.
+    - name: The tarball, kept for later jobs
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+      with:
+        path: ${{ runner.temp }}/key-store-image-${{ steps.pin.outputs.digest }}.tar
+        key: key-store-image-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.pin.outputs.digest }}
+
+    - name: Room on the runner's disk again
+      shell: bash
+      env:
+        DIGEST: ${{ steps.pin.outputs.digest }}
+      run: rm -f "$RUNNER_TEMP/key-store-image-$DIGEST.tar"
