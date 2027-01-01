@@ -474,6 +474,10 @@ impl Modules for Running<'_> {
         answered
     }
 
+    fn would_repeat(&mut self, provider: &Id, transaction: &Id) -> bool {
+        Modules::would_repeat(self.platform, provider, transaction)
+    }
+
     fn recorded_answer(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {
         let answered = Modules::recorded_answer(self.platform, effect, provider, transaction);
         if answered == Answered::Refused(PlatformRefusal::NotPermitted) {
@@ -605,6 +609,10 @@ impl Modules for Shared<'_, '_> {
         self.0
             .borrow_mut()
             .repeat_operation(effect, provider, transaction)
+    }
+
+    fn would_repeat(&mut self, provider: &Id, transaction: &Id) -> bool {
+        self.0.borrow_mut().would_repeat(provider, transaction)
     }
 
     fn recorded_answer(&mut self, effect: &Effect, provider: &Id, transaction: &Id) -> Answered {

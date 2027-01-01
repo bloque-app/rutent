@@ -608,6 +608,11 @@ impl Modules for Running<'_> {
         Modules::repeat_operation(self.platform, effect, provider, transaction)
     }
 
+    fn would_repeat(&mut self, provider: &Id, transaction: &Id) -> bool {
+        self.platform.world.set_clock(self.clock.instant());
+        Modules::would_repeat(self.platform, provider, transaction)
+    }
+
     fn recorded_answer(
         &mut self,
         effect: &rutent_contracts::core_internal::Effect,

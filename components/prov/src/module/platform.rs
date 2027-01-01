@@ -3706,6 +3706,49 @@ impl<W: World> Platform<W> {
             .map(Handled::Answered)
     }
 
+    /// What [`Platform::repeat_operation`] would run the module on now, or why it would not: the one check it and
+    /// [`Platform::would_repeat`] both ask, so the two can't drift.
+    fn repeat_check(
+        &self,
+        provider: &str,
+        transaction: &str,
+        now: Option<u64>,
+    ) -> Result<&Carried, PlatformRefusal> {
+        let first = self
+            .carried
+            .get(transaction)
+            .and_then(|scopes| scopes.get(TOP_LEVEL))
+            .filter(|first| {
+                first.provider == provider && !first.answer.as_deref().is_some_and(decides)
+            })
+            .ok_or(PlatformRefusal::DuplicateTransaction)?;
+        let too_soon = first
+            .ask_after
+            .is_some_and(|at| now.is_none_or(|now| now < at));
+        if first.answer.is_some() && (first.late || too_soon) {
+            return Err(PlatformRefusal::Unavailable);
+        }
+        if self.unconfirmed.contains(provider) {
+            return Err(PlatformRefusal::Unavailable);
+        }
+        let version = self.lifecycle.version_for(provider, Some(transaction))?;
+        if self.providers.get(provider).and_then(|s| s.safe_retry) != Some(true) {
+            return Err(PlatformRefusal::DuplicateTransaction);
+        }
+        if self.declaration_of(provider, &version).is_none() {
+            return Err(PlatformRefusal::Unavailable);
+        }
+        Ok(first)
+    }
+
+    /// Whether [`Platform::repeat_operation`] would hand the operation of `transaction` to `provider`'s module now.
+    /// This runs nothing and writes nothing: Core asks it before it decides a repeat, and writes none where the
+    /// answer is no.
+    pub fn would_repeat(&mut self, provider: &str, transaction: &str) -> bool {
+        let now = self.world_secs();
+        self.repeat_check(provider, transaction, now).is_ok()
+    }
+
     /// Carries out again the operation the platform handed over under `transaction` to `provider` and holds no deciding
     /// answer to, where the provider declares a repeat safe (`REQ-CAT-10`, `AC-5`, `T-020-63`): none at all, `unknown`,
     /// or a refusal that is not final. [`Platform::handle`] answers such a repeat from the record; only this runs the
@@ -3721,23 +3764,10 @@ impl<W: World> Platform<W> {
         self.restart_ended();
         self.free_spent();
         let now = self.world_secs();
-        let Some(first) = self
-            .carried
-            .get(transaction)
-            .and_then(|scopes| scopes.get(TOP_LEVEL))
-            .filter(|first| {
-                first.provider == provider && !first.answer.as_deref().is_some_and(decides)
-            })
-        else {
-            return Handled::Refused(PlatformRefusal::DuplicateTransaction);
+        let operation = match self.repeat_check(provider, transaction, now) {
+            Ok(first) => first.operation.clone(),
+            Err(refusal) => return Handled::Refused(refusal),
         };
-        let too_soon = first
-            .ask_after
-            .is_some_and(|at| now.is_none_or(|now| now < at));
-        if first.answer.is_some() && (first.late || too_soon) {
-            return Handled::Refused(PlatformRefusal::Unavailable);
-        }
-        let operation = first.operation.clone();
         self.repeating = true;
         let handled = self.handle(provider, &operation);
         self.repeating = false;
