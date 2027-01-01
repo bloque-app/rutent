@@ -11,7 +11,7 @@ mod failure_support;
 use execution_support::*;
 use failure_support::*;
 use rutent_conformance::sim::{Act, Behaviour, Crash};
-use rutent_contracts::core_internal::{Action, Carrier as Recorded, What};
+use rutent_contracts::core_internal::{Action, Carrier as Recorded, Entry, What};
 use rutent_contracts::provider_role::Fault;
 use rutent_contracts::router_api::Id;
 use rutent_contracts::state_machine::{OrderState, SegmentState};
@@ -2045,7 +2045,8 @@ fn unknown_segment_is_carried_out_again_on_a_decided_effect_at_its_providers_cad
     core.set_status_cadence(OUT_UNTRACKED, 600);
     let before = core.operations_received(OUT_UNTRACKED);
     assert_eq!(repeats(&core), 0, "nothing is carried out again by a run");
-    // The first tick carries it out again, once.
+    // The first tick carries it out again, once. Its provider can't tell what became of it, so it may be asked again.
+    core.world().script_for(OUT_UNTRACKED, "deposit", untold());
     core.tick();
     assert_eq!(repeats(&core), 1);
     assert_eq!(core.operations_received(OUT_UNTRACKED), before + 1);
@@ -2056,11 +2057,12 @@ fn unknown_segment_is_carried_out_again_on_a_decided_effect_at_its_providers_cad
     }
     assert_eq!(repeats(&core), 1, "held to its provider's cadence");
     assert_eq!(core.operations_received(OUT_UNTRACKED), before + 1);
-    // Ten minutes from it, due again: policy decides again, and the platform, holding the answer, runs nothing.
+    // Ten minutes from it, due again: policy decides again and it is handed over again.
+    core.world().script_for(OUT_UNTRACKED, "deposit", untold());
     core.clock.advance(10);
     core.tick();
     assert_eq!(repeats(&core), 2);
-    assert_eq!(core.operations_received(OUT_UNTRACKED), before + 1);
+    assert_eq!(core.operations_received(OUT_UNTRACKED), before + 2);
     // Policy no longer lets Core: nothing is handed over, and no effect is recorded.
     core.registers().permissions.retain(|(acts, p)| {
         !(acts == kit::core().acts.as_str()
@@ -2069,7 +2071,7 @@ fn unknown_segment_is_carried_out_again_on_a_decided_effect_at_its_providers_cad
     core.clock.advance(600);
     core.tick();
     assert_eq!(repeats(&core), 2, "refused, so no effect");
-    assert_eq!(core.operations_received(OUT_UNTRACKED), before + 1);
+    assert_eq!(core.operations_received(OUT_UNTRACKED), before + 2);
     admitted(&core);
 }
 
@@ -4119,7 +4121,34 @@ fn an_unknown_answer_does_not_end_the_repeats() {
     settled_is_reported_and_confirmed(core, order, deposit);
 }
 
-/// A refusal that lifts at a known time is asked again at that time and not before, across a restart.
+/// How many decisions, effects and results of a segment move repeated the log holds.
+fn repeat_asks(core: &Core) -> (usize, usize, usize) {
+    let (mut decided, mut results) = (0, 0);
+    let mut effects = Vec::new();
+    for (receipt, entry) in core.log().entries().iter() {
+        let Entry::Verified(v) = entry else {
+            continue;
+        };
+        match &v.what {
+            What::Decide { request, .. }
+                if matches!(request.action, Action::RepeatOperation { .. }) =>
+            {
+                decided += 1;
+            }
+            What::Effect {
+                action: Action::RepeatOperation { .. },
+                ..
+            } => effects.push(receipt.clone()),
+            What::Result { effect } if effects.contains(effect) => results += 1,
+            _ => {}
+        }
+    }
+    (decided, effects.len(), results)
+}
+
+/// A refusal that lifts at a known time is asked again at that time and not before, across a restart. Before it Core
+/// asks the platform alone: no entry is written, and the segment counts as not tried, so it is asked at the first tick
+/// its time has passed.
 // verifies: REQ-ORD-1, NFR-6
 #[test]
 fn a_lifting_refusal_is_asked_again_at_its_time_and_not_before_across_a_restart() {
@@ -4136,16 +4165,28 @@ fn a_lifting_refusal_is_asked_again_at_its_time_and_not_before_across_a_restart(
     assert_eq!(round.late.len(), 1, "{:?}", round.late);
     let given = execution_support::given(&[IN, EXCHANGE, QUICK, OUT_UNTRACKED]);
     let mut core = Scenario::new("execution", "AC-5", given).restart(core, 1, &mut Reference);
+    let before = repeat_asks(&core);
     for _ in 0..3 {
-        let round = asked_after(&mut core, 100, None);
+        let round = asked_after(&mut core, 1_000, None);
         assert!(
             round.late.is_empty(),
             "nothing before its time {:?}",
             round.late
         );
     }
-    let round = asked_after(&mut core, 3_600, Some(Behaviour::default()));
+    assert_eq!(repeat_asks(&core), before, "no entry before its time");
+    // Due by this cadence only if none of those rounds counted as a try.
+    core.set_status_cadence(OUT_UNTRACKED, 3_000);
+    let round = asked_after(&mut core, 700, Some(untold()));
     assert_eq!(round.late.len(), 1, "asked at its time: {:?}", round.late);
+    let (decided, effects, results) = before;
+    assert_eq!(
+        repeat_asks(&core),
+        (decided + 1, effects + 1, results + 1),
+        "its decision, its effect and its result"
+    );
+    let round = asked_after(&mut core, 3_000, Some(Behaviour::default()));
+    assert_eq!(round.late.len(), 1, "{:?}", round.late);
     settled_is_reported_and_confirmed(core, order, deposit);
 }
 
@@ -4215,18 +4256,59 @@ fn a_late_answer_not_yet_kept_is_not_replaced() {
     assert_eq!(core.operations_received(OUT_UNTRACKED), received + 1);
 }
 
-/// A final refusal decides: it isn't asked again.
+/// A final refusal decides: it isn't asked again, and Core writes nothing for a repeat that wouldn't run.
 // verifies: REQ-ORD-1, INV-8
 #[test]
 fn a_final_refusal_is_not_asked_again() {
     let (mut core, _, _) = carried_out_again(ran_unanswered(), Behaviour::act(Act::Refuse));
     core.set_status_cadence(OUT_UNTRACKED, 10);
-    let round = asked_after(&mut core, 100_000, None);
-    assert!(round.late.is_empty(), "{:?}", round.late);
-    let sent = repeats(&core);
-    assert!(
-        sent > 1,
-        "Core still tries, and the platform runs nothing: {sent}"
+    let asks = repeat_asks(&core);
+    for _ in 0..3 {
+        let round = asked_after(&mut core, 100_000, None);
+        assert!(round.late.is_empty(), "{:?}", round.late);
+    }
+    assert_eq!(
+        repeat_asks(&core),
+        asks,
+        "no entry after an answer that decides"
+    );
+}
+
+/// While a late answer waits for Core to keep it the platform runs no repeat, so Core writes none.
+// verifies: NFR-6, AC-5
+#[test]
+fn no_repeat_is_written_while_a_late_answer_is_not_kept() {
+    let (mut core, order, deposit) = left_unknown_by_its_word();
+    core.set_status_cadence(OUT_UNTRACKED, 10);
+    let transaction = {
+        use rutent_core_orch::schedule::Ports as _;
+        core.ports()
+            .segments()
+            .sent(&order, &deposit)
+            .expect("sent")
+            .0
+            .as_str()
+            .to_owned()
+    };
+    core.world().script_for(OUT_UNTRACKED, "deposit", untold());
+    core.fleet_mut()
+        .platform
+        .repeat_operation(OUT_UNTRACKED, &transaction);
+    let asks = repeat_asks(&core);
+    let round = asked_after(&mut core, 20, None);
+    assert_eq!(
+        round.late.len(),
+        1,
+        "the held answer, kept: {:?}",
+        round.late
+    );
+    assert_eq!(repeat_asks(&core), asks, "no entry while it wasn't kept");
+    let round = asked_after(&mut core, 20, Some(untold()));
+    assert_eq!(round.late.len(), 1, "{:?}", round.late);
+    assert_eq!(
+        repeat_asks(&core),
+        (asks.0 + 1, asks.1 + 1, asks.2 + 1),
+        "then asked once"
     );
 }
 
