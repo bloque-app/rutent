@@ -253,7 +253,7 @@ pub struct Readers {
     sources: RefCell<VecDeque<SocketAddr>>,
     /// How many questions in a row Core's last ones to each network's reader came back unreadable, reset to 0 by any
     /// readable one, for the host's metrics (`LAUNCH-ALARMS` (b)). A network never asked has no entry.
-    streaks: RefCell<BTreeMap<String, u32>>,
+    streaks: RefCell<BTreeMap<String, (u32, Option<String>)>>,
 }
 
 /// What Core knows of one listed network's reader for the host's metrics (`LAUNCH-ALARMS` (b)).
@@ -271,7 +271,18 @@ pub struct ReaderSignal {
 }
 
 /// Counts one question's result into a network's run of unreadable answers and its last reason.
-fn counted(_run: &mut (u32, Option<String>), _result: &Result<Answered, Unreadable>) {}
+fn counted(run: &mut (u32, Option<String>), result: &Result<Answered, Unreadable>) {
+    *run = match result {
+        Ok(_) => (0, None),
+        Err(why) => (
+            run.0.saturating_add(1),
+            Some(match why {
+                Unreadable::Reader(label) => label.as_str().to_owned(),
+                other => other.token().to_owned(),
+            }),
+        ),
+    };
+}
 
 /// How long the re-check waits after a network's first failed attempt, in seconds; each failure after doubles the wait
 /// up to [`RECHECK_AT_MOST`] (`T-030-17`).
@@ -861,12 +872,7 @@ impl Readers {
         }
         let result = self.ask_listed(network, listing, asked, clock);
         let mut streaks = self.streaks.borrow_mut();
-        let streak = streaks.entry(network.to_owned()).or_insert(0);
-        *streak = if result.is_ok() {
-            0
-        } else {
-            streak.saturating_add(1)
-        };
+        counted(streaks.entry(network.to_owned()).or_default(), &result);
         result
     }
 
@@ -886,10 +892,11 @@ impl Readers {
                         last_unreadable: None,
                     }
                 } else {
+                    let (streak, last_unreadable) = streaks.get(network)?.clone();
                     ReaderSignal {
                         started: true,
-                        streak: *streaks.get(network)?,
-                        last_unreadable: None,
+                        streak,
+                        last_unreadable,
                     }
                 };
                 Some((network.clone(), signal))

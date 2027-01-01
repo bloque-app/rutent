@@ -45,6 +45,7 @@ The figures behind them: `rutent_tick_length_seconds`, `rutent_tick_bound_second
 `rutent_evidence_missing_statements`, `rutent_evidence_refused_erasures`, `rutent_evidence_unsettled_erasures`,
 `rutent_checkpoints_unpublished`, `rutent_checkpoint_publication_lag_seconds`, `rutent_checkpoint_publication_bound_seconds`,
 `rutent_reader_last_answer_readable{network}` and `rutent_reader_unreadable_streak{network}` (gauges; a started network not asked yet has none),
+`rutent_reader_last_unreadable_reason{network,reason}` (1 under the reason of the last answer while it is unreadable),
 `rutent_state_journal_records` and `rutent_state_journal_records_bound` (only where the settings name a journal),
 and `rutent_reader_recheck_attempts_total{network}`, a counter of the times the core host asked a network's reader the
 start-up check again (`T-030-17`); it fires no alert.

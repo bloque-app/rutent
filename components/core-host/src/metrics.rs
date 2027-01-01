@@ -305,6 +305,19 @@ impl Snapshot {
                     reader.streak
                 );
             }
+            let _ = writeln!(
+                out,
+                "# HELP rutent_reader_last_unreadable_reason 1 under the reason of the network's last answer while it was unreadable."
+            );
+            let _ = writeln!(out, "# TYPE rutent_reader_last_unreadable_reason gauge");
+            for (network, reader) in &self.reader_signals {
+                if let Some(reason) = &reader.last_unreadable {
+                    let _ = writeln!(
+                        out,
+                        "rutent_reader_last_unreadable_reason{{network=\"{network}\",reason=\"{reason}\"}} 1"
+                    );
+                }
+            }
         }
         if !self.reader_recheck_attempts.is_empty() {
             let _ = writeln!(
