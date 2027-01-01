@@ -194,9 +194,11 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
     or failed answer is kept. Core writes, with the report and again with its confirmation: `the provider refused a
     repeat: that doesn't say what became of the original`. Before confirming such a report, check what became of the
     original; where the value may have moved, **stop and escalate**.
-  - If the provider has answered settled since, confirming the failed report answers `not_done`:
-    `its provider has since answered: decline this report`. After the report is declined, the `done` is reported by
-    itself. Decline it with `decline_segment_outcome`: the body of `confirm_segment_outcome`, naming the same report, on another maker's statement, by a login permitted `DeclineOutcome` that is neither the mover nor the segment's provider.
+- **A failed report is never confirmed while the move's own provider says it settled**, whatever the report rests on:
+  confirming it answers `not_done`: `its provider has since answered: decline this report`. Decline it with
+  `decline_segment_outcome`: the body of `confirm_segment_outcome`, naming the same report, on another maker's
+  statement, by a login permitted `DeclineOutcome` that is neither the mover nor the segment's provider. The `done` is
+  then reported by itself.
 - **Who may call it.** An operator login, listed in the register of actors, that holds `ConfirmOutcome` for that login.
   The confirmer is another actor than the mover (another party and another login) and than the segment's provider (not
   the provider's module, and not an actor of the party that publishes it).
