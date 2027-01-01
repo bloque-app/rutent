@@ -75,19 +75,47 @@ pub struct Logged {
     pub parent: String,
     /// The runtime's `spec_version` at it.
     pub spec_version: u32,
-    /// Its signed extrinsics.
-    pub signed: Vec<Signed>,
+    /// Its extrinsics that are kept.
+    pub extrinsics: Vec<Extrinsic>,
     /// Its transfers, in the network's order.
     pub transfers: Vec<Transfer>,
 }
 
-/// A signed extrinsic of a block.
+/// What an extrinsic's version byte says it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtrinsicKind {
+    /// Signed: its signature is part of its preamble.
+    Signed,
+    /// General: authorised by its transaction extensions.
+    General,
+    /// Any other: a bare extrinsic, or a byte this reader doesn't know.
+    Other,
+}
+
+/// The dispatch class an extrinsic's outcome event states.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// A normal one.
+    Normal,
+    /// An operational one.
+    Operational,
+    /// A mandatory one: an inherent's.
+    Mandatory,
+    /// No outcome event said.
+    Unseen,
+}
+
+/// An extrinsic of a block, as the log keeps it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Signed {
+pub struct Extrinsic {
     /// Its index among the block's extrinsics.
     pub index: u32,
     /// Its hash.
     pub hash: String,
+    /// Its kind.
+    pub kind: ExtrinsicKind,
+    /// Its dispatch class.
+    pub class: Class,
     /// The error it failed with, as the runtime encodes it; `None` if it succeeded.
     pub error: Option<Vec<u8>>,
 }
@@ -210,7 +238,7 @@ impl Stored {
             })
             .collect::<Option<Vec<_>>>()?;
         let signed = block
-            .signed
+            .extrinsics
             .iter()
             .map(|s| {
                 Some(StoredSigned {
@@ -261,12 +289,14 @@ impl Stored {
             hash: hex(&self.hash),
             parent: hex(&self.parent),
             spec_version: self.spec_version,
-            signed: self
+            extrinsics: self
                 .signed
                 .into_iter()
-                .map(|s| Signed {
+                .map(|s| Extrinsic {
                     index: s.index,
                     hash: hex(&s.hash),
+                    kind: ExtrinsicKind::Signed,
+                    class: Class::Unseen,
                     error: s.error,
                 })
                 .collect(),

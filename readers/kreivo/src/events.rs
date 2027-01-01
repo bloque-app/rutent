@@ -28,7 +28,7 @@ use scale_info::{PortableRegistry, TypeDef};
 use scale_value::{Composite, Primitive, Value, ValueDef};
 
 use crate::address;
-use crate::blocklog::Signed;
+use crate::blocklog::{Class, Extrinsic, ExtrinsicKind};
 use crate::movement::{Kind, Transfer, movement_id};
 use crate::pins::sha256_hex;
 
@@ -55,8 +55,8 @@ impl std::error::Error for Error {}
 /// What is read of one block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decoded {
-    /// Its signed extrinsics.
-    pub signed: Vec<Signed>,
+    /// Its extrinsics that are kept.
+    pub extrinsics: Vec<Extrinsic>,
     /// Its transfers, in the network's order.
     pub transfers: Vec<Transfer>,
 }
@@ -257,14 +257,16 @@ impl Layout {
             ));
         }
         Ok(Decoded {
-            signed: extrinsics
+            extrinsics: extrinsics
                 .iter()
                 .zip(failed)
                 .zip(0u32..)
                 .filter(|((bytes, _), _)| is_signed(bytes))
-                .map(|((bytes, error), index)| Signed {
+                .map(|((bytes, error), index)| Extrinsic {
                     index,
                     hash: transaction_hash(bytes),
+                    kind: ExtrinsicKind::Signed,
+                    class: Class::Unseen,
                     error,
                 })
                 .collect(),

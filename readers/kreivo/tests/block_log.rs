@@ -4,7 +4,7 @@
 
 mod common;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,7 +22,7 @@ use rutent_contracts::reader::{
 use rutent_contracts::router_api::{Amount, Id, Timestamp, Version};
 use rutent_reader_host::config::LightClientRule;
 use rutent_reader_host::wire::{FromReader, ToReader, read_frame, write_frame};
-use rutent_reader_kreivo::blocklog::{Log, Logged, Signed};
+use rutent_reader_kreivo::blocklog::{Class, Extrinsic, ExtrinsicKind, Log, Logged};
 use rutent_reader_kreivo::events::transaction_hash;
 use rutent_reader_kreivo::pins;
 use rutent_reader_kreivo::serve::{Settings, serve};
@@ -43,6 +43,10 @@ struct World {
     quiet: HashSet<u64>,
     /// Blocks whose signed extrinsic fails (and so moves nothing).
     failing: HashSet<u64>,
+    /// The version byte of a block's second extrinsic, where it is not the signed one of version 4.
+    versions: HashMap<u64, u8>,
+    /// Blocks whose second extrinsic is of the mandatory class.
+    mandatory: HashSet<u64>,
     /// Every block given, in order.
     fetched: Vec<u64>,
 }
@@ -92,6 +96,19 @@ fn record(extrinsic: u32, event: Vec<u8>) -> Vec<u8> {
     out
 }
 
+/// The dispatch classes, as the runtime encodes them.
+const NORMAL: u8 = 0;
+const MANDATORY: u8 = 2;
+
+/// `System.ExtrinsicSuccess` of the given class, paying its fee.
+fn extrinsic_success(class: u8) -> Vec<u8> {
+    let mut out = vec![0, 0];
+    out.extend(Compact(1u64).encode());
+    out.extend(Compact(1u64).encode());
+    out.extend([class, 0]);
+    out
+}
+
 /// `System.ExtrinsicFailed`, with `DispatchError::Other`, the normal class, paying its fee.
 fn extrinsic_failed() -> Vec<u8> {
     let mut out = vec![0, 1, 0];
@@ -111,7 +128,7 @@ fn extrinsic(version: u8, number: u64, branch: u8) -> Vec<u8> {
 }
 
 fn inherent(number: u64) -> Vec<u8> {
-    extrinsic(0x04, number, 0)
+    extrinsic(0x05, number, 0)
 }
 
 fn signed(number: u64) -> Vec<u8> {
@@ -157,17 +174,34 @@ impl Node for Chain {
         let mut records = vec![record(1, created(101, 1, 1))];
         if world.failing.contains(&number) {
             records.push(record(1, extrinsic_failed()));
-        } else if !world.quiet.contains(&number) {
-            let to = (number % 200) as u8;
-            records.push(record(1, transferred(101, 1, to, u128::from(number))));
+        } else {
+            if !world.quiet.contains(&number) {
+                let to = (number % 200) as u8;
+                records.push(record(1, transferred(101, 1, to, u128::from(number))));
+            }
+            let class = if world.mandatory.contains(&number) {
+                MANDATORY
+            } else {
+                NORMAL
+            };
+            records.push(record(1, extrinsic_success(class)));
         }
+        // The inherent's, after, so that the ids of the events above don't move.
+        records.push(record(0, extrinsic_success(MANDATORY)));
         let mut events = Compact(records.len() as u32).encode();
         events.extend(records.concat());
         let branch = world.branch(number);
         Ok(Block {
             number,
             parent: world.hash(number.wrapping_sub(1)),
-            extrinsics: vec![inherent(number), extrinsic(0x84, number, branch)],
+            extrinsics: vec![
+                inherent(number),
+                extrinsic(
+                    world.versions.get(&number).copied().unwrap_or(0x84),
+                    number,
+                    branch,
+                ),
+            ],
             events,
         })
     }
@@ -542,7 +576,7 @@ fn a_transaction_in_a_block_the_log_does_not_hold_is_history_unavailable() {
 
 // verifies: DEC-28
 #[test]
-fn a_signed_transaction_held_that_moved_nothing_is_no_movement_and_an_inherent_is_not_kept() {
+fn a_held_transaction_that_moved_nothing_is_no_movement_and_an_inherent_is_not_kept() {
     let (dir, chain) = (Dir::new(), chain_at(500));
     chain.0.lock().unwrap().quiet.insert(310);
     read_to_500(&dir, &chain);
@@ -851,7 +885,7 @@ fn logged(number: u64) -> Logged {
         hash: format!("0x{number:064x}"),
         parent: format!("0x{:064x}", number - 1),
         spec_version: 1,
-        signed: Vec::new(),
+        extrinsics: Vec::new(),
         transfers: Vec::new(),
     }
 }
@@ -872,7 +906,7 @@ fn a_file_whose_every_block_is_past_retention_is_deleted_whole() {
 
 // verifies: DEC-28
 #[test]
-fn a_record_keeps_its_runtime_and_each_signed_extrinsics_index_and_outcome() {
+fn a_record_keeps_its_runtime_and_each_extrinsics_index_kind_class_and_outcome() {
     let (dir, chain) = (Dir::new(), chain_at(500));
     chain.0.lock().unwrap().failing.insert(499);
     let mut reader = Reader::start(&dir, &chain);
@@ -884,12 +918,117 @@ fn a_record_keeps_its_runtime_and_each_signed_extrinsics_index_and_outcome() {
         let block = log.block(number).unwrap().unwrap();
         assert_eq!(block.spec_version, pinned_spec());
         assert_eq!(
-            block.signed,
-            [Signed {
+            block.extrinsics,
+            [Extrinsic {
                 index: 1,
                 hash: transaction_hash(&signed(number)),
+                kind: ExtrinsicKind::Signed,
+                class: Class::Normal,
                 error,
             }]
         );
     }
+}
+
+/// A reader over blocks 451 to 500 whose second extrinsics are as `adjust` makes them, and then its log.
+fn logged_after(adjust: impl FnOnce(&mut World), ask: impl FnOnce(&mut Reader)) -> (Dir, Log) {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    adjust(&mut chain.0.lock().unwrap());
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    ask(&mut reader);
+    reader.stop();
+    let log = Log::open(&dir.0).unwrap();
+    (dir, log)
+}
+
+/// The kept entry of block `number`'s second extrinsic, of version byte `version`.
+fn entry(log: &Log, number: u64, version: u8) -> (ExtrinsicKind, Class) {
+    let block = log.block(number).unwrap().unwrap();
+    let [kept] = block.extrinsics.as_slice() else {
+        panic!("not one entry: {:?}", block.extrinsics);
+    };
+    assert_eq!(kept.index, 1);
+    assert_eq!(kept.hash, transaction_hash(&extrinsic(version, number, 0)));
+    (kept.kind, kept.class)
+}
+
+// verifies: DEC-28
+#[test]
+fn a_general_extrinsic_of_version_five_is_kept_and_answered() {
+    let (_dir, log) = logged_after(
+        |world| {
+            world.versions.insert(500, 0x45);
+        },
+        |reader| {
+            let report = report_of(extrinsic(0x45, 500, 0));
+            assert_eq!(tied(&reader.ask(report)), "500-1-1");
+        },
+    );
+    assert_eq!(
+        entry(&log, 500, 0x45),
+        (ExtrinsicKind::General, Class::Normal)
+    );
+    assert_eq!(
+        entry(&log, 499, 0x84),
+        (ExtrinsicKind::Signed, Class::Normal)
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_mandatory_extrinsic_with_an_assets_transfer_is_kept() {
+    let (_dir, log) = logged_after(
+        |world| {
+            world.versions.insert(500, 0x05);
+            world.mandatory.insert(500);
+        },
+        |_| {},
+    );
+    assert_eq!(
+        entry(&log, 500, 0x05),
+        (ExtrinsicKind::Other, Class::Mandatory)
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_bare_extrinsic_that_is_not_mandatory_is_kept_and_a_mandatory_one_without_a_transfer_is_not() {
+    let (_dir, log) = logged_after(
+        |world| {
+            world.versions.insert(500, 0x05);
+            world.quiet.insert(500);
+            world.versions.insert(499, 0x05);
+            world.quiet.insert(499);
+            world.mandatory.insert(499);
+        },
+        |reader| {
+            assert!(none(&reader.ask(report_of(extrinsic(0x05, 500, 0)))));
+        },
+    );
+    assert_eq!(
+        entry(&log, 500, 0x05),
+        (ExtrinsicKind::Other, Class::Normal)
+    );
+    assert!(log.block(499).unwrap().unwrap().extrinsics.is_empty());
+}
+
+// verifies: DEC-28
+#[test]
+fn a_version_byte_this_reader_does_not_know_is_kept_as_other_and_its_block_is_read() {
+    let (_dir, log) = logged_after(
+        |world| {
+            world.versions.insert(500, 0xC7);
+            world.quiet.insert(500);
+            world.mandatory.insert(500);
+        },
+        |reader| {
+            assert!(none(&reader.ask(report_of(extrinsic(0xC7, 500, 0)))));
+        },
+    );
+    assert_eq!(
+        entry(&log, 500, 0xC7),
+        (ExtrinsicKind::Other, Class::Mandatory)
+    );
+    assert_eq!(log.runs(), [(451, 500)]);
 }

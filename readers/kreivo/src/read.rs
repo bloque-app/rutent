@@ -259,7 +259,7 @@ impl Chain {
             hash: hash.to_owned(),
             parent: block.parent,
             spec_version: spec,
-            signed: decoded.signed,
+            extrinsics: decoded.extrinsics,
             transfers: decoded.transfers,
         };
         if let Some(Err(fault)) = self.blocks.as_mut().map(|log| log.append(&kept)) {
