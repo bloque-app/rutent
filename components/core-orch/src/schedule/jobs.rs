@@ -57,8 +57,8 @@ use crate::notice::{NoticeKey, Notices, Transport};
 use crate::recalc::{Parts as RecalcParts, Recalculations};
 use crate::reversal::{At, Moving, Parts as ReversalParts, ReversalError, Reversals};
 use crate::segments::{
-    Balance, BalanceRead, ConfirmedDone, GradingOutcome, Landings, Late as Answer, Live,
-    Parts as SegmentParts, REFUSED_REPEAT, RaiseDesk, RepeatOf, Repeated, Says, Segments,
+    ALSO_FAILED, Balance, BalanceRead, ConfirmedDone, GradingOutcome, Landings, Late as Answer,
+    Live, Parts as SegmentParts, REFUSED_REPEAT, RaiseDesk, RepeatOf, Repeated, Says, Segments,
     UnbuiltPair,
 };
 use crate::snapshot::Clock;
@@ -983,6 +983,14 @@ impl Jobs<'_> {
             .into_iter()
             .find(|(_, kept)| *kept == Some(answer))
             .map(|(bytes, _)| bytes.to_vec())?;
+        // A provider that also said failed settles nothing with no second actor: the move waits for the stuck path.
+        let failed = read_kept(self.ports, &one.order, &one.segment)
+            .iter()
+            .any(|word| word.says == Says::Failed);
+        if failed {
+            self.ports.fed();
+            return None;
+        }
         let actors = self.ports.actors();
         let history = self.ports.history();
         let entry = record_entry(&history, &started.record);
@@ -1042,9 +1050,14 @@ impl Jobs<'_> {
         let answered = judged
             .iter()
             .any(|late| matches!(late.says, Says::Settled | Says::Failed));
+        // No failed is reported while a settled of the move is kept, whichever was kept first: nothing of the move is
+        // closed as not having happened on a word the provider also says the opposite of.
+        let settled = judged.iter().any(|late| late.says == Says::Settled);
+        let both = answered_both_ways(judged.iter().map(|late| late.says));
         let mut reported = Vec::new();
         for late in judged {
             let outcome = match late.says {
+                Says::Failed if settled => continue,
                 Says::Failed => Resolved::Failed,
                 Says::Settled => Resolved::Done,
                 // A refusal says nothing of the move, and nothing settles on it: it is still put before a second
@@ -1077,7 +1090,9 @@ impl Jobs<'_> {
             reported.push(Reported {
                 unknown: one.clone(),
                 statement: late.receipt.clone(),
-                warning: late.refused.then_some(REFUSED_REPEAT),
+                warning: both
+                    .then_some(ALSO_FAILED)
+                    .or(late.refused.then_some(REFUSED_REPEAT)),
                 taken: taken
                     .map_err(|why| format!("{why:?}"))
                     .and_then(|moved| match moved {
@@ -1130,22 +1145,78 @@ fn judged_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<Answer> {
     judged
 }
 
-/// Whether the report resting on the statement kept at `evidence` rests on its provider's refusal.
-fn rests_on_a_refusal(judged: &[Answer], evidence: &Receipt) -> bool {
-    judged
-        .iter()
-        .any(|late| late.refused && late.receipt == *evidence)
+/// One statement kept of a move, as it is judged now.
+struct KeptSays {
+    says: Says,
+    /// A final refusal.
+    refused: bool,
+    receipt: Option<Receipt>,
 }
 
-/// What is shown of the report of `segment` of `order` resting on the statement kept at `evidence`: the warning where
-/// that statement is its provider's refusal ([`REFUSED_REPEAT`]).
+/// What every statement kept of the move of `segment` of `order` left unknown says, in the order kept, with nothing of
+/// any taken ([`Segments::says_of`]): [`judged_kept`] takes each again, which hands the payer what an old one carried.
+fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
+    let Some(started) = ports.intake().started(order).cloned() else {
+        return Vec::new();
+    };
+    let Some(placed) = started.placed(segment) else {
+        return Vec::new();
+    };
+    let kept: Vec<(Vec<u8>, Option<Receipt>)> = ports
+        .reversals()
+        .kept_statement_receipts(order, segment)
+        .into_iter()
+        .map(|(bytes, receipt)| (bytes.to_vec(), receipt.cloned()))
+        .collect();
+    let actors = ports.actors();
+    // The view ends with this block, as in `judged_kept`.
+    let entry = {
+        let history = ports.history();
+        record_entry(&history, &started.record)
+    };
+    let live = started.live(order, &placed, &actors, entry.as_ref());
+    let mut words = Vec::new();
+    ports.with_segments(&mut |segments, parts| {
+        words = kept
+            .iter()
+            .filter_map(|(bytes, receipt)| {
+                let (says, refused) = segments.says_of(parts, &live, segment, bytes)?;
+                Some(KeptSays {
+                    says,
+                    refused,
+                    receipt: receipt.clone(),
+                })
+            })
+            .collect();
+    });
+    words
+}
+
+/// Whether the move's provider has said both `settled` and `failed` of it.
+fn answered_both_ways(said: impl Iterator<Item = Says> + Clone) -> bool {
+    said.clone().any(|says| says == Says::Settled) && said.clone().any(|says| says == Says::Failed)
+}
+
+/// Whether the report resting on the statement kept at `evidence` rests on its provider's refusal.
+fn rests_on_a_refusal(words: &[KeptSays], evidence: &Receipt) -> bool {
+    words
+        .iter()
+        .any(|word| word.refused && word.receipt.as_ref() == Some(evidence))
+}
+
+/// What is shown of the report of `segment` of `order` resting on the statement kept at `evidence`: that its provider
+/// answered both ways ([`ALSO_FAILED`]), or else that the statement is its provider's refusal ([`REFUSED_REPEAT`]).
 pub fn report_warning(
     ports: &mut dyn Ports,
     order: &Id,
     segment: &Id,
     evidence: &Receipt,
 ) -> Option<&'static str> {
-    rests_on_a_refusal(&judged_kept(ports, order, segment), evidence).then_some(REFUSED_REPEAT)
+    let words = read_kept(ports, order, segment);
+    if answered_both_ways(words.iter().map(|word| word.says)) {
+        return Some(ALSO_FAILED);
+    }
+    rests_on_a_refusal(&words, evidence).then_some(REFUSED_REPEAT)
 }
 
 /// Why a mover's reported failure wasn't confirmed.
@@ -1205,12 +1276,12 @@ pub fn confirm_reported_outcome(
     // No failed is confirmed while the segment's own provider says it settled, whatever the report rests on. A failed
     // naming the settled answer itself is no report Core made, and is refused as such below.
     if report.outcome == Resolved::Failed {
-        let judged = judged_kept(ports, order, segment);
-        let settled = |late: &Answer| late.says == Says::Settled;
-        if judged.iter().any(settled)
-            && !judged
+        let words = read_kept(ports, order, segment);
+        let settled = |word: &KeptSays| word.says == Says::Settled;
+        if words.iter().any(settled)
+            && !words
                 .iter()
-                .any(|late| settled(late) && late.receipt == *report.evidence)
+                .any(|word| settled(word) && word.receipt.as_ref() == Some(report.evidence))
         {
             return Err(NotConfirmed::ProviderAnsweredSince(ANSWERED_SINCE));
         }
@@ -1903,12 +1974,29 @@ impl Duties for Jobs<'_> {
         watched
     }
 
-    fn report_kept_answers(&mut self) -> Vec<Reported> {
+    fn report_kept_answers(&mut self) -> (Vec<Reported>, Vec<Unknown>) {
         let mut reported = Vec::new();
+        let mut contradicted = Vec::new();
         for one in self.unknown_segments() {
+            // Two answers take two statements: a move with fewer is judged only where it is reported.
+            let kept = self
+                .ports
+                .reversals()
+                .kept_statement_receipts(&one.order, &one.segment)
+                .len();
+            if kept > 1
+                && answered_both_ways(
+                    read_kept(self.ports, &one.order, &one.segment)
+                        .iter()
+                        .map(|word| word.says),
+                )
+            {
+                contradicted.push(one.clone());
+            }
             reported.extend(self.report_kept_for(&one));
         }
-        reported
+        self.ports.fed();
+        (reported, contradicted)
     }
 
     fn end_expired(&mut self) -> Vec<Id> {
