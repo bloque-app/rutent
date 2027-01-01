@@ -258,6 +258,11 @@ pub fn spec_version_through(ask: &mut Ask, hash: &str) -> Result<u32, String> {
         .ok_or_else(|| "the runtime version has no spec version".to_owned())
 }
 
+/// [`Node::last_runtime_upgrade`] through `ask`.
+pub fn last_runtime_upgrade_through(_ask: &mut Ask, _hash: &str) -> Result<u32, String> {
+    Err("not read".to_owned())
+}
+
 /// [`Node::block`] through `ask`.
 pub fn block_through(ask: &mut Ask, hash: &str) -> Result<Block, String> {
     let block = ask("chain_getBlock", json!([hash]))?;

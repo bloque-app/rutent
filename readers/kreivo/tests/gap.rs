@@ -14,6 +14,7 @@ use rutent_contracts::provider_role::PublicTransaction;
 use rutent_contracts::reader::{Answered, Asked};
 use rutent_contracts::router_api::{Amount, Id};
 use rutent_reader_kreivo::blocklog::{Fault, Log, Logged};
+use rutent_reader_kreivo::client::last_runtime_upgrade_through;
 use rutent_reader_kreivo::events::{Layout, transaction_hash};
 use rutent_reader_kreivo::filler::{Filler, Step};
 use rutent_reader_kreivo::history::{Archive, Call, Pacer, Reply};
@@ -1014,4 +1015,23 @@ fn history_unavailable_answers_by_itself_when_the_source_returns() {
         matches!(&answered, Answered::MovementOf { movement: Some(t), .. } if t.id.as_str() == "10-1-1"),
         "{answered:?}"
     );
+}
+
+// verifies: DEC-28
+#[test]
+fn the_light_client_reads_the_runtime_that_ran_a_block_from_its_last_runtime_upgrade() {
+    let mut asked = Vec::new();
+    let mut ask = |method: &str, params: Value| {
+        asked.push((method.to_owned(), params));
+        Ok(json!(hex(&upgrade_value(135))))
+    };
+    assert_eq!(last_runtime_upgrade_through(&mut ask, "0xab"), Ok(135));
+    assert_eq!(
+        asked,
+        [(
+            "state_getStorage".to_owned(),
+            json!([format!("0x{UPGRADE_KEY}"), "0xab"])
+        )]
+    );
+    assert!(last_runtime_upgrade_through(&mut |_, _| Ok(Value::Null), "0xab").is_err());
 }
