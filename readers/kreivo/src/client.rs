@@ -9,6 +9,7 @@
 use std::num::NonZero;
 use std::time::Duration;
 
+use parity_scale_codec::Decode;
 use serde_json::{Value, json};
 use smoldot_light::{AddChainConfig, AddChainConfigJsonRpc, ChainId, Client, JsonRpcResponses};
 
@@ -259,8 +260,19 @@ pub fn spec_version_through(ask: &mut Ask, hash: &str) -> Result<u32, String> {
 }
 
 /// [`Node::last_runtime_upgrade`] through `ask`.
-pub fn last_runtime_upgrade_through(_ask: &mut Ask, _hash: &str) -> Result<u32, String> {
-    Err("not read".to_owned())
+pub fn last_runtime_upgrade_through(ask: &mut Ask, hash: &str) -> Result<u32, String> {
+    let value = ask(
+        "state_getStorage",
+        json!([crate::filler::UPGRADE_KEY, hash]),
+    )?;
+    let value = from_hex(
+        value
+            .as_str()
+            .ok_or_else(|| format!("the client has no last runtime upgrade of block {hash}"))?,
+    )?;
+    parity_scale_codec::Compact::<u32>::decode(&mut &value[..])
+        .map(|version| version.0)
+        .map_err(|_| "the last runtime upgrade does not read".to_owned())
 }
 
 /// [`Node::block`] through `ask`.
@@ -351,6 +363,10 @@ impl Node for LightNode {
 
     fn spec_version(&mut self, hash: &str) -> Result<u32, String> {
         spec_version_through(&mut |method, params| self.call(method, params), hash)
+    }
+
+    fn last_runtime_upgrade(&mut self, hash: &str) -> Result<u32, String> {
+        last_runtime_upgrade_through(&mut |method, params| self.call(method, params), hash)
     }
 
     fn block(&mut self, hash: &str) -> Result<Block, String> {
