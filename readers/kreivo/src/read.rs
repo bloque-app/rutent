@@ -62,6 +62,23 @@ pub const GAP_LONG: Duration = Duration::from_secs(3600);
 /// The file, in the log's directory, that holds when the gap open now was first seen, in seconds since the epoch.
 const GAP_SINCE: &str = "gap.since";
 
+/// What a test has the filler do where it may: between two takings of the log's lock by the thread that answers.
+#[cfg(test)]
+mod released {
+    use std::cell::RefCell;
+
+    thread_local! {
+        pub static NEXT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Runs what is set, once.
+    pub fn run() {
+        if let Some(next) = NEXT.with(|n| n.borrow_mut().take()) {
+            next();
+        }
+    }
+}
+
 fn locked(log: &Mutex<Log>) -> MutexGuard<'_, Log> {
     log.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -219,7 +236,10 @@ impl Chain {
 
     /// Runs `f` on the log, if one is open.
     fn on_log<R>(&self, f: impl FnOnce(&mut Log) -> R) -> Option<R> {
-        self.blocks.as_deref().map(|log| f(&mut locked(log)))
+        let done = self.blocks.as_deref().map(|log| f(&mut locked(log)));
+        #[cfg(test)]
+        released::run();
+        done
     }
 
     /// Notes since when the log has lacked blocks, and keeps it beside the log.
@@ -751,22 +771,21 @@ impl Chain {
     /// What the transaction `hash` did, from the log's record of its block. A hash two extrinsics have is never read;
     /// while a block is missing, one no block held has is not "not seen", and a failure is not final.
     fn read_of(&mut self, hash: &str) -> Answered {
-        let found = match self.on_log(|log| log.included(hash)) {
-            Some(Ok(found)) => found,
+        // One taking of the log: the filler can't close a gap between what was found and what is said to be missing.
+        let seen = match self.on_log(|log| log.snapshot(hash)) {
+            Some(Ok(seen)) => seen,
             Some(Err(fault)) => return unreadable(self.unread(&fault)),
             // With no log, nothing of an extrinsic is kept.
             None => return unreadable("history_unavailable"),
         };
-        let read = match found.as_slice() {
-            [] => {
-                let range = self.on_log(|log| log.floor().zip(log.highest())).flatten();
-                match range {
-                    Some((from, to)) if !self.has_gap() => Reading::NotSeen { from, to },
-                    _ => return unreadable(self.history_label()),
-                }
-            }
+        let missing = self.window_gap() || seen.has_gap;
+        let read = match seen.included.as_slice() {
+            [] => match seen.floor.zip(seen.highest) {
+                Some((from, to)) if !missing => Reading::NotSeen { from, to },
+                _ => return unreadable(self.history_label()),
+            },
             // A block missing may hold the same hash having succeeded.
-            [(_, extrinsic)] if extrinsic.error.is_some() && self.has_gap() => {
+            [(_, extrinsic)] if extrinsic.error.is_some() && missing => {
                 return unreadable(self.history_label());
             }
             [(block, extrinsic)] => match final_reading(block, extrinsic) {
@@ -780,9 +799,12 @@ impl Chain {
 
     /// Whether a block that should be held is not: the head is not reached, or there is a gap below it.
     fn has_gap(&self) -> bool {
-        !self.is_current()
-            || self.segments.len() > 1
-            || self.on_log(|log| log.has_gap()).unwrap_or(false)
+        self.window_gap() || self.on_log(|log| log.has_gap()).unwrap_or(false)
+    }
+
+    /// Whether the window itself says a block is not held: the head is not reached, or there is a gap below it.
+    fn window_gap(&self) -> bool {
+        !self.is_current() || self.segments.len() > 1
     }
 
     /// The transfers of the transaction `hash` in the blocks held, in the log or the window; `None` if no block held
@@ -909,3 +931,6 @@ fn parse_id(id: &str) -> Option<(u64, u32, u32)> {
     }
     Some((block, extrinsic, event))
 }
+
+#[cfg(test)]
+mod tests;

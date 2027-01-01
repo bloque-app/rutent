@@ -135,6 +135,20 @@ pub struct Extrinsic {
     pub error: Option<Vec<u8>>,
 }
 
+/// What the log says of a hash and of what it holds, all as of one moment. The filler appends between two takings of
+/// the log's lock, so pieces read apart could say a block is not held in a range that has since been filled.
+#[derive(Debug)]
+pub struct Snapshot {
+    /// Where the extrinsic of the hash is in the joined blocks, two entries at most.
+    pub included: Vec<(Logged, Extrinsic)>,
+    /// The block the log begins at.
+    pub floor: Option<u64>,
+    /// The highest block held.
+    pub highest: Option<u64>,
+    /// Whether a block from the floor up is missing or not joined.
+    pub has_gap: bool,
+}
+
 /// The log's top as the host's seal records it: the last record written, and what was not joined then.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mark {
@@ -1047,9 +1061,19 @@ impl Log {
         Ok(found)
     }
 
+    /// What the log says of `hash` and of what it holds, as of one moment.
+    pub fn snapshot(&self, hash: &str) -> Result<Snapshot, Fault> {
+        Ok(Snapshot {
+            included: self.included(hash)?,
+            floor: self.floor(),
+            highest: self.highest(),
+            has_gap: self.has_gap(),
+        })
+    }
+
     /// Where the extrinsic of `hash` is in the joined blocks: each block with it and its entry there, two at most,
     /// which is enough to say the hash isn't one extrinsic's.
-    pub fn included(&self, hash: &str) -> Result<Vec<(Logged, Extrinsic)>, Fault> {
+    fn included(&self, hash: &str) -> Result<Vec<(Logged, Extrinsic)>, Fault> {
         let mut found = Vec::new();
         let Some(wanted) = unhex(hash) else {
             return Ok(found);
