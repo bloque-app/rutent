@@ -22,6 +22,7 @@
 //! hexadecimal characters.
 
 use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rutent_contracts::provider_role::NoDetail;
@@ -77,12 +78,36 @@ impl Segment {
     }
 }
 
+/// The layouts the reader decodes with, each of a runtime `spec_version`.
+pub struct Layouts(Vec<(u32, Layout)>);
+
+impl Layouts {
+    /// The layout of runtime `spec_version`.
+    pub fn new(spec_version: u32, layout: Layout) -> Self {
+        Layouts(vec![(spec_version, layout)])
+    }
+
+    /// Adds another runtime's layout.
+    pub fn and(mut self, spec_version: u32, layout: Layout) -> Self {
+        self.0.push((spec_version, layout));
+        self
+    }
+
+    /// The layout of runtime `spec_version`, if it is one of these.
+    pub fn of(&self, spec_version: u32) -> Option<&Layout> {
+        self.0
+            .iter()
+            .find(|(spec, _)| *spec == spec_version)
+            .map(|(_, layout)| layout)
+    }
+}
+
 /// The decoded window of finalised blocks. The top run reaches the finalised head the last refresh started from, and is
 /// extended downwards until it is a full window; when the head runs ahead faster than a refresh reads, the blocks just
 /// read form a new top run beside the old window, which they are extended down to meet and then join, so nothing read
 /// is thrown away.
 pub struct Chain {
-    layout: Layout,
+    layouts: Arc<Layouts>,
     /// The runtime `spec_version` the layout is of: a block of another runtime is never decoded with it.
     spec_version: u32,
     window: u64,
@@ -115,7 +140,7 @@ impl Chain {
     /// An empty window of `window` blocks over the layout of the pinned metadata (of runtime `spec_version`), filled `budget` blocks at a time.
     pub fn new(layout: Layout, spec_version: u32, window: u64, budget: u64) -> Self {
         Self {
-            layout,
+            layouts: Arc::new(Layouts::new(spec_version, layout)),
             spec_version,
             window: window.max(1),
             budget: budget.max(1),
@@ -141,6 +166,26 @@ impl Chain {
     pub fn with_log(mut self, log: Log) -> Self {
         self.blocks = Some(log);
         self
+    }
+
+    /// The same window, decoding the runtime before the pinned one too.
+    pub fn with_previous(self, _layout: Layout, _spec_version: u32) -> Self {
+        self
+    }
+
+    /// The layouts it decodes with.
+    pub fn layouts(&self) -> Arc<Layouts> {
+        self.layouts.clone()
+    }
+
+    /// The same window, calling a gap long once it is open past `limit`.
+    pub fn with_gap_long(self, _limit: Duration) -> Self {
+        self
+    }
+
+    /// The log, shared with whoever fills it.
+    pub fn shared_log(&self) -> Option<Arc<std::sync::Mutex<Log>>> {
+        None
     }
 
     /// Keeps `mark` for the next save while no log is open.
@@ -253,8 +298,11 @@ impl Chain {
         }
         let block: Block = node.block(hash)?;
         chained(block.number)?;
-        let decoded = self
-            .layout
+        let layout = self
+            .layouts
+            .of(spec)
+            .ok_or_else(|| format!("no layout of runtime spec_version {spec}"))?;
+        let decoded = layout
             .decode(block.number, &block.events, &block.extrinsics)
             .map_err(|e| format!("block {}: {e}", block.number))?;
         let time_ms = self

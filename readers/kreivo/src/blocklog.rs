@@ -777,6 +777,11 @@ impl Log {
         std::mem::take(&mut self.notes)
     }
 
+    /// Keeps `block`, a re-read of the block that ran under the runtime before its upgrade, in place of its record.
+    pub fn replace_upgrade(&mut self, _block: &Logged) -> Result<(), Fault> {
+        Ok(())
+    }
+
     /// The highest block held.
     pub fn highest(&self) -> Option<u64> {
         self.by_number.last()

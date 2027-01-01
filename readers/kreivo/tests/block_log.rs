@@ -1397,3 +1397,20 @@ fn a_transfer_after_the_extrinsics_is_no_reports() {
     ));
     reader.stop();
 }
+
+// verifies: DEC-28
+#[test]
+fn a_clean_stop_saves_the_logs_top_and_the_reader_exits() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    reader.send(&ToReader::Stop);
+    let until = Instant::now() + Duration::from_secs(5);
+    while !reader.served.is_finished() && Instant::now() < until {
+        reader.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(reader.served.is_finished(), "the reader exits");
+    let state = std::fs::read_to_string(dir.0.join(STATE_FILE)).unwrap_or_default();
+    assert!(state.contains("log_top"), "the log's top is saved: {state:?}");
+}
