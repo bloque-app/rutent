@@ -122,8 +122,8 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `sim_chain_reader.rs` | 1 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `sim_providers.rs` | 16 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `sim_readers.rs` | 12 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `simulated_faults.rs` | 92 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `simulated_faults.rs` | 12 | internal | the 12 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
+| `simulated_faults.rs` | 100 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `simulated_faults.rs` | 22 | internal | the 22 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck.rs` | 65 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `stuck.rs` | 14 | internal | the 14 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `stuck_clock_restart.rs` | 3 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
@@ -171,10 +171,10 @@ call's transport is tested on the core host (`components/core-host/tests/accept_
 
 #### Internal from the start (a refused repeat)
 
-The scenarios of a refused repeat added twelve to `simulated_faults.rs` that read Core's segments, reversals or log directly, or
+The scenarios of a refused repeat added twenty-two to `simulated_faults.rs` that read Core's segments, reversals or log directly, or
 drive its platform in-process: no transport equivalent, covered in-process.
 
-- `simulated_faults.rs`: `a_late_answer_not_yet_kept_is_not_replaced`, `no_repeat_is_written_while_a_late_answer_is_not_kept`, `a_refusal_lifting_far_off_is_asked_again_after_a_day`, `a_kept_result_that_cannot_be_read_back_still_stands_against_a_failed`, `a_success_a_confirmation_named_stands_against_the_next_confirmation`, `a_success_a_confirmation_named_stands_against_the_next_one_after_a_restart`, `a_result_the_log_could_not_take_is_written_once_by_the_next_round`, `a_statement_handed_in_that_is_no_result_is_refused_and_not_kept`, `a_result_handed_in_that_names_no_transaction_is_refused_and_not_kept`, `a_badly_signed_copy_arriving_after_the_result_adds_no_entry`, `ten_copies_of_a_result_signed_again_add_one_entry`, `ten_badly_signed_copies_of_one_body_add_one_entry`
+- `simulated_faults.rs`: `a_late_answer_not_yet_kept_is_not_replaced`, `no_repeat_is_written_while_a_late_answer_is_not_kept`, `a_refusal_lifting_far_off_is_asked_again_after_a_day`, `a_kept_result_that_cannot_be_read_back_still_stands_against_a_failed`, `a_success_a_confirmation_named_stands_against_the_next_confirmation`, `a_success_a_confirmation_named_stands_against_the_next_one_after_a_restart`, `a_result_the_log_could_not_take_is_written_once_by_the_next_round`, `a_statement_handed_in_that_is_no_result_is_refused_and_not_kept`, `a_result_handed_in_that_names_no_transaction_is_refused_and_not_kept`, `a_badly_signed_copy_arriving_after_the_result_adds_no_entry`, `ten_copies_of_a_result_signed_again_add_one_entry`, `ten_badly_signed_copies_of_one_body_add_one_entry`, `a_success_written_late_holds_a_failed`, `a_success_core_verified_holds_a_failed_though_the_log_took_it_after_its_key_was_retired`, `copies_that_dont_verify_block_no_result`, `a_copy_arriving_after_the_attempt_is_spent_is_kept_beside_and_holds_a_failed`, `no_report_rests_on_an_entry_the_log_took_unverified`, `another_makers_statement_under_another_shape_is_not_read_back`, `an_unreadable_statement_of_the_provider_under_another_shape_holds_a_failed`, `a_copy_arriving_as_an_entry_is_stated_again_is_kept_beside_it`, `a_copy_arriving_while_the_first_is_unwritten_is_kept_beside_it`, `copies_signed_again_add_one_entry_beside_the_first`
 
 ### The row's named tests that wait
 
