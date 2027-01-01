@@ -791,11 +791,15 @@ impl Log {
     /// Tells an empty log the block it is to begin at.
     pub fn set_floor(&mut self, number: u64) -> Result<(), Fault> {
         if self.floor != Some(number) {
-            match fs::remove_file(self.dir.join(FLOOR)) {
+            // Written whole under another name first: the floor is never without a file.
+            let next = format!("{FLOOR}.tmp");
+            match fs::remove_file(self.dir.join(&next)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
                 _ => {}
             }
-            write_new(&self.dir, FLOOR, &number.to_string())?;
+            write_new(&self.dir, &next, &number.to_string())?;
+            fs::rename(self.dir.join(&next), self.dir.join(FLOOR))?;
+            sync_directory(&self.dir)?;
             self.floor = Some(number);
         }
         Ok(())
@@ -1063,14 +1067,17 @@ impl Log {
                     self.bottoms.insert(above, parent);
                 }
             }
+            // The floor moves up with what is deleted for age, but never past what the retention still covers: blocks
+            // not read there stay a gap. Saved first, so a stop between the two hides none.
+            let lowest = self.by_number.first();
+            let covered = self
+                .highest()
+                .map(|top| (top.saturating_add(1)).saturating_sub(self.retain));
+            if let Some(reached) = lowest.into_iter().chain(covered).min() {
+                self.set_floor(self.floor.map_or(reached, |set| set.max(reached)))?;
+            }
             fs::remove_file(self.dir.join(file_name(sequence)))?;
             self.files.pop_front();
-            // A floor that was set follows what is deleted for age: nothing below the lowest held is a gap then.
-            if let (Some(set), Some(lowest)) = (self.floor, self.by_number.first())
-                && lowest > set
-            {
-                self.set_floor(lowest)?;
-            }
         }
         Ok(())
     }
