@@ -34,11 +34,11 @@ use rutent_reader_kreivo::state::{STATE_FILE, Sealer};
 const METADATA: &[u8] = include_bytes!("fixtures/kreivo-metadata-41816076.scale");
 
 /// The runtime before the pinned one.
-const PREVIOUS_SPEC: u32 = 135;
+const PREVIOUS_SPEC: u32 = 134;
 
 /// A stand-in for the previous layout's pin: the fixture's bytes, named as the runtime before.
 const STAND_IN: Previous<'static> = Previous {
-    pin: "c964f3521dee9e1140ac3bbc6d79a9a3214080b08c99c4d9e5cfdb08b74c9778 429322 135 14",
+    pin: "c964f3521dee9e1140ac3bbc6d79a9a3214080b08c99c4d9e5cfdb08b74c9778 429322 134 14",
     metadata: METADATA,
 };
 
@@ -66,6 +66,16 @@ struct World {
     fetched: Vec<u64>,
     /// The block that applied a runtime upgrade: it and the ones below ran the previous runtime.
     upgraded_at: Option<u64>,
+    /// Real blocks, which the chain then is, the last one its head.
+    real: Vec<Real>,
+}
+
+#[derive(Clone)]
+struct Real {
+    hash: String,
+    /// The `spec_version` of the code in the block's state.
+    spec_version: u32,
+    block: Option<Block>,
 }
 
 impl World {
@@ -184,9 +194,15 @@ impl Node for Chain {
     }
     fn finalized_head(&mut self) -> Result<String, String> {
         let world = self.0.lock().unwrap();
-        Ok(world.hash(world.head))
+        Ok(match world.real.last() {
+            Some(real) => real.hash.clone(),
+            None => world.hash(world.head),
+        })
     }
     fn spec_version(&mut self, hash: &str) -> Result<u32, String> {
+        if let Some(real) = self.0.lock().unwrap().real.iter().find(|r| r.hash == hash) {
+            return Ok(real.spec_version);
+        }
         let number = u64::from_str_radix(&hash[4..], 16).map_err(|e| e.to_string())?;
         let upgraded_at = self.0.lock().unwrap().upgraded_at;
         // The code in a block's state is the one that runs the next block.
@@ -199,6 +215,14 @@ impl Node for Chain {
     /// `n % 200`'s.
     fn block(&mut self, hash: &str) -> Result<Block, String> {
         let mut world = self.0.lock().unwrap();
+        if !world.real.is_empty() {
+            return world
+                .real
+                .iter()
+                .find(|r| r.hash == hash)
+                .and_then(|r| r.block.clone())
+                .ok_or_else(|| "no such block".to_owned());
+        }
         let number = u64::from_str_radix(&hash[4..], 16).map_err(|e| e.to_string())?;
         if number > world.head || world.hash(number) != hash {
             return Err("no such block".to_owned());
@@ -1531,11 +1555,62 @@ fn the_served_reader_decodes_a_block_of_the_previous_runtime_with_its_pinned_lay
     transfer_before_an_upgrade(Some(STAND_IN));
 }
 
+/// The block Kreivo applied spec_version 136 in: it ran 134, and reports 136.
+const UPGRADE_BLOCK: u64 = 40_163_713;
+
+/// The blocks 40163712 to 40163714: a JSON list of `{ number, hash, parent_hash, spec_version, events, extrinsics }`,
+/// `spec_version` that of the code in the block's state, `events` and `extrinsics` hex, both left out of 40163712.
+const UPGRADE_BLOCKS: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/kreivo-upgrade-40163713.json"
+);
+
+fn upgrade_blocks() -> Vec<Real> {
+    let bytes = |value: &serde_json::Value| {
+        let digits = value.as_str().unwrap().strip_prefix("0x").unwrap();
+        (0..digits.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
+            .collect::<Vec<u8>>()
+    };
+    let text = std::fs::read_to_string(UPGRADE_BLOCKS).expect("the upgrade's blocks");
+    let blocks: serde_json::Value = serde_json::from_str(&text).unwrap();
+    blocks
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| Real {
+            hash: b["hash"].as_str().unwrap().to_owned(),
+            spec_version: u32::try_from(b["spec_version"].as_u64().unwrap()).unwrap(),
+            block: b["events"].is_string().then(|| Block {
+                number: b["number"].as_u64().unwrap(),
+                parent: b["parent_hash"].as_str().unwrap().to_owned(),
+                extrinsics: b["extrinsics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(bytes)
+                    .collect(),
+                events: bytes(&b["events"]),
+            }),
+        })
+        .collect()
+}
+
 // verifies: DEC-28
 #[test]
-#[ignore = "specs/previous-metadata.scale and its line in specs/METADATA.previous (spec_version 135) are not in yet"]
-fn the_compiled_previous_layout_decodes_a_block_of_the_previous_runtime() {
-    transfer_before_an_upgrade(None);
+#[ignore = "the spec_version 134 metadata (specs/previous-metadata.scale, specs/METADATA.previous) and the upgrade's blocks (tests/fixtures/kreivo-upgrade-40163713.json) are not in yet"]
+fn the_served_reader_decodes_the_real_upgrade_block_and_its_child() {
+    let (dir, chain) = (Dir::new(), chain_at(0));
+    chain.0.lock().unwrap().real = upgrade_blocks();
+    let mut reader = Reader::start_with(&dir, &chain, saves_often);
+    reader.read(1);
+    reader.stop();
+    let log = Log::open(&dir.0).unwrap();
+    // The upgrade's block is read only with the layout of 134, its child with that of 136.
+    for number in [UPGRADE_BLOCK, UPGRADE_BLOCK + 1] {
+        assert!(log.block(number).unwrap().is_some(), "block {number}");
+    }
 }
 
 // verifies: DEC-28

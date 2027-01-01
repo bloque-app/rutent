@@ -1,0 +1,6 @@
+# The runtime metadata of the runtime before the one of `METADATA`, for the blocks that runtime ran. Read at start-up,
+# with `previous-metadata.scale`: that file's bytes must be the ones the line names, or the reader refuses every
+# question with `layout_failed`. Changing either is a reviewed commit. With no line, no previous layout is pinned and
+# `previous-metadata.scale` is not read.
+#
+# sha256  length-in-bytes  spec_version  transaction_version

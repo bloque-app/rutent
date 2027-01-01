@@ -60,6 +60,41 @@ pub struct Previous<'a> {
     pub metadata: &'a [u8],
 }
 
+impl Previous<'static> {
+    /// The one compiled in: `specs/METADATA.previous` and `specs/previous-metadata.scale`.
+    pub const COMPILED: Self = Self {
+        pin: include_str!("../specs/METADATA.previous"),
+        metadata: include_bytes!("../specs/previous-metadata.scale"),
+    };
+}
+
+impl Previous<'_> {
+    /// The previous runtime's `spec_version` and its layout, built only from bytes that are the pinned ones; `None`
+    /// where no line pins one. `current` is the pinned runtime's `spec_version`.
+    fn layout(&self, current: u32) -> Result<Option<(u32, Layout)>, String> {
+        let pins = |line: &str| {
+            let line = line.trim();
+            line.is_empty() || line.starts_with('#')
+        };
+        if self.pin.lines().all(pins) {
+            return Ok(None);
+        }
+        let pin = pins::parse_metadata(self.pin).map_err(|e| e.to_string())?;
+        if pin.spec_version >= current {
+            return Err(format!(
+                "spec_version {} is not before the pinned {current}",
+                pin.spec_version
+            ));
+        }
+        if usize::try_from(pin.length) != Ok(self.metadata.len()) {
+            return Err("not the pinned length".to_owned());
+        }
+        let layout =
+            Layout::from_metadata(self.metadata, &pin.sha256).map_err(|e| e.to_string())?;
+        Ok(Some((pin.spec_version, layout)))
+    }
+}
+
 /// What the reader is run with, beyond what the host tells it.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -301,6 +336,7 @@ pub fn serve<N: Node>(
         settings,
         |expected| expected,
         Queue::default(),
+        Previous::COMPILED,
         boot,
     )
 }
@@ -311,10 +347,18 @@ pub fn serve_with_previous<N: Node>(
     input: impl Read + Send + 'static,
     output: impl Write + Send + 'static,
     settings: &Settings,
-    _previous: Previous<'_>,
+    previous: Previous<'_>,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
-    serve(input, output, settings, boot)
+    serve_inner(
+        input,
+        output,
+        settings,
+        |expected| expected,
+        Queue::default(),
+        previous,
+        boot,
+    )
 }
 
 /// [`serve`] with what the reader expects of its node adjusted first: for tests only (the `test-hooks` feature).
@@ -326,7 +370,15 @@ pub fn serve_expecting<N: Node>(
     adjust: impl FnOnce(Expected) -> Expected,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
-    serve_inner(input, output, settings, adjust, Queue::default(), boot)
+    serve_inner(
+        input,
+        output,
+        settings,
+        adjust,
+        Queue::default(),
+        Previous::COMPILED,
+        boot,
+    )
 }
 
 /// [`serve`] with the bound of its queue of the host's frames, and what happens past it, chosen: for tests only (the
@@ -339,7 +391,15 @@ pub fn serve_queued<N: Node>(
     queue: Queue,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
-    serve_inner(input, output, settings, |expected| expected, queue, boot)
+    serve_inner(
+        input,
+        output,
+        settings,
+        |expected| expected,
+        queue,
+        Previous::COMPILED,
+        boot,
+    )
 }
 
 /// The serving loop, with what the reader expects of its node adjusted first. [`serve`] never adjusts it; only
@@ -351,6 +411,7 @@ fn serve_inner<N: Node>(
     settings: &Settings,
     adjust: impl FnOnce(Expected) -> Expected,
     queue: Queue,
+    previous: Previous<'_>,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
     let first = read_frame(&mut input, MAX_FIRST_FRAME)?
@@ -450,8 +511,22 @@ fn serve_inner<N: Node>(
                                 }
                                 Some(spec_version) => {
                                     let window = Chain::new(layout, spec_version, WINDOW, BUDGET);
+                                    let window = match previous.layout(spec_version) {
+                                        Ok(None) => Ok(window),
+                                        Ok(Some((spec, layout))) => {
+                                            Ok(window.with_previous(layout, spec))
+                                        }
+                                        Err(why) => {
+                                            link.log(format!(
+                                                "the previous runtime's pinned metadata can't be used: {why}"
+                                            ));
+                                            Err("layout_failed")
+                                        }
+                                    };
                                     // Opened before `Checked`: no question waits on it.
-                                    match with_block_log(&link, settings, &start, window) {
+                                    match window.and_then(|window| {
+                                        with_block_log(&link, settings, &start, window)
+                                    }) {
                                         Err(label) => Err(label),
                                         Ok(opened) => {
                                             chain = Some(opened);
