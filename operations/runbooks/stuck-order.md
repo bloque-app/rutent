@@ -187,12 +187,16 @@ When Core declares a part stuck, its schedule reports the outcome of a stuck seg
 kept, to the segment's mover (`AC-6`). That report settles nothing until another actor confirms it. The call that does it
 is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `operator-transport` 1.2.0).
 
-- **A report that rests on a refusal.** A provider's refusal, final or lifting at a known time, of a move left unknown
-  settles nothing and reads as unknown: an answer doesn't say which run of the operation made it, and a provider may
-  refuse only a repeat. Core still reports the move as failed, so that a move that was really refused can be closed, and
-  writes, with the report and again with its confirmation: `the provider refused a repeat: that doesn't say what became
-  of the original`. Before confirming such a report, check what became of the original; where the value may have moved,
-  **stop and escalate**, or decline it.
+- **A report that rests on a refusal.** A provider's refusal of a move left unknown settles nothing and reads as
+  unknown: an answer doesn't say which run of the operation made it, and a provider may refuse only a repeat.
+  - A refusal that lifts at a known time files no report: the move stays unknown.
+  - A final refusal is reported as failed, so that a move that was really refused can be closed, only while no settled
+    or failed answer is kept. Core writes, with the report and again with its confirmation: `the provider refused a
+    repeat: that doesn't say what became of the original`. Before confirming such a report, check what became of the
+    original; where the value may have moved, **stop and escalate**.
+  - If the provider has answered settled since, confirming the failed report answers `not_done`:
+    `its provider has since answered: decline this report`. After the report is declined, the `done` is reported by
+    itself. The transport has no call yet that declines a segment's report: **stop and escalate**.
 - **Who may call it.** An operator login, listed in the register of actors, that holds `ConfirmOutcome` for that login.
   The confirmer is another actor than the mover (another party and another login) and than the segment's provider (not
   the provider's module, and not an actor of the party that publishes it).

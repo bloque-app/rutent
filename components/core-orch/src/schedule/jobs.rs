@@ -57,8 +57,9 @@ use crate::notice::{NoticeKey, Notices, Transport};
 use crate::recalc::{Parts as RecalcParts, Recalculations};
 use crate::reversal::{At, Moving, Parts as ReversalParts, ReversalError, Reversals};
 use crate::segments::{
-    Balance, BalanceRead, ConfirmedDone, GradingOutcome, Landings, Live, Parts as SegmentParts,
-    REFUSED_REPEAT, RaiseDesk, RepeatOf, Repeated, Says, Segments, UnbuiltPair,
+    Balance, BalanceRead, ConfirmedDone, GradingOutcome, Landings, Late as Answer, Live,
+    Parts as SegmentParts, REFUSED_REPEAT, RaiseDesk, RepeatOf, Repeated, Says, Segments,
+    UnbuiltPair,
 };
 use crate::snapshot::Clock;
 use crate::snapshot::Price;
@@ -1035,37 +1036,20 @@ impl Jobs<'_> {
         let Some(moved) = self.ports.segments().unknown_move(&one.order, &one.segment) else {
             return Vec::new();
         };
-        let kept: Vec<(Vec<u8>, Option<Receipt>)> = self
-            .ports
-            .reversals()
-            .kept_statement_receipts(&one.order, &one.segment)
-            .into_iter()
-            .map(|(bytes, receipt)| (bytes.to_vec(), receipt.cloned()))
-            .collect();
-        let actors = self.ports.actors();
-        // The first view ends with this block, before the loop asks for a second: a view still held would make the
-        // log's room-making clone the history on a tick (bloque-app/rutent#699).
-        let entry = {
-            let history = self.ports.history();
-            record_entry(&history, &started.record)
-        };
+        let judged = judged_kept(self.ports, &one.order, &one.segment);
+        // The provider's answer is reported ahead of any refusal, whichever was kept first: a move has one report at
+        // a time, standing until declined.
+        let answered = judged
+            .iter()
+            .any(|late| matches!(late.says, Says::Settled | Says::Failed));
         let mut reported = Vec::new();
-        for (bytes, receipt) in kept {
-            let live = started.live(&one.order, &placed, &actors, entry.as_ref());
-            let mut late = None;
-            self.ports.with_segments(&mut |segments, parts| {
-                late = Some(match &receipt {
-                    Some(kept) => segments.late_kept(parts, &live, &one.segment, &bytes, kept),
-                    None => segments.late_statement(parts, &live, &one.segment, &bytes),
-                });
-            });
-            let Some(Ok(late)) = late else { continue };
+        for late in judged {
             let outcome = match late.says {
                 Says::Failed => Resolved::Failed,
                 Says::Settled => Resolved::Done,
                 // A refusal says nothing of the move, and nothing settles on it: it is still put before a second
                 // actor, with its warning, as the only way a move that was really refused is closed.
-                Says::Unknown if late.refused => Resolved::Failed,
+                Says::Unknown if late.refused && !answered => Resolved::Failed,
                 Says::Unknown | Says::Nothing => continue,
             };
             let history = self.ports.history();
@@ -1107,6 +1091,52 @@ impl Jobs<'_> {
     }
 }
 
+/// Every statement kept of the move of `segment` of `order` left unknown, judged as it is now, in the order kept. Read
+/// from the statements kept, which a restarted Core holds from its start, never from what a pass took since.
+fn judged_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<Answer> {
+    let Some(started) = ports.intake().started(order).cloned() else {
+        return Vec::new();
+    };
+    let Some(placed) = started.placed(segment) else {
+        return Vec::new();
+    };
+    let kept: Vec<(Vec<u8>, Option<Receipt>)> = ports
+        .reversals()
+        .kept_statement_receipts(order, segment)
+        .into_iter()
+        .map(|(bytes, receipt)| (bytes.to_vec(), receipt.cloned()))
+        .collect();
+    let actors = ports.actors();
+    // The view ends with this block, before a caller asks for another: a view still held would make the log's
+    // room-making clone the history on a tick (bloque-app/rutent#699).
+    let entry = {
+        let history = ports.history();
+        record_entry(&history, &started.record)
+    };
+    let mut judged = Vec::new();
+    for (bytes, receipt) in kept {
+        let live = started.live(order, &placed, &actors, entry.as_ref());
+        let mut late = None;
+        ports.with_segments(&mut |segments, parts| {
+            late = Some(match &receipt {
+                Some(kept) => segments.late_kept(parts, &live, segment, &bytes, kept),
+                None => segments.late_statement(parts, &live, segment, &bytes),
+            });
+        });
+        if let Some(Ok(late)) = late {
+            judged.push(late);
+        }
+    }
+    judged
+}
+
+/// Whether the report resting on the statement kept at `evidence` rests on its provider's refusal.
+fn rests_on_a_refusal(judged: &[Answer], evidence: &Receipt) -> bool {
+    judged
+        .iter()
+        .any(|late| late.refused && late.receipt == *evidence)
+}
+
 /// What is shown of the report of `segment` of `order` resting on the statement kept at `evidence`: the warning where
 /// that statement is its provider's refusal ([`REFUSED_REPEAT`]).
 pub fn refusal_warning(
@@ -1115,10 +1145,7 @@ pub fn refusal_warning(
     segment: &Id,
     evidence: &Receipt,
 ) -> Option<&'static str> {
-    ports
-        .segments()
-        .rests_on_a_refusal(order, segment, evidence)
-        .then_some(REFUSED_REPEAT)
+    rests_on_a_refusal(&judged_kept(ports, order, segment), evidence).then_some(REFUSED_REPEAT)
 }
 
 /// Why a mover's reported failure wasn't confirmed.
@@ -1134,7 +1161,12 @@ pub enum NotConfirmed {
     NotLent,
     /// The confirmer is the segment's own provider, or acts for its publisher: a provider doesn't confirm its own word.
     ConfirmerIsProvider,
+    /// The report rests on a refusal and the move's provider has answered settled since ([`ANSWERED_SINCE`]).
+    ProviderAnsweredSince(&'static str),
 }
+
+/// Why a failed resting on a refusal isn't confirmed once the provider has answered settled.
+pub const ANSWERED_SINCE: &str = "its provider has since answered: decline this report";
 
 /// The report a confirmation names (`AC-6`): what the confirmer read in it.
 #[derive(Debug, Clone, Copy)]
@@ -1189,6 +1221,15 @@ pub fn confirm_reported_outcome(
     };
     if publisher.is_some_and(|party| party == confirmer.party.as_str()) {
         return Err(NotConfirmed::ConfirmerIsProvider);
+    }
+    // A failed resting on a refusal is confirmed only while the provider has said nothing since.
+    if report.outcome == Resolved::Failed {
+        let judged = judged_kept(ports, order, segment);
+        if rests_on_a_refusal(&judged, report.evidence)
+            && judged.iter().any(|late| late.says == Says::Settled)
+        {
+            return Err(NotConfirmed::ProviderAnsweredSince(ANSWERED_SINCE));
+        }
     }
     // The first view ends with this block, before the second `history()` below (see `report_kept_for`).
     let entry = {
