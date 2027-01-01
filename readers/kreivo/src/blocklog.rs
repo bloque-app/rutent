@@ -1,8 +1,10 @@
 //! The log of the finalised blocks the reader read (`DEC-28`): what it read stays answerable after it leaves the
 //! window, and after a restart. It keeps, of each block, its number, hash, parent and runtime `spec_version`, its
-//! signed extrinsics (index, hash and outcome) and its transfers; an inherent adds nothing. Blocks are appended as they
-//! are read, so the numbers held form runs with gaps between them; a block not held is unread, and nothing is said
-//! about it.
+//! extrinsics (index, hash, kind, class and outcome) and its transfers. An extrinsic is kept unless its class is
+//! mandatory, it carries no `Assets` transfer and its version byte is a known one: so inherents add nothing. The same
+//! bytes may be included twice; a hash is looked up in every block that holds it. Blocks are appended as they are
+//! read, so the numbers held form runs with gaps between them; a block not held is unread, and nothing is said about
+//! it.
 //!
 //! **Files.** `blocks-<sequence>.log` in the reader's state directory itself: the reader's jail lets it make no
 //! directory. Each is a header ([`MAGIC`], the format's number, then the digest its chain starts from) and at most
@@ -173,9 +175,11 @@ impl From<io::Error> for Fault {
 }
 
 #[derive(Encode, Decode)]
-struct StoredSigned {
+struct StoredExtrinsic {
     index: u32,
     hash: Hash,
+    kind: u8,
+    class: u8,
     error: Option<Vec<u8>>,
 }
 
@@ -197,7 +201,7 @@ struct Stored {
     hash: Hash,
     parent: Hash,
     spec_version: u32,
-    signed: Vec<StoredSigned>,
+    extrinsics: Vec<StoredExtrinsic>,
     transfers: Vec<StoredTransfer>,
 }
 
@@ -237,13 +241,24 @@ impl Stored {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        let signed = block
+        let extrinsics = block
             .extrinsics
             .iter()
             .map(|s| {
-                Some(StoredSigned {
+                Some(StoredExtrinsic {
                     index: s.index,
                     hash: unhex(&s.hash)?,
+                    kind: match s.kind {
+                        ExtrinsicKind::Signed => 0,
+                        ExtrinsicKind::General => 1,
+                        ExtrinsicKind::Other => 2,
+                    },
+                    class: match s.class {
+                        Class::Normal => 0,
+                        Class::Operational => 1,
+                        Class::Mandatory => 2,
+                        Class::Unseen => 3,
+                    },
                     error: s.error.clone(),
                 })
             })
@@ -253,7 +268,7 @@ impl Stored {
             hash: unhex(&block.hash)?,
             parent: unhex(&block.parent)?,
             spec_version: block.spec_version,
-            signed,
+            extrinsics,
             transfers,
         })
     }
@@ -290,23 +305,36 @@ impl Stored {
             parent: hex(&self.parent),
             spec_version: self.spec_version,
             extrinsics: self
-                .signed
+                .extrinsics
                 .into_iter()
-                .map(|s| Extrinsic {
-                    index: s.index,
-                    hash: hex(&s.hash),
-                    kind: ExtrinsicKind::Signed,
-                    class: Class::Unseen,
-                    error: s.error,
+                .map(|s| {
+                    Some(Extrinsic {
+                        index: s.index,
+                        hash: hex(&s.hash),
+                        kind: match s.kind {
+                            0 => ExtrinsicKind::Signed,
+                            1 => ExtrinsicKind::General,
+                            2 => ExtrinsicKind::Other,
+                            _ => return None,
+                        },
+                        class: match s.class {
+                            0 => Class::Normal,
+                            1 => Class::Operational,
+                            2 => Class::Mandatory,
+                            3 => Class::Unseen,
+                            _ => return None,
+                        },
+                        error: s.error,
+                    })
                 })
-                .collect(),
+                .collect::<Option<Vec<_>>>()?,
             transfers,
         })
     }
 
     /// The hashes of the transactions this block is looked up by.
     fn transactions(&self) -> impl Iterator<Item = Hash> {
-        self.signed
+        self.extrinsics
             .iter()
             .map(|s| s.hash)
             .chain(self.transfers.iter().map(|t| t.transaction))
@@ -419,7 +447,7 @@ pub struct Log {
     retain: u64,
     by_number: BTreeMap<u64, At>,
     by_hash: HashMap<Hash, u64>,
-    /// Each transaction held, signed or carrying a transfer, with the block that holds it.
+    /// Each transaction held, with the block that holds it.
     by_transaction: BTreeSet<(Hash, u64)>,
     /// The parent of the lowest block of each run, by that block's number.
     bottoms: HashMap<u64, Hash>,

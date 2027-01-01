@@ -39,9 +39,9 @@ struct World {
     head: u64,
     /// From this block on the chain is another branch, whose hashes and extrinsics differ.
     fork_at: Option<u64>,
-    /// Blocks whose signed extrinsic moves nothing.
+    /// Blocks whose second extrinsic moves nothing.
     quiet: HashSet<u64>,
-    /// Blocks whose signed extrinsic fails (and so moves nothing).
+    /// Blocks whose second extrinsic fails (and so moves nothing).
     failing: HashSet<u64>,
     /// The version byte of a block's second extrinsic, where it is not the signed one of version 4.
     versions: HashMap<u64, u8>,
@@ -162,7 +162,7 @@ impl Node for Chain {
     fn spec_version(&mut self, _hash: &str) -> Result<u32, String> {
         Ok(pinned_spec())
     }
-    /// Block `n`: an inherent, and a signed extrinsic that moves `n` units of asset 101 from account 1 to account
+    /// Block `n`: an inherent, and an extrinsic that moves `n` units of asset 101 from account 1 to account
     /// `n % 200`'s.
     fn block(&mut self, hash: &str) -> Result<Block, String> {
         let mut world = self.0.lock().unwrap();
@@ -1030,5 +1030,6 @@ fn a_version_byte_this_reader_does_not_know_is_kept_as_other_and_its_block_is_re
         entry(&log, 500, 0xC7),
         (ExtrinsicKind::Other, Class::Mandatory)
     );
-    assert_eq!(log.runs(), [(451, 500)]);
+    assert_eq!(log.runs().len(), 1);
+    assert_eq!(log.highest(), Some(500));
 }

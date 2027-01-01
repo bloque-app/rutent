@@ -61,11 +61,24 @@ pub struct Decoded {
     pub transfers: Vec<Transfer>,
 }
 
-/// Whether the extrinsic, as the body carries it (its length first), is other than a bare one: a bare extrinsic, an
-/// inherent, has neither of its version byte's two high bits set.
-fn is_signed(extrinsic: &[u8]) -> bool {
+/// A version byte: its two high bits are the extrinsic's type, its low six the format's version.
+const BARE_V4: u8 = 0x04;
+const BARE_V5: u8 = 0x05;
+const SIGNED_V4: u8 = 0x84;
+const GENERAL_V5: u8 = 0x45;
+
+/// The kind of the extrinsic as the body carries it (its length first), and whether its version byte is a known one.
+fn kind_of(extrinsic: &[u8]) -> (ExtrinsicKind, bool) {
     let mut rest = extrinsic;
-    Compact::<u32>::decode(&mut rest).is_ok() && rest.first().is_some_and(|v| v & 0xC0 != 0)
+    let version = Compact::<u32>::decode(&mut rest)
+        .ok()
+        .and_then(|_| rest.first().copied());
+    match version {
+        Some(SIGNED_V4) => (ExtrinsicKind::Signed, true),
+        Some(GENERAL_V5) => (ExtrinsicKind::General, true),
+        Some(BARE_V4 | BARE_V5) => (ExtrinsicKind::Other, true),
+        _ => (ExtrinsicKind::Other, false),
+    }
 }
 
 /// Where transfers sit in the pinned metadata.
@@ -184,7 +197,7 @@ impl Layout {
         Ok(out)
     }
 
-    /// [`transfers`](Self::transfers), with the block's signed extrinsics and their outcomes.
+    /// [`transfers`](Self::transfers), with the block's kept extrinsics and their outcomes.
     pub fn decode(
         &self,
         block: u64,
@@ -204,6 +217,9 @@ impl Layout {
         let mut seen_in_extrinsic: Vec<u32> = vec![0; extrinsics.len()];
         // The error of each extrinsic that failed, as the runtime encodes it.
         let mut failed: Vec<Option<Vec<u8>>> = vec![None; extrinsics.len()];
+        let mut classes: Vec<Class> = vec![Class::Unseen; extrinsics.len()];
+        // Whether an extrinsic has an `Assets` transfer, of an asset spelled here or not.
+        let mut moves: Vec<bool> = vec![false; extrinsics.len()];
         let mut out: Vec<(u32, Transfer)> = Vec::new();
         for (index, record) in records.iter().enumerate() {
             let index = u32::try_from(index).map_err(|_| bad("too many events".to_owned()))?;
@@ -229,10 +245,15 @@ impl Layout {
                 .ok_or_else(|| bad("a record without its event".to_owned()))?;
             if is_system_event(event, "ExtrinsicFailed") {
                 failed[extrinsic as usize] = Some(self.dispatch_error(event)?);
+                classes[extrinsic as usize] = class_of(event);
+            }
+            if is_system_event(event, "ExtrinsicSuccess") {
+                classes[extrinsic as usize] = class_of(event);
             }
             let Some((kind, fields)) = asset_event_of(event) else {
                 continue;
             };
+            moves[extrinsic as usize] = true;
             if let Some(transfer) = transfer_of(
                 kind,
                 fields,
@@ -260,14 +281,17 @@ impl Layout {
             extrinsics: extrinsics
                 .iter()
                 .zip(failed)
+                .zip(classes.into_iter().zip(moves))
                 .zip(0u32..)
-                .filter(|((bytes, _), _)| is_signed(bytes))
-                .map(|((bytes, error), index)| Extrinsic {
-                    index,
-                    hash: transaction_hash(bytes),
-                    kind: ExtrinsicKind::Signed,
-                    class: Class::Unseen,
-                    error,
+                .filter_map(|(((bytes, error), (class, moves)), index)| {
+                    let (kind, known) = kind_of(bytes);
+                    (class != Class::Mandatory || moves || !known).then(|| Extrinsic {
+                        index,
+                        hash: transaction_hash(bytes),
+                        kind,
+                        class,
+                        error,
+                    })
                 })
                 .collect(),
             transfers: out.into_iter().map(|(_, transfer)| transfer).collect(),
@@ -314,6 +338,35 @@ fn is_system_event<T>(event: &Value<T>, name: &str) -> bool {
         return false;
     };
     matches!(inner.first().map(|v| &v.value), Some(ValueDef::Variant(v)) if v.name == name)
+}
+
+/// The dispatch class a `System` outcome event states in its `dispatch_info`.
+fn class_of<T>(event: &Value<T>) -> Class {
+    let ValueDef::Variant(pallet) = &event.value else {
+        return Class::Unseen;
+    };
+    let Composite::Unnamed(inner) = &pallet.values else {
+        return Class::Unseen;
+    };
+    let Some(ValueDef::Variant(outcome)) = inner.first().map(|v| &v.value) else {
+        return Class::Unseen;
+    };
+    let class = match &outcome.values {
+        Composite::Named(fields) => fields
+            .iter()
+            .find(|(name, _)| name == "dispatch_info")
+            .and_then(|(_, info)| field(info, "class")),
+        Composite::Unnamed(_) => None,
+    };
+    match class.map(|c| &c.value) {
+        Some(ValueDef::Variant(class)) => match class.name.as_str() {
+            "Normal" => Class::Normal,
+            "Operational" => Class::Operational,
+            "Mandatory" => Class::Mandatory,
+            _ => Class::Unseen,
+        },
+        _ => Class::Unseen,
+    }
 }
 
 /// The kind and fields of an `Assets.Transferred`, `Issued` or `Burned` event, if the runtime event is one.
