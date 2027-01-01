@@ -435,6 +435,11 @@ pub struct UnknownMove {
     pub mover: Actor,
 }
 
+/// What is shown beside a report or a confirmation of a move's outcome that rests on a refusal: an answer doesn't say
+/// which run of the operation made it, and a refusal of a repeat says nothing of the original (`REQ-ORD-1`).
+pub const REFUSED_REPEAT: &str =
+    "the provider refused a repeat: that doesn't say what became of the original";
+
 /// A late statement Core took about a move whose outcome was unknown ([`Segments::late_statement`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Late {

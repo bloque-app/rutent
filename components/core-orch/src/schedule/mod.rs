@@ -356,6 +356,9 @@ pub struct Reported {
     pub statement: Receipt,
     /// The version of the report, where it was taken: what a confirmation names ([`Moved::AwaitsConfirmation`](crate::stuck::Moved)); or why it wasn't.
     pub taken: Result<u64, String>,
+    /// What the confirmer is told of that statement: set ([`REFUSED_REPEAT`](crate::segments::REFUSED_REPEAT)) where it
+    /// is the provider's refusal.
+    pub warning: Option<&'static str>,
 }
 
 /// What a tick did: each job that ran, and what it came to.

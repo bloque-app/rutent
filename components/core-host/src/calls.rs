@@ -347,6 +347,7 @@ fn confirmation_line(
     segment: &Id,
     version: u64,
     came_to: &Value,
+    _warning: Option<&str>,
 ) -> String {
     format!(
         "rutent-core-host: confirm_segment_outcome by {login}: report version {version} of segment {} of order {}: {came_to}",
@@ -795,7 +796,7 @@ impl CoreHost {
         };
         eprintln!(
             "{}",
-            confirmation_line(login, &order, &segment, report.version, &answered)
+            confirmation_line(login, &order, &segment, report.version, &answered, None)
         );
         Ok(confirmed.map_or_else(|e| not_done(&e), |m| done(&moved_json(&m))))
     }
@@ -1097,10 +1098,31 @@ mod tests {
             &Id::new("seg-2").unwrap(),
             3,
             &json!({ "not_permitted": "no grant" }),
+            None,
         );
         assert!(line.contains("desk-b-login"), "{line}");
         assert!(line.contains("report version 3"), "{line}");
         assert!(line.contains("seg-2") && line.contains("ord-1"), "{line}");
         assert!(line.contains("no grant"), "{line}");
+    }
+
+    /// A confirmation of a report resting on a refusal says so in its line, in the words the confirmer is told.
+    // verifies: REQ-AUZ-4, REQ-ORD-1
+    #[test]
+    fn the_confirmation_line_says_a_refused_repeat_tells_nothing_of_the_original() {
+        let line = confirmation_line(
+            "desk-b-login",
+            &Id::new("ord-1").unwrap(),
+            &Id::new("seg-2").unwrap(),
+            3,
+            &json!({ "carried_out": {} }),
+            Some(rutent_core_orch::segments::REFUSED_REPEAT),
+        );
+        assert!(
+            line.contains(
+                "the provider refused a repeat: that doesn't say what became of the original"
+            ),
+            "{line}"
+        );
     }
 }
