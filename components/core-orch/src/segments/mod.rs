@@ -3924,7 +3924,25 @@ impl Segments {
         segment: &Id,
         bytes: &[u8],
     ) -> Result<Late, LateRefused> {
-        self.late_taken(parts, live, segment, bytes, None)
+        self.late_taken(parts, live, segment, bytes, None, true)
+    }
+
+    /// [`Segments::late_statement`] for a reader of what is kept: held as evidence a report or a confirmation can name,
+    /// its entry written once where it has none yet (`kept` is `None`), and nothing of it handed to the payer. A
+    /// statement kept earlier may carry an instruction a later one, or a reopening, dropped.
+    ///
+    /// # Errors
+    ///
+    /// As [`Segments::late_statement`].
+    pub(crate) fn late_held(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        bytes: &[u8],
+        kept: Option<&Receipt>,
+    ) -> Result<Late, LateRefused> {
+        self.late_taken(parts, live, segment, bytes, kept, false)
     }
 
     /// [`Segments::late_statement`] of a statement Core kept already, as the stated entry at `kept` (an answer the
@@ -3942,7 +3960,7 @@ impl Segments {
         bytes: &[u8],
         kept: &Receipt,
     ) -> Result<Late, LateRefused> {
-        self.late_taken(parts, live, segment, bytes, Some(kept))
+        self.late_taken(parts, live, segment, bytes, Some(kept), true)
     }
 
     /// Takes, from `bytes`, a later statement about the withdrawal `segment` of `live`'s part whose outcome is unknown,
@@ -4078,6 +4096,7 @@ impl Segments {
         segment: &Id,
         bytes: &[u8],
         kept: Option<&Receipt>,
+        tell: bool,
     ) -> Result<Late, LateRefused> {
         let Judged {
             says,
@@ -4094,7 +4113,7 @@ impl Segments {
         // The withdrawal's later word, or its answer to Core's status question, counted as its reserve's own (its
         // signature verified): it hands the payer the instruction it carries, or says the withdrawal ended and retires
         // the one held (provider-role 5.0.0).
-        if withdrawal {
+        if withdrawal && tell {
             // A final or lifting refusal retires the instruction held, whatever it says of the move: the payer is
             // asked for nothing more.
             self.take_payer_instruction(live, &at, bytes, retires);

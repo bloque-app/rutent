@@ -223,15 +223,8 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   public record, the answer grades at grade 1 on the network's record, and the movement went to the registered holding
   account in force of the node the route pays into. The registered side of that comparison comes from the register,
   never from the reader; the destination it is compared with is the movement's as the reader reported it.
-  - **After any start of Core, wait for one completed schedule tick** before confirming a done on the moving
-    provider's own statement. A confirmation that Core handles before it has taken the provider's kept answer again is
-    refused and settles nothing. If it is refused with `ReportersOwnParty`: **stop and escalate**; don't retry.
-  - The completed tick must be a clean one: in the metrics file `rutent-core-host.prom`, written after each tick,
-    `rutent_metrics_written_unix_seconds` is later than the start, **and** Core's standard error shows no
-    `rutent-core-host: tick N: …` line for that tick. If the settings name no metrics directory, there is no such signal:
-    don't confirm until one is set.
-  - A clean tick doesn't prove that this segment's answer was taken again: a problem with one segment may not be printed
-    as a tick's error (on `ReportersOwnParty`, see the stop instruction above: don't retry).
+  - After a start of Core this needs no completed tick: the confirmation holds the kept answer its report names itself.
+    If it is refused with `ReportersOwnParty`: **stop and escalate**; don't retry.
 
   What the answer can be:
   - `NoRegisteredAccountToHoldItTo`: the segment pays into no node with a registered account that has an address (a
