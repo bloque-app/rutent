@@ -1009,6 +1009,9 @@ impl CoreHost {
         self.settings = reopened.settings;
         self.bounds = self.settings.bounds(&self.base_bounds);
         self.closing = reopened.closing;
+        for shared in self.closing.shared_rail_closes() {
+            announce(&mut self.start_alerts, shared.line());
+        }
         self.holds = reopened.holds;
         self.issued = reopened.issued;
         self.reported = reopened.prices;

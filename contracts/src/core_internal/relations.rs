@@ -18,7 +18,7 @@ use crate::state_machine::Observed;
 
 mod closing;
 mod index;
-pub use closing::CLOSING_RELATIONS;
+pub use closing::{CLOSING_RELATIONS, closes_into_a_rail};
 pub use index::{HistoryIndex, Index, Places, order_of};
 
 /// Whether a row asks for an earlier entry that answers it, or for none that does.

@@ -17,8 +17,8 @@
 
 use rutent_contracts::core_internal::calls::{AppendFailure, Delivery, GeneralEntry, Log};
 use rutent_contracts::core_internal::{
-    Actor, Difference, Entry, Outcome, PublicEndMismatch, PublicFigures, Raise, Receipt,
-    TimeSource, VerifiedEntry, VerifiedKind, Violation, What, When,
+    Actor, Difference, Entry, Outcome, PublicEndMismatch, PublicFigures, RailNotTied, Raise,
+    Receipt, TimeSource, VerifiedEntry, VerifiedKind, Violation, What, When,
 };
 use rutent_contracts::provider_role::{NodeRef, OuterNode};
 use rutent_contracts::router_api::{Id, Operation};
@@ -89,6 +89,8 @@ enum Of {
     },
     /// The segment's evidence waits on a network no listing names (`UnlistedNetwork`).
     Unlisted { network: Id },
+    /// A final deposit into a private rail tied to no movement on the network (`RailDepositNotTied`).
+    Rail { network: Id, why: RailNotTied },
 }
 
 impl Of {
@@ -98,6 +100,7 @@ impl Of {
             Of::Mismatch { .. } => Kind::Mismatch,
             Of::Ambiguous { .. } => Kind::Ambiguous,
             Of::Unlisted { .. } => Kind::Unlisted,
+            Of::Rail { why, .. } => Kind::Rail(*why),
         }
     }
 }
@@ -108,6 +111,7 @@ enum Kind {
     Mismatch,
     Ambiguous,
     Unlisted,
+    Rail(RailNotTied),
 }
 
 /// A mismatch or an ambiguous movement graded or read from the log, and whether its raise is made.
@@ -244,6 +248,36 @@ impl Unraised {
         });
     }
 
+    /// A final deposit into a private rail tied to no movement on `network`, for `why` (`RailDepositNotTied`): raised
+    /// once per segment and reason, citing its result's receipt `result`; ignored where it is pending or raised already.
+    pub(super) fn rail(
+        &mut self,
+        (order, segment): (Id, Id),
+        network: Id,
+        why: RailNotTied,
+        result: Receipt,
+    ) {
+        let kind = Kind::Rail(why);
+        if self
+            .settled
+            .contains(&(order.clone(), segment.clone(), kind))
+            || self
+                .pending
+                .iter()
+                .any(|p| p.order == order && p.segment == segment && p.of.kind() == kind)
+        {
+            return;
+        }
+        self.pending.push(Pending {
+            order,
+            segment,
+            of: Of::Rail { network, why },
+            index: None,
+            receipt: Some(result),
+            raised: None,
+        });
+    }
+
     /// The receipts of the entries the grading answered for `segment` of `order`, once appended.
     pub(super) fn bind(&mut self, order: &Id, segment: &Id, receipts: &[Receipt]) {
         for pending in &mut self.pending {
@@ -292,6 +326,14 @@ impl Unraised {
                             .settled
                             .push((order.clone(), segment.clone(), Kind::Ambiguous))
                     }
+                    Difference::RailDepositNotTied {
+                        order,
+                        segment,
+                        why,
+                        ..
+                    } => rebuilt
+                        .settled
+                        .push((order.clone(), segment.clone(), Kind::Rail(*why))),
                     // A segment whose wait on an unlisted network the log holds a raise of is never raised again.
                     Difference::UnlistedNetwork { order, segment, .. } => {
                         rebuilt
@@ -388,6 +430,12 @@ impl Unraised {
                             segment: pending.segment.clone(),
                             network: network.clone(),
                             candidates: candidates.clone(),
+                        },
+                        Of::Rail { network, why } => Difference::RailDepositNotTied {
+                            order: pending.order.clone(),
+                            segment: pending.segment.clone(),
+                            network: network.clone(),
+                            why: *why,
                         },
                         Of::Unlisted { network } => Difference::UnlistedNetwork {
                             order: pending.order.clone(),
