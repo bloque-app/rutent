@@ -425,6 +425,26 @@ fn a_gap_across_an_upgrade_is_decoded_with_both_layouts() {
 
 // verifies: DEC-28
 #[test]
+fn a_gap_across_the_next_upgrade_is_filled_on_both_sides_of_it() {
+    // The next one: the pinned runtime is then the one before, and a later one, made up here, is current.
+    const NEXT: u32 = SPEC + 1;
+    let lru = |n| if n <= 4 { SPEC } else { NEXT };
+    let chain = Chain::with(8, usual, lru, |_| 0);
+    let mut rig = Rig::new();
+    rig.hold(&chain, [1, 8]);
+    rig.filler = Filler::new(
+        Arc::new(Layouts::new(NEXT, layout()).and(SPEC, layout())),
+        8,
+    );
+    let mut archive = Source::new(chain);
+    assert!(rig.run(&mut archive, 100));
+    assert_eq!(rig.joined(1..=8), (1..=8).collect::<Vec<_>>());
+    let spec: Vec<_> = (2..8).map(|n| rig.block(n).unwrap().spec_version).collect();
+    assert_eq!(spec, [SPEC, SPEC, NEXT, NEXT, NEXT, NEXT]);
+}
+
+// verifies: DEC-28
+#[test]
 fn a_restart_midway_resumes_pass_one_from_its_file_and_asks_no_header_twice() {
     let (mut rig, mut archive) = gap(40);
     for _ in 0..3 {
