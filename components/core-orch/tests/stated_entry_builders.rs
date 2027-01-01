@@ -18,6 +18,28 @@ const BUILDERS: &[(&str, usize)] = &[
     ("core-orch/src/snapshot/statements.rs", 1),
 ];
 
+/// What a build of a stated entry reads as.
+const BUILDS: [&str; 2] = ["StatedKind::Stated", "\"kind\": \"stated\""];
+
+/// Whether the function that builds the entry at `at` asks for the rule before it builds it: each build on its own, so
+/// one function's call doesn't stand for another's.
+fn asks_first(code: &str, at: usize) -> bool {
+    let before = &code[..at];
+    let mut start = 0;
+    let mut offset = 0;
+    for line in before.split_inclusive('\n') {
+        let head = line.trim_start();
+        if ["fn ", "pub fn ", "pub(crate) fn ", "pub(super) fn "]
+            .iter()
+            .any(|f| head.starts_with(f))
+        {
+            start = offset;
+        }
+        offset += line.len();
+    }
+    before[start..].contains("statable_shape(")
+}
+
 /// The one builder of an advertisement's entry.
 const LISTING: &str = "core-orch/src/settings/listing.rs";
 
@@ -50,9 +72,11 @@ fn every_builder_of_a_stated_entry_refuses_the_advertisements_shape() {
                 .split("\n#[cfg(test)]\nmod ")
                 .next()
                 .unwrap_or_default();
-            let builds = code.matches("StatedKind::Stated").count()
-                + code.matches("\"kind\": \"stated\"").count();
-            if builds == 0 {
+            let builds: Vec<usize> = BUILDS
+                .iter()
+                .flat_map(|b| code.match_indices(b).map(|(at, _)| at))
+                .collect();
+            if builds.is_empty() {
                 continue;
             }
             let name = file
@@ -60,10 +84,10 @@ fn every_builder_of_a_stated_entry_refuses_the_advertisements_shape() {
                 .expect("under components")
                 .to_string_lossy()
                 .into_owned();
-            if name != LISTING && code.matches("statable_shape(").count() < builds {
+            if name != LISTING && !builds.iter().all(|at| asks_first(code, *at)) {
                 unruled.push(name.clone());
             }
-            found.insert(name, builds);
+            found.insert(name, builds.len());
         }
     }
     let listed: BTreeMap<String, usize> = BUILDERS
