@@ -102,6 +102,8 @@ pub enum Content {
     General,
     /// A signed extrinsic that failed and left a transfer: what the decoding refuses.
     FailedTransfer,
+    /// Inherents alone, one of which installed a runtime: `System.CodeUpdated`.
+    CodeUpdated,
 }
 
 /// The content of block `number`, unless a test says otherwise.
@@ -243,6 +245,7 @@ impl Chain {
                     events.push(record(1, transferred(1, 2, u128::from(number))));
                     events.push(record(1, failed()));
                 }
+                Content::CodeUpdated => events.push(record(0, [vec![0, 2], vec![7; 32]].concat())),
                 Content::General => {
                     extrinsics.push(extrinsic(0x45, number));
                     events.push(record(1, success(NORMAL)));

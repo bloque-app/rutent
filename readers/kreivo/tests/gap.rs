@@ -918,6 +918,70 @@ fn the_same_difference_at_any_other_block_stops_the_reader() {
     );
 }
 
+// The runtime a record names.
+
+/// The chain of blocks 1 to 6 whose block 4 applied an upgrade, and whose block 2 installed a runtime the next block
+/// does not yet run, and a log of it whose record of block `other` names another `spec_version` than the chain.
+fn named_otherwise(other: u64) -> (Chain, Dir) {
+    let lru = |n| if n <= 4 { PREVIOUS } else { SPEC };
+    let content = |n| match n {
+        2 => Content::CodeUpdated,
+        n => usual(n),
+    };
+    let chain = Chain::with(6, content, lru, |_| 0);
+    let dir = Dir::new();
+    let mut log = Log::open(&dir.0).unwrap();
+    for n in 1..=6 {
+        let mut block = logged(&chain, n);
+        if n == other {
+            block.spec_version = PREVIOUS + SPEC - block.spec_version;
+        }
+        log.append(&block).unwrap();
+    }
+    log.sync().unwrap();
+    (chain, dir)
+}
+
+/// What the filler, and what the walk, make of that log: the label the reader stops with.
+fn reread(other: u64) -> [Option<&'static str>; 2] {
+    let (chain, dir) = named_otherwise(other);
+    let mut rig = Rig::new();
+    rig.dir = dir;
+    rig.restart();
+    rig.hold(&chain, [6]);
+    let mut archive = Source::new(chain);
+    let filled = (0..50).find_map(|_| match rig.step(&mut archive) {
+        Step::Stopped(fault) => fault.label(),
+        _ => None,
+    });
+    if filled.is_none() {
+        assert_eq!(rig.joined(1..=6).len(), 6, "block {other}");
+    }
+    let (chain, dir) = named_otherwise(other);
+    let mut window = Window::new(layout(), SPEC, 20, 20)
+        .with_previous(layout(), PREVIOUS)
+        .with_log(Log::open(&dir.0).unwrap());
+    window.refresh(&mut Walk(chain, 6)).unwrap();
+    [filled, window.stopped().map(|(label, _)| label)]
+}
+
+// verifies: DEC-28
+#[test]
+fn a_record_may_name_another_runtime_at_a_block_that_installs_one() {
+    // Block 4, whose child another runtime ran than the block itself, and block 2, by its event.
+    for block in [4, 2] {
+        assert_eq!(reread(block), [None, None], "block {block}");
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_record_that_names_another_runtime_at_any_other_block_is_a_log_conflict() {
+    for block in [3, 5] {
+        assert_eq!(reread(block), [Some("log_conflict"); 2], "block {block}");
+    }
+}
+
 // The walk.
 
 /// A node over a synthetic chain.
