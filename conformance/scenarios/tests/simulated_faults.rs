@@ -5399,3 +5399,31 @@ fn a_result_not_yet_written_blocks_a_failed_after_its_key_is_retired() {
         "nothing closes it"
     );
 }
+
+/// A `done` naming a statement Core keeps nothing of for the move says so, never that it doesn't grade.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_done_naming_a_statement_not_kept_says_it_is_not_kept() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, _) = unknown_at(3);
+    let receipt = settled_arrives(&mut core, &order, &deposit);
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, 1);
+    let report = reported_once(&mut core, &deposit);
+    assert_eq!(report.statement, receipt);
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    // The first entry of the log is no statement of the move.
+    let another = core.log().entries()[0].0.clone();
+    let named = rutent_core_orch::schedule::ReportNamed {
+        outcome: Resolved::Done,
+        version: report.taken.clone().expect("taken"),
+        evidence: &another,
+    };
+    let answered = format!(
+        "{:?}",
+        core.confirm_reported_outcome_as_core_answers(&order, &deposit, &bob, named, &by_in)
+    );
+    assert!(answered.contains("ReportStatementNotKept"), "{answered}");
+    assert!(core.is_unknown(&order, &deposit), "nothing closes it");
+}
