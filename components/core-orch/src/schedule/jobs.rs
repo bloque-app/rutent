@@ -1339,6 +1339,10 @@ pub enum NotConfirmed {
     NotHandedIn(&'static str),
     /// The statement a `done` report names can't be held as evidence now: why.
     ReportStatementNotHeld(crate::segments::LateRefused),
+    /// Core keeps no statement of the move under the receipt the `done` names.
+    ReportStatementNotKept,
+    /// The move a `done` names is not one whose outcome is unknown, so it has no provider to hold the statement to.
+    ReportMoveNotUnknown,
 }
 
 /// Why a `failed` report isn't confirmed while the provider's settled answer is kept.
@@ -1402,33 +1406,33 @@ pub fn confirm_reported_outcome(
     // A done is graded on the statement its report names: held here, as a restarted Core holds none yet, and judged as
     // the report judged it. One that can't be held is said, never left to grade as no evidence.
     if report.outcome == Resolved::Done {
-        let named = read_kept(ports, order, segment)
+        let word = read_kept(ports, order, segment)
             .into_iter()
-            .find(|word| word.receipt.as_ref() == Some(report.evidence));
+            .find(|word| word.receipt.as_ref() == Some(report.evidence))
+            .ok_or(NotConfirmed::ReportStatementNotKept)?;
         let provider = ports
             .segments()
             .unknown_move(order, segment)
-            .map(|unknown| unknown.provider.clone());
-        if let (Some(word), Some(provider)) = (named, provider) {
-            // The view ends with this block, as in `read_kept`.
-            let verified = {
-                let history = ports.history();
-                verified_when_kept(&history, Some(report.evidence), provider.as_str())
-            };
-            let mut held = None;
-            ports.with_segments(&mut |segments, parts| {
-                held = Some(segments.late_named(
-                    parts,
-                    &live,
-                    segment,
-                    &word.bytes,
-                    report.evidence,
-                    verified,
-                ));
-            });
-            held.ok_or(NotConfirmed::NotLent)?
-                .map_err(NotConfirmed::ReportStatementNotHeld)?;
-        }
+            .map(|unknown| unknown.provider.clone())
+            .ok_or(NotConfirmed::ReportMoveNotUnknown)?;
+        // The view ends with this block, as in `read_kept`.
+        let verified = {
+            let history = ports.history();
+            verified_when_kept(&history, Some(report.evidence), provider.as_str())
+        };
+        let mut held = None;
+        ports.with_segments(&mut |segments, parts| {
+            held = Some(segments.late_named(
+                parts,
+                &live,
+                segment,
+                &word.bytes,
+                report.evidence,
+                verified,
+            ));
+        });
+        held.ok_or(NotConfirmed::NotLent)?
+            .map_err(NotConfirmed::ReportStatementNotHeld)?;
     }
     let stated = taken_as_stated(ports, &live, segment, other)?;
     let history = ports.history();

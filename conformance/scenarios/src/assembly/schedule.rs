@@ -284,6 +284,12 @@ impl Core {
             rutent_core_orch::schedule::NotConfirmed::ReportStatementNotHeld(_) => {
                 super::StepError::NotNow("the statement the report names is held as evidence")
             }
+            rutent_core_orch::schedule::NotConfirmed::ReportStatementNotKept => {
+                super::StepError::NotNow("the statement the report names is kept")
+            }
+            rutent_core_orch::schedule::NotConfirmed::ReportMoveNotUnknown => {
+                super::StepError::NotNow("the move the report names is unknown")
+            }
             _ => super::StepError::NotNow("the statement is taken as evidence"),
         })
     }

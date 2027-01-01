@@ -463,7 +463,7 @@ pub trait Duties {
     /// Times each followed order's part; the parts declared stuck now, or that couldn't be timed.
     fn watch(&mut self) -> Vec<Watched>;
     /// Hands what Core kept of a provider's answer about a stuck move to its mover's report; with it, each move left
-    /// unknown that its provider answered `failed` and also has a result of that is `settled`, not accepted, or can't be
+    /// unknown that its provider answered `failed` and also has a result of it that is `settled`, not accepted, or can't be
     /// verified or read back.
     fn report_kept_answers(&mut self) -> (Vec<Reported>, Vec<Unknown>);
     /// Ends the waits for a customer past their lifetime; the orders ended.

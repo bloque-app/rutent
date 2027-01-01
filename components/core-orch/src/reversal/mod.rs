@@ -2386,10 +2386,11 @@ impl Reversals {
         }
         let at_key = key(at.order, at.segment);
         let kept = self.later.entry(at_key).or_default();
-        // The same result held, not a second: a statement whose body is one already kept (it may be made at another time
-        // and signed again) is that entry, where the one kept verifies or this one doesn't either. One that verifies is
-        // never hidden behind a copy that doesn't: it is kept beside it, and later ones are its entry. One whose body differs is kept beside it, a further statement that moves
-        // nothing, whatever it says, so a contradiction is on the log (`REQ-AUD-2`, `REQ-AUD-5`, `T-020-47`).
+        // The same result held, not a second: a statement whose body is one already kept (it may be made at another
+        // time and signed again) is that entry, where the one kept verifies or this one doesn't either. One that
+        // verifies is never hidden behind a copy that doesn't: it is kept beside it, and later ones are its entry.
+        // One whose body differs is kept beside it, a further statement that moves nothing, whatever it says, so a
+        // contradiction is on the log (`REQ-AUD-2`, `REQ-AUD-5`, `T-020-47`).
         // Held only where the maker is the segment's provider, on both sides: another provider's answer of the same body
         // is not the provider's result (`REQ-AUD-2`, `INV-4`).
         let provider = {

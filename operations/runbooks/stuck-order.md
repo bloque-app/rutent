@@ -280,7 +280,9 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
 - **The report's statement not held**: a `done` answers `ReportStatementNotHeld`, with why, where the statement the
   report names can't be held as evidence now, and nothing is confirmed. `Append`: the log didn't take an entry; confirm
   again once it takes entries. Any other reason (`Unattributable`, say: it doesn't verify, and the log didn't verify it
-  when it took it): **stop and escalate**.
+  when it took it): **stop and escalate**. `ReportStatementNotKept`: Core keeps no statement of the move under the
+  receipt named; read the report again and name its evidence. `ReportMoveNotUnknown`: the move is not one whose
+  outcome is unknown. Either one still answering on the report's own evidence: **stop and escalate**.
 - **Refused**: the same actor as the mover (`SameParty`, `SameLogin`) or the segment's provider
   (`ConfirmerIsProvider`), on the provider's own statement too; no grant (`not_permitted`); a version or evidence other than the report's now standing
   (`NotTheReport`); a segment whose outcome is not unknown, which a settled one is (`NotUnknown`); an order Core did not
