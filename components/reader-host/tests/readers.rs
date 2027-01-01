@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use rutent_contracts::reader::{
-    Answered, LightClientSources, NetworkIdentity, RpcEndpoint, Standing, TrustRule,
+    Answered, Asked, ChainHash, LightClientSources, NetworkIdentity, RpcEndpoint, Standing,
+    TrustRule,
 };
-use rutent_contracts::router_api::Version;
+use rutent_contracts::router_api::{Id, Version};
 use rutent_reader_host::{Host, HostConfig, ReaderConfig, ReaderState, Services};
 
 const READY: Duration = Duration::from_secs(30);
@@ -344,6 +345,15 @@ fn evm_reader_with_fewer_than_two_agreeing_rpc_answers_is_unreadable() {
     // An answer that rests on no answer of the pool at all: none agreeing.
     assert_eq!(
         unreadable(&ask(&rig.host, &lazy, status_of("0xmove"))),
+        Some("trust_rule_not_met")
+    );
+    // Nor is what a reader says it read of a transaction without its pool.
+    let read_of = Asked::TransactionRead {
+        transaction: Id::new("core-tx").unwrap(),
+        hash: ChainHash::new(format!("0x{}", "ab".repeat(32))).unwrap(),
+    };
+    assert_eq!(
+        unreadable(&ask(&rig.host, &careless, read_of)),
         Some("trust_rule_not_met")
     );
     let both = |rig: &Rig| {

@@ -289,8 +289,41 @@
               ]
             }
           ]
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "question",
+            "transaction",
+            "hash"
+          ],
+          "properties": {
+            "question": {
+              "const": "transaction_read"
+            },
+            "transaction": {
+              "description": "The segment's transaction, Core's own: what the answer is held to.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            },
+            "hash": {
+              "description": "The transaction's hash on the network.",
+              "$ref": "#/$defs/hash"
+            }
+          },
+          "description": "What a transaction did, by its hash on the network (5.0.0)."
         }
       ]
+    },
+    "hash": {
+      "description": "A Substrate block's or extrinsic's hash: 0x and 64 lower-case hexadecimal characters.",
+      "type": "string",
+      "pattern": "^0x[0-9a-f]{64}$"
+    },
+    "dispatch_error": {
+      "description": "The error an extrinsic failed with, the runtime's DispatchError as it encodes it: 0x and 1 to 255 bytes in lower-case hexadecimal.",
+      "type": "string",
+      "pattern": "^0x([0-9a-f]{2}){1,255}$"
     },
     "reason": {
       "description": "Why a reader can't stand behind an answer, as a token: a label to read, which no decision branches on.",

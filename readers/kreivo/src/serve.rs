@@ -7,8 +7,9 @@
 //! it found ([`FromReader::Checked`]); failing, it logs why and stays up **refusing**: every question is answered
 //! unreadable with the failed check's label, which settles nothing and grades nothing down (ADR-0007 as amended).
 //!
-//! Once checked it answers `network_rules`, and `movement_status` and `movement_of` from the finalised blocks it reads
-//! ([`crate::read`]); what it can't stand behind it answers unreadable, with a label, never a guess.
+//! Once checked it answers `network_rules`, and `movement_status`, `movement_of` and `transaction_read` from the
+//! finalised blocks it reads ([`crate::read`]); what it can't stand behind it answers unreadable, with a label, never a
+//! guess.
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -42,10 +43,11 @@ const KREIVO_FILE: &str = "kreivo-light.json";
 /// How often the reader saves its state, and says which relay root it started from, while it serves.
 pub const SAVE_EVERY: Duration = Duration::from_secs(3600);
 
-/// How often the reader reads new finalised blocks while idle: about every four blocks (about two seconds a block), for
-/// the 1 s an idle refresh may run, so what it reads outpaces the chain at a light client's pace of more than four blocks
-/// a second.
-pub const REFRESH_EVERY: Duration = Duration::from_secs(8);
+/// How often the reader reads new finalised blocks while idle: about every block (about two seconds each). An idle
+/// refresh runs at most 1 s, so reading while idle keeps up with the chain at a light client's pace of two blocks a
+/// second or more; waiting 8 s between refreshes, it would take more than four. A question that arrives during an idle
+/// refresh waits for it.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(2);
 
 /// The longest the serving loop waits before it looks for the host's stop.
 const STOP_POLL: Duration = Duration::from_millis(100);
@@ -312,6 +314,13 @@ fn answer_to(
             rules: rules(genesis.clone(), &start.trust),
         },
         (Ok(_), asked) => movement(asked),
+    };
+    // No reading leaves the reader that its contract refuses: the host would take no answer at all.
+    let answer = match answer {
+        Answered::TransactionRead { read } if read.check().is_err() => Answered::Unreadable {
+            why: reason("reading_refused"),
+        },
+        answer => answer,
     };
     ReaderAnswer {
         request: question.request.clone(),
@@ -827,3 +836,6 @@ fn save<N: Node>(
         link.log(format!("the state was not saved: {e:?}"));
     }
 }
+
+#[cfg(test)]
+mod tests;

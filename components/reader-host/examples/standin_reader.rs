@@ -44,8 +44,8 @@ use std::time::Duration;
 use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{
     Answered, Asked, ChainId, Depth, Finality, GenesisHash, Movement, NetworkIdentity,
-    NetworkRules, ReaderAnswer, ReaderQuestion, Reason, ReorgRule, RequestId, Standing, Tied,
-    TrustRule,
+    NetworkRules, ReaderAnswer, ReaderQuestion, Reading, Reason, ReorgRule, RequestId, Standing,
+    Tied, TrustRule,
 };
 use rutent_contracts::router_api::{Amount, Id};
 use rutent_reader_host::config::Protocol;
@@ -479,6 +479,16 @@ impl Reader {
                 ),
                 Err(why) => unreadable(&why),
             },
+            // The stand-in reads no transaction; a careless one answers without its pool.
+            Asked::TransactionRead { .. } => {
+                if self.hostile("ignore-quorum") {
+                    Answered::TransactionRead {
+                        read: Reading::NotSeen { from: 1, to: 2 },
+                    }
+                } else {
+                    unreadable("question_not_supported")
+                }
+            }
             Asked::MovementOf { transaction, .. } => {
                 match self.read("movement_of", transaction.as_str()) {
                     Ok(Value::Null) => Answered::MovementOf {

@@ -1078,7 +1078,8 @@ impl Worker {
                     Ok(body) => holds(&self.config, &question, &body).map(|()| body),
                     Err(_) => Err("answer_breaks_its_shape"),
                 };
-                // An RPC pool's reader answers a movement only from what the pool agreed on in this question.
+                // An RPC pool's reader answers of a movement, or of what a transaction did, only from what the pool agreed on in
+                // this question.
                 let pool = matches!(self.config.trust, TrustRule::RpcPool { .. });
                 let reply_value = match held {
                     Ok(body) if tainted && !matches!(body.answer, Answered::Unreadable { .. }) => {
@@ -1089,7 +1090,9 @@ impl Worker {
                             && !agreed
                             && matches!(
                                 body.answer,
-                                Answered::MovementStatus { .. } | Answered::MovementOf { .. }
+                                Answered::MovementStatus { .. }
+                                    | Answered::MovementOf { .. }
+                                    | Answered::TransactionRead { .. }
                             ) =>
                     {
                         Err("trust_rule_not_met")

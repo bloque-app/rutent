@@ -188,6 +188,27 @@ impl RpcEndpoint {
     }
 }
 
+checked_text!(
+    /// A Substrate block's or extrinsic's hash: `0x` and 64 lower-case hexadecimal characters. Schema:
+    /// `urn:rutent:reader:common#/$defs/hash`.
+    ChainHash,
+    |t| t.len() == 66 && t.starts_with("0x") && is_lower_hex(&t[2..]),
+    "a hash is 0x and 64 lower-case hexadecimal characters"
+);
+
+checked_text!(
+    /// The error an extrinsic failed with, the runtime's `DispatchError` as it encodes it: `0x` and an even number of
+    /// lower-case hexadecimal characters, 2 to 510. Schema: `urn:rutent:reader:common#/$defs/dispatch_error`.
+    DispatchErrorBytes,
+    |t| {
+        (4..=512).contains(&t.len())
+            && t.len().is_multiple_of(2)
+            && t.starts_with("0x")
+            && is_lower_hex(&t[2..])
+    },
+    "a dispatch error is 0x and 1 to 255 bytes in lower-case hexadecimal"
+);
+
 /// A count of blocks: at least one. Schema: `urn:rutent:reader:common#/$defs/depth`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
@@ -373,6 +394,13 @@ pub enum Asked {
         /// The movement asked about.
         movement: Id,
     },
+    /// What a transaction did, by its hash on the network (5.0.0).
+    TransactionRead {
+        /// The segment's transaction, Core's own: what the answer is held to.
+        transaction: Id,
+        /// The transaction's hash on the network.
+        hash: ChainHash,
+    },
     /// The movement the network ties to a segment's transaction (2.0.0, `T-031-09`): first by the on-chain
     /// transaction its provider reported, where there is one, which the reader verifies itself; otherwise, the
     /// fallback, by the one transfer of the asset and exact amount between the two addresses in a bounded window of
@@ -419,6 +447,7 @@ impl Asked {
             Asked::NetworkRules(_) => "network_rules",
             Asked::MovementStatus { .. } => "movement_status",
             Asked::MovementOf { .. } => "movement_of",
+            Asked::TransactionRead { .. } => "transaction_read",
         }
     }
 
@@ -582,6 +611,111 @@ impl Ambiguous {
     }
 }
 
+/// The most transfers a final reading names: a transaction with more has no reading. Schema:
+/// `urn:rutent:reader:answer#/$defs/reading`.
+pub const MOST_TRANSFERS: usize = 256;
+
+/// A transfer, a mint or a burn a transaction made. Schema: `urn:rutent:reader:answer#/$defs/read_transfer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadTransfer {
+    /// The movement's id on the network.
+    pub id: Id,
+    /// The event's position among the transaction's own events, from zero.
+    pub position: u32,
+    /// The asset.
+    pub asset: Id,
+    /// The amount, in the asset's unit on the network.
+    pub amount: Amount,
+    /// The address it left; none for a mint.
+    #[serde(
+        default,
+        deserialize_with = "some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub from: Option<Id>,
+    /// The address it reached; none for a burn.
+    #[serde(
+        default,
+        deserialize_with = "some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub to: Option<Id>,
+}
+
+/// How an extrinsic ended, by `result`. Schema: `urn:rutent:reader:answer#/$defs/outcome`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Outcome {
+    /// `System.ExtrinsicSuccess`. It says nothing of a payout: an extrinsic can succeed while a call inside it did not.
+    Succeeded(NoDetail),
+    /// `System.ExtrinsicFailed`.
+    Failed {
+        /// Its error.
+        error: DispatchErrorBytes,
+    },
+}
+
+/// What a reader read of a transaction, by `status`. Schema: `urn:rutent:reader:answer#/$defs/reading`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Reading {
+    /// It is in a finalised block.
+    Final {
+        /// The block's number.
+        block: u64,
+        /// The block's hash.
+        block_hash: ChainHash,
+        /// The block's time, as the network's state holds it: milliseconds since 1970.
+        block_time_ms: u64,
+        /// The extrinsic's index in the block.
+        index: u32,
+        /// How it ended.
+        outcome: Outcome,
+        /// The transfers it made, which may be none. An empty list does not mean no value moved: the native currency
+        /// and assets with no spelling here are not listed.
+        transfers: Vec<ReadTransfer>,
+    },
+    /// No extrinsic of that hash is in the blocks `from..=to`, or it is an inherent. Never final: it grades nothing.
+    NotSeen {
+        /// The first block read.
+        from: u64,
+        /// The last.
+        to: u64,
+    },
+}
+
+impl Reading {
+    /// Checks its rules: a final reading names at most [`MOST_TRANSFERS`] transfers, each once and each with an address
+    /// it left or reached; a range of blocks starts no later than it ends.
+    pub fn check(&self) -> Result<(), Violation> {
+        match self {
+            Reading::Final { transfers, .. } => {
+                if transfers.len() > MOST_TRANSFERS {
+                    return Err(Violation(
+                        "a final reading names at most its contract's number of transfers",
+                    ));
+                }
+                if transfers.iter().any(|t| t.from.is_none() && t.to.is_none()) {
+                    return Err(Violation("a transfer names an address it left or reached"));
+                }
+                if transfers
+                    .iter()
+                    .enumerate()
+                    .any(|(i, t)| transfers[..i].iter().any(|o| o.id == t.id))
+                {
+                    return Err(Violation("a transaction's read names each transfer once"));
+                }
+                Ok(())
+            }
+            Reading::NotSeen { from, to } if from > to => {
+                Err(Violation("a range of blocks starts no later than it ends"))
+            }
+            Reading::NotSeen { .. } => Ok(()),
+        }
+    }
+}
+
 /// What a reader answers, by `answer`: the kind of the question asked, or that it can't stand behind an answer.
 /// Schema: `urn:rutent:reader:answer#/$defs/answered`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -596,6 +730,11 @@ pub enum Answered {
     MovementStatus {
         /// Where it stands.
         standing: Standing,
+    },
+    /// What the transaction asked about did, to a `transaction_read` question (5.0.0).
+    TransactionRead {
+        /// What was read of it.
+        read: Reading,
     },
     /// The movement tied to the transaction asked about, to a `movement_of` question: absent where it ties none,
     /// and, where several match equally, none tied and the candidates named (2.0.0). An ambiguous answer settles
@@ -632,6 +771,7 @@ impl Answered {
             Answered::NetworkRules { .. } => Some("network_rules"),
             Answered::MovementStatus { .. } => Some("movement_status"),
             Answered::MovementOf { .. } => Some("movement_of"),
+            Answered::TransactionRead { .. } => Some("transaction_read"),
             Answered::Unreadable { .. } => None,
         }
     }
@@ -673,6 +813,7 @@ impl ReaderAnswer {
         self.asked.check()?;
         match &self.answer {
             Answered::NetworkRules { rules } => rules.check()?,
+            Answered::TransactionRead { read } => read.check()?,
             Answered::MovementOf {
                 movement,
                 ambiguous: Some(ambiguous),

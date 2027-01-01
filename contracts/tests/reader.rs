@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use jsonschema::{Registry, Validator};
 use rutent_contracts::provider_role::{Deployment, ProtocolVersions, PublicKey, Statement};
 use rutent_contracts::reader::{
-    ANSWER_SHAPE, Answered, Asked, Expected, LEAST_QUORUM, NetworkIdentity, ReaderAnswer,
-    ReaderMismatch, ReaderQuestion, RequestId, RpcEndpoint, TrustRule, VERSION, check_pairing,
-    check_reader_answer, is_host_name,
+    ANSWER_SHAPE, Answered, Asked, ChainHash, Expected, LEAST_QUORUM, NetworkIdentity,
+    ReaderAnswer, ReaderMismatch, ReaderQuestion, RequestId, RpcEndpoint, TrustRule, VERSION,
+    check_pairing, check_reader_answer, is_host_name,
 };
 use rutent_contracts::router_api::{Timestamp, Version};
 use serde::Serialize;
@@ -24,7 +24,15 @@ const REFERRED: [&str; 1] = ["provider-role"];
 
 /// Invalid fixtures the schemas accept and the Rust types refuse, each with the refusal it must give. Every other
 /// invalid fixture is refused by both.
-const RUST_RULES: [(&str, &str); 5] = [
+const RUST_RULES: [(&str, &str); 7] = [
+    (
+        "answer-of-a-transaction-read-naming-one-transfer-twice",
+        "a transaction's read names each transfer once",
+    ),
+    (
+        "answer-of-a-transaction-not-seen-over-a-backwards-range",
+        "a range of blocks starts no later than it ends",
+    ),
     (
         "answer-of-an-rpc-pool-naming-one-host-with-and-without-a-trailing-slash",
         "an rpc pool names each host once",
@@ -455,6 +463,30 @@ fn reader_answer_to_another_request_or_movement_than_the_one_asked_is_refused() 
     );
 }
 
+// verifies: DEC-4, DEC-28
+#[test]
+fn a_transaction_read_is_held_to_the_transaction_and_the_hash_asked() {
+    let of = question("question-for-what-a-transaction-did");
+    let read = answer("answer-of-a-transaction-read-final");
+    assert_eq!(held(&of, &read), Ok(()));
+    let mut other = read.clone();
+    if let Asked::TransactionRead { transaction, .. } = &mut other.statement.asked {
+        *transaction = "tx-seg-3".parse_id();
+    }
+    assert_eq!(
+        held(&of, &other),
+        Err(vec![ReaderMismatch::AboutAnotherTransaction])
+    );
+    let mut other = read.clone();
+    if let Asked::TransactionRead { hash, .. } = &mut other.statement.asked {
+        *hash = ChainHash::new(format!("0x{}", "2b".repeat(32))).unwrap();
+    }
+    assert_eq!(
+        held(&of, &other),
+        Err(vec![ReaderMismatch::MatchesByOtherFields])
+    );
+}
+
 /// An answer is held to the reader the listing names: its maker, its statement key and its version; and to the
 /// question's deadline on Core's own clock, never the host's: the answer's `made_at` is not read; to the envelope's
 /// deployment and protocol version; and to its own rules, built in memory as read (`DEC-28`, `REQ-AUD-4`,
@@ -868,4 +900,34 @@ fn a_light_client_may_name_history_sources_each_once() {
         ]),
     );
     assert!(through_rust("answer", &value).is_err(), "Rust");
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transaction_read_names_at_most_256_transfers() {
+    let of = |n: usize| {
+        let mut value = fixture("valid", "answer-of-a-transaction-read-final");
+        let transfers = &mut value["statement"]["answer"]["read"]["transfers"];
+        let one = transfers[0].clone();
+        *transfers = (0..n)
+            .map(|i| {
+                let mut t = one.clone();
+                t["id"] = format!("1200-2-{i}").into();
+                t["position"] = i.into();
+                t
+            })
+            .collect::<Vec<_>>()
+            .into();
+        value
+    };
+    assert!(validator("answer").is_valid(&of(256)));
+    assert!(through_rust("answer", &of(256)).is_ok());
+    assert!(!validator("answer").is_valid(&of(257)), "the schema");
+    let refused = through_rust("answer", &of(257));
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("at most its contract's number of transfers")),
+        "the types: {refused:?}"
+    );
 }

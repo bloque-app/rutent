@@ -1,9 +1,10 @@
 //! Reading finalised blocks and answering movement questions (`T-031-02` part 8): the window over a fake chain whose
 //! events are built by hand in the SCALE encoding the pinned metadata describes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use parity_scale_codec::{Compact, Encode};
 use rutent_contracts::provider_role::PublicTransaction;
@@ -12,7 +13,8 @@ use rutent_contracts::router_api::{Amount, Id};
 use rutent_reader_kreivo::address;
 use rutent_reader_kreivo::events::{Layout, transaction_hash};
 use rutent_reader_kreivo::pins::{self, sha256_hex};
-use rutent_reader_kreivo::read::Chain;
+use rutent_reader_kreivo::read::{BUDGET, Chain, IDLE_READ_TIME, WINDOW};
+use rutent_reader_kreivo::serve::REFRESH_EVERY;
 use rutent_reader_kreivo::startup::{Block, Node};
 
 const METADATA: &[u8] = include_bytes!("fixtures/kreivo-metadata-41816076.scale");
@@ -590,6 +592,57 @@ fn a_reader_that_reads_faster_than_the_head_moves_keeps_up_across_idle_refreshes
             ambiguous: None
         }
     ));
+}
+
+// verifies: DEC-28
+#[test]
+fn an_idle_cycle_can_read_more_blocks_than_the_chain_makes_in_it() {
+    // A block every 2.08 s, and a light client taken to read three a second. A cycle is the wait and then the read.
+    const BLOCK_SECONDS: f64 = 2.08;
+    const READ_PER_SECOND: f64 = 3.0;
+    // What a cycle can read is at least half as much again as what is made in it.
+    const MARGIN: f64 = 1.5;
+    let read = READ_PER_SECOND * IDLE_READ_TIME.as_secs_f64();
+    let made = (REFRESH_EVERY + IDLE_READ_TIME).as_secs_f64() / BLOCK_SECONDS;
+    assert!(
+        read >= MARGIN * made,
+        "an idle cycle reads {read:.2} blocks while the chain makes {made:.2}"
+    );
+}
+
+// verifies: DEC-28
+#[test]
+#[ignore = "a measurement, not a check"]
+fn reading_while_idle_keeps_up_with_the_chain_at_a_light_clients_pace() {
+    // The same on a clock, twenty times faster than on the network: the waits between reads and the time each may run
+    // are the serving loop's. It sleeps, so a slow machine can fail it with nothing wrong. Run with
+    // `cargo test --test read -- --ignored --nocapture`.
+    const SCALE: u32 = 20;
+    let block_time = Duration::from_millis(2080) / SCALE;
+    let mut node = chain(0, 400);
+    let first = 200;
+    node.head = first;
+    let mut chain = Chain::new(layout(), pinned_spec(), WINDOW, BUDGET);
+    while !chain.is_full() {
+        chain.refresh(&mut node).unwrap();
+    }
+    node.delay = Duration::from_secs(1) / 3 / SCALE;
+    let started = Instant::now();
+    while node.head < first + 60 {
+        std::thread::sleep(REFRESH_EVERY / SCALE);
+        node.head = first + (started.elapsed().as_nanos() / block_time.as_nanos()) as u64;
+        chain
+            .refresh_within(&mut node, IDLE_READ_TIME / SCALE)
+            .unwrap();
+    }
+    let read: HashSet<u64> = node.fetched.iter().copied().collect();
+    let missing: Vec<u64> = (first + 1..=node.head)
+        .filter(|n| !read.contains(n))
+        .collect();
+    assert!(
+        missing.len() <= 4,
+        "the reads fell behind the head: {missing:?} not read"
+    );
 }
 
 // verifies: DEC-28

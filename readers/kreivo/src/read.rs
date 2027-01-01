@@ -1,5 +1,5 @@
 //! Reading finalised blocks and answering movement questions from them (`T-031-02` part 8): the walk over the light
-//! client's finalised blocks, the bounded window of decoded transfers it keeps, and the two questions it answers.
+//! client's finalised blocks, the bounded window of decoded transfers it keeps, and the three questions it answers.
 //!
 //! Only **finalised** blocks are read: the walk starts at the client's finalised head and goes back by parent hashes,
 //! and a block's transfers are kept by its hash, so a finalised block is decoded once. The window is the last
@@ -10,8 +10,14 @@
 //!   nothing it is not sure of, so it does not say "pending" or "unknown" of a block it has not read; of one below all
 //!   that is kept it is `outside_window`, and of one missing above that `history_unavailable`.
 //! - `movement_of` with a reported transaction that no block held has is `history_unavailable` (unreadable) where
-//!   blocks are missing, and `report_not_in_window` where none is; never "no movement". With no report, the fallback's
-//!   contract is itself a bounded window, so no match is "no movement", and it searches the window alone.
+//!   blocks are missing, and `report_not_in_window` where none is; never "no movement". One that a held block has, and
+//!   that ties nothing while a block is missing, is `history_unavailable` too. With no report, the fallback's contract
+//!   is itself a bounded window, so no match is "no movement", and it searches the window alone.
+//! - `transaction_read` is answered from the log. While a block is missing only one that succeeded is `final`: one
+//!   that failed, and one the log does not hold, are `history_unavailable`, never `not_seen`.
+//!
+//! Where one of these is `history_unavailable`, it is `history_gap_long` once the log has lacked blocks for long
+//! ([`GAP_LONG`]).
 //!
 //! A window is filled [`BUDGET`] blocks at a time, from the head down, and is never holed: a block the client can't
 //! give ends the walk, and what was read down to it is kept. Until it is full, a fallback search that finds nothing is
@@ -27,11 +33,14 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rutent_contracts::provider_role::NoDetail;
-use rutent_contracts::reader::{Answered, Asked, Movement, Reason, Standing};
+use rutent_contracts::reader::{
+    Answered, Asked, ChainHash, DispatchErrorBytes, MOST_TRANSFERS, Movement, Outcome,
+    ReadTransfer, Reading, Reason, Standing,
+};
 use rutent_contracts::router_api::Id;
 
 use crate::address;
-use crate::blocklog::{Fault, Log, Logged, Mark};
+use crate::blocklog::{Extrinsic, Fault, Log, Logged, Mark};
 use crate::events::Layout;
 use crate::movement::{Ask, Transfer, movement_of};
 use crate::startup::{Block, Node};
@@ -58,6 +67,23 @@ pub const GAP_LONG: Duration = Duration::from_secs(3600);
 
 /// The file, in the log's directory, that holds when the gap open now was first seen, in seconds since the epoch.
 const GAP_SINCE: &str = "gap.since";
+
+/// What a test has the filler do where it may: between two takings of the log's lock by the thread that answers.
+#[cfg(test)]
+mod released {
+    use std::cell::RefCell;
+
+    thread_local! {
+        pub static NEXT: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    }
+
+    /// Runs what is set, once.
+    pub fn run() {
+        if let Some(next) = NEXT.with(|n| n.borrow_mut().take()) {
+            next();
+        }
+    }
+}
 
 fn locked(log: &Mutex<Log>) -> MutexGuard<'_, Log> {
     log.lock().unwrap_or_else(|e| e.into_inner())
@@ -216,7 +242,10 @@ impl Chain {
 
     /// Runs `f` on the log, if one is open.
     fn on_log<R>(&self, f: impl FnOnce(&mut Log) -> R) -> Option<R> {
-        self.blocks.as_deref().map(|log| f(&mut locked(log)))
+        let done = self.blocks.as_deref().map(|log| f(&mut locked(log)));
+        #[cfg(test)]
+        released::run();
+        done
     }
 
     /// Notes since when the log has lacked blocks, and keeps it beside the log.
@@ -680,13 +709,24 @@ impl Chain {
                 }
             }
             Asked::NetworkRules(_) => return Ok(unreadable("not_a_movement_question")),
+            // Its hash is of the one spelling the contract takes.
+            Asked::TransactionRead { .. } => {}
         }
         let refreshed = self.refresh(node);
+        // The filler can find the log in conflict while the refresh runs, and not every answer reads the log after it:
+        // taken here, each answer holds as of a moment after its own refresh. This is the one way a question reaches
+        // the window or the log: the serving loop calls nothing else, and what answers from them below is private.
+        self.take_failure();
         if let Some((label, _)) = self.stopped {
             return Ok(unreadable(label));
         }
         refreshed.map_err(|why| format!("the finalised blocks could not be read: {why}"))?;
-        Ok(match asked {
+        Ok(self.answer_refreshed(asked))
+    }
+
+    /// The answer to `asked`, a question whose spelling passed, from what the reader holds now.
+    fn answer_refreshed(&mut self, asked: &Asked) -> Answered {
+        match asked {
             Asked::MovementStatus { movement } => self.status(movement),
             Asked::MovementOf {
                 asset,
@@ -696,18 +736,26 @@ impl Chain {
                 reported,
                 ..
             } => {
+                // For a report: whether a block that should be held is not, as of when it was looked for.
+                let mut missing = false;
                 let transfers = match reported {
                     // A report is answered from every block held that has its transaction, however old.
-                    Some(r) => match match self.of_transaction(&r.hash) {
-                        Ok(held) => held,
-                        Err(why) => return Ok(unreadable(why)),
-                    } {
-                        Some(transfers) => transfers,
-                        // No block held has it. Where blocks are missing, it may be in one of them; where none is, it is
-                        // not in what the reader holds.
-                        None if self.has_gap() => return Ok(unreadable(self.history_label())),
-                        None => return Ok(unreadable("report_not_in_window")),
-                    },
+                    Some(r) => {
+                        let held = match self.of_transaction(&r.hash) {
+                            Ok((held, lacking)) => {
+                                missing = lacking;
+                                held
+                            }
+                            Err(why) => return unreadable(why),
+                        };
+                        match held {
+                            Some(transfers) => transfers,
+                            // No block held has it. Where blocks are missing, it may be in one of them; where none is,
+                            // it is not in what the reader holds.
+                            None if missing => return unreadable(self.history_label()),
+                            None => return unreadable("report_not_in_window"),
+                        }
+                    }
                     None => self.transfers(),
                 };
                 let answered = movement_of(
@@ -735,31 +783,78 @@ impl Chain {
                     None if settled && !self.is_full() => unreadable("window_filling"),
                     // Nor can a window that stops below the head.
                     None if settled && !self.is_current() => unreadable("window_behind"),
+                    // A report that ties nothing is not "none" while a block is missing: any extrinsic can be in a
+                    // second block, and what it moved there is not known.
+                    Some(_)
+                        if missing
+                            && matches!(answered, Answered::MovementOf { movement: None, .. })
+                            && settled =>
+                    {
+                        unreadable(self.history_label())
+                    }
                     _ => answered,
                 }
             }
             Asked::NetworkRules(_) => unreadable("not_a_movement_question"),
-        })
+            Asked::TransactionRead { hash, .. } => self.read_of(hash.as_str()),
+        }
     }
 
-    /// Whether a block that should be held is not: the head is not reached, or there is a gap below it.
-    fn has_gap(&self) -> bool {
-        !self.is_current()
-            || self.segments.len() > 1
-            || self.on_log(|log| log.has_gap()).unwrap_or(false)
+    /// What the transaction `hash` did, from the log's record of its block. A hash two extrinsics have is never read;
+    /// while a block is missing, one no block held has is not "not seen", and a failure is not final.
+    fn read_of(&mut self, hash: &str) -> Answered {
+        // One taking of the log: the filler can't close a gap between what was found and what is said to be missing.
+        let seen = match self.on_log(|log| log.snapshot(hash)) {
+            Some(Ok(seen)) => seen,
+            Some(Err(fault)) => return unreadable(self.unread(&fault)),
+            // With no log, nothing of an extrinsic is kept.
+            None => return unreadable("history_unavailable"),
+        };
+        let missing = self.window_gap() || seen.has_gap;
+        let read = match seen.included.as_slice() {
+            [] => match seen.floor.zip(seen.highest) {
+                // Told to begin above the highest block held: no block is in the range it would name.
+                Some((from, to)) if from > to => return unreadable("read_from_block_not_reached"),
+                Some((from, to)) if !missing => Reading::NotSeen { from, to },
+                _ => return unreadable(self.history_label()),
+            },
+            // A block missing may hold the same hash having succeeded.
+            [(_, extrinsic)] if extrinsic.error.is_some() && missing => {
+                return unreadable(self.history_label());
+            }
+            [(block, extrinsic)] => match final_reading(block, extrinsic) {
+                Ok(read) => read,
+                Err(why) => return unreadable(why),
+            },
+            _ => return unreadable("hash_not_unique"),
+        };
+        Answered::TransactionRead { read }
     }
 
-    /// The transfers of the transaction `hash` in the blocks held, in the log or the window; `None` if no block held
-    /// has it. `Err` is the label where the log couldn't be read: nothing is said then.
-    fn of_transaction(&mut self, hash: &str) -> Result<Option<Vec<Transfer>>, &'static str> {
-        match self.on_log(|log| log.transaction(hash)) {
-            Some(Ok(Some(transfers))) => return Ok(Some(transfers)),
+    /// Whether the window itself says a block is not held: the head is not reached, or there is a gap below it.
+    fn window_gap(&self) -> bool {
+        !self.is_current() || self.segments.len() > 1
+    }
+
+    /// The transfers of the transaction `hash` in the blocks held, in the log or the window, `None` if no block held
+    /// has it; and whether a block that should be held is not, both as of one taking of the log. `Err` is the label
+    /// where the log couldn't be read: nothing is said then.
+    fn of_transaction(
+        &mut self,
+        hash: &str,
+    ) -> Result<(Option<Vec<Transfer>>, bool), &'static str> {
+        let seen = match self.on_log(|log| log.snapshot(hash)) {
+            Some(Ok(seen)) => Some(seen),
             Some(Err(fault)) => return Err(self.unread(&fault)),
-            _ => {}
+            None => None,
+        };
+        let missing = self.window_gap() || seen.as_ref().is_some_and(|seen| seen.has_gap);
+        if let Some(transfers) = seen.and_then(|seen| seen.transfers) {
+            return Ok((Some(transfers), missing));
         }
         let mut transfers = self.transfers();
         transfers.retain(|t| t.transaction == hash);
-        Ok((!transfers.is_empty()).then_some(transfers))
+        Ok(((!transfers.is_empty()).then_some(transfers), missing))
     }
 
     /// Takes a fault met while answering, and gives the label to answer with.
@@ -774,7 +869,7 @@ impl Chain {
         let Some((number, _, _)) = parse_id(movement.as_str()) else {
             return unreadable("non_canonical_spelling");
         };
-        let logged = match self.on_log(|log| log.answerable(number)) {
+        let logged = match self.on_log(|log| log.sound().and_then(|()| log.answerable(number))) {
             Some(Ok(held)) => held,
             Some(Err(fault)) => return unreadable(self.unread(&fault)),
             None => None,
@@ -819,6 +914,43 @@ impl Chain {
     }
 }
 
+/// The reading of `extrinsic`, which is in `block`.
+fn final_reading(block: &Logged, extrinsic: &Extrinsic) -> Result<Reading, &'static str> {
+    let outcome = match &extrinsic.error {
+        None => Outcome::Succeeded(NoDetail {}),
+        Some(error) => {
+            let text: String = error.iter().map(|b| format!("{b:02x}")).collect();
+            Outcome::Failed {
+                error: DispatchErrorBytes::new(format!("0x{text}")).ok_or("error_unspelled")?,
+            }
+        }
+    };
+    let transfers: Vec<ReadTransfer> = block
+        .transfers
+        .iter()
+        .filter(|t| parse_id(t.id.as_str()).is_some_and(|(_, index, _)| index == extrinsic.index))
+        .map(|t| ReadTransfer {
+            id: t.id.clone(),
+            position: t.position,
+            asset: t.asset.clone(),
+            amount: t.amount.clone(),
+            from: t.from.clone(),
+            to: t.to.clone(),
+        })
+        .collect();
+    if transfers.len() > MOST_TRANSFERS {
+        return Err("too_many_transfers");
+    }
+    Ok(Reading::Final {
+        block: block.number,
+        block_hash: ChainHash::new(block.hash.clone()).ok_or("block_hash_unspelled")?,
+        block_time_ms: block.time_ms,
+        index: extrinsic.index,
+        outcome,
+        transfers,
+    })
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -836,3 +968,6 @@ fn parse_id(id: &str) -> Option<(u64, u32, u32)> {
     }
     Some((block, extrinsic, event))
 }
+
+#[cfg(test)]
+mod tests;
