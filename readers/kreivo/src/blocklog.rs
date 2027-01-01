@@ -7,7 +7,7 @@
 //! it.
 //!
 //! **Files.** `blocks-<sequence>.log` in the reader's state directory itself: the reader's jail lets it make no
-//! directory. Each is a header ([`MAGIC`], the format's number, then the digest its chain starts from) and at most
+//! directory. Each is a header (`MAGIC`, the format's number, then the digest its chain starts from) and at most
 //! [`SEGMENT`] records. A record is a length, the length's complement, a body, and `blake2b-256` of the digest before it
 //! followed by the body. The index, by number, by block hash and by transaction hash, is in memory, built at a start.
 //!
@@ -887,7 +887,7 @@ impl Log {
     }
 
     /// The number of the block of this hash, if held: block `number` where the caller knows which it must be, else one
-    /// of the [`NEWEST`] highest held.
+    /// of the `NEWEST` highest held.
     pub fn number_of(&self, hash: &str, number: Option<u64>) -> Option<u64> {
         let wanted = unhex(hash)?;
         match number {
