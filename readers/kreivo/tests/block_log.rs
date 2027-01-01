@@ -22,12 +22,14 @@ use rutent_contracts::reader::{
 use rutent_contracts::router_api::{Amount, Id, Timestamp, Version};
 use rutent_reader_host::config::LightClientRule;
 use rutent_reader_host::wire::{FromReader, ToReader, read_frame, write_frame};
-use rutent_reader_kreivo::blocklog::{Class, Extrinsic, ExtrinsicKind, Log, Logged, RETAIN};
+use rutent_reader_kreivo::blocklog::{Class, Extrinsic, ExtrinsicKind, Log, Logged, Mark, RETAIN};
+use rutent_reader_kreivo::events::Layout;
 use rutent_reader_kreivo::events::transaction_hash;
 use rutent_reader_kreivo::pins;
+use rutent_reader_kreivo::read::Chain as Window;
 use rutent_reader_kreivo::serve::{Settings, serve};
 use rutent_reader_kreivo::startup::{Block, Node};
-use rutent_reader_kreivo::state::Sealer;
+use rutent_reader_kreivo::state::{STATE_FILE, Sealer};
 
 const METADATA: &[u8] = include_bytes!("fixtures/kreivo-metadata-41816076.scale");
 
@@ -1063,4 +1065,167 @@ fn a_log_of_thirty_days_opens_within_the_start_limit() {
     println!("{RETAIN} blocks, {bytes} bytes: written in {wrote:?}, opened in {opened:?}");
     assert_eq!(log.runs(), [(1, RETAIN)]);
     assert!(opened < std::time::Duration::from_secs(5), "{opened:?}");
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_logged_after_the_seal_is_not_answered_from_until_the_head_reaches_it() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    // Blocks 501 to 520 are read and logged, and the reader closes with no save.
+    chain.0.lock().unwrap().head = 520;
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    reader.stop();
+    chain.0.lock().unwrap().head = 1000;
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    assert_eq!(tied(&reader.ask(report_of(signed(470)))), "470-1-1");
+    assert_eq!(
+        label(&reader.ask(report_of(signed(510)))),
+        "history_unavailable"
+    );
+    reader.stop();
+}
+
+/// A log of blocks 1 to `last` in files of ten, and the mark of its top.
+fn log_in_tens(dir: &Dir, last: u64, adjust: impl Fn(&mut Logged)) -> Mark {
+    let mut log = Log::open_with(&dir.0, 10, RETAIN).unwrap();
+    for number in 1..=last {
+        let mut block = logged(number);
+        adjust(&mut block);
+        log.append(&block).unwrap();
+    }
+    log.sync().unwrap();
+    log.mark().unwrap()
+}
+
+// verifies: DEC-28
+#[test]
+fn the_seal_joins_back_only_while_each_file_starts_where_the_one_before_ends() {
+    // The first of two files rewritten whole, its digests redone.
+    let (dir, other) = (Dir::new(), Dir::new());
+    let mark = log_in_tens(&dir, 20, |_| {});
+    log_in_tens(&other, 20, |block| block.spec_version = 2);
+    std::fs::copy(&log_files(&other.0)[0], &log_files(&dir.0)[0]).unwrap();
+    let mut log = Log::open_with(&dir.0, 10, RETAIN).unwrap();
+    assert!(log.trust(Some(&mark)));
+    assert!(log.answerable(15).unwrap().is_some());
+    assert!(
+        log.answerable(5).unwrap().is_none(),
+        "not covered by the seal"
+    );
+    let notes = log.take_notes();
+    assert_eq!(
+        notes.iter().filter(|n| n.contains("chain")).count(),
+        1,
+        "{notes:?}"
+    );
+
+    // A file in the middle set aside.
+    let dir = Dir::new();
+    let mark = log_in_tens(&dir, 30, |_| {});
+    let file = log_files(&dir.0)[1].clone();
+    let mut bytes = std::fs::read(&file).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 1;
+    std::fs::write(&file, bytes).unwrap();
+    let mut log = Log::open_with(&dir.0, 10, RETAIN).unwrap();
+    assert!(log.trust(Some(&mark)));
+    assert!(log.answerable(25).unwrap().is_some());
+    assert!(
+        log.answerable(5).unwrap().is_none(),
+        "beyond the file set aside"
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_that_cannot_be_written_is_not_read_and_is_read_again() {
+    let (dir, mut chain) = (Dir::new(), chain_at(500));
+    let pin = pins::parse_metadata(pins::METADATA).unwrap();
+    let layout = Layout::from_metadata(METADATA, &pin.sha256).unwrap();
+    let log = Log::open(&dir.0).unwrap();
+    let mut window = Window::new(layout, pin.spec_version, 200, 50).with_log(log);
+    // The log's first file can't be made.
+    let blocked = dir.0.join("blocks-00000000.log");
+    std::fs::create_dir(&blocked).unwrap();
+    for _ in 0..3 {
+        let answered = window.answer(&mut chain, &report_of(signed(500)));
+        assert!(
+            matches!(&answered, Err(_) | Ok(Answered::Unreadable { .. })),
+            "{answered:?}"
+        );
+    }
+    std::fs::remove_dir(&blocked).unwrap();
+    let answered = window.answer(&mut chain, &report_of(signed(500))).unwrap();
+    assert_eq!(tied(&answered), "500-1-1");
+    drop(window);
+    let log = Log::open(&dir.0).unwrap();
+    assert_eq!(log.runs(), [(451, 500)]);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_log_the_disk_will_not_give_keeps_the_reader_from_starting_and_its_sealed_top_stays() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    let sealed = std::fs::read_to_string(dir.0.join(STATE_FILE)).unwrap();
+    assert!(sealed.contains("log_top"));
+    let blocked = dir.0.join("blocks-00000009.log");
+    std::fs::create_dir(&blocked).unwrap();
+    let mut reader = Reader::start_with(&dir, &chain, saves_often);
+    assert_eq!(
+        label(&reader.ask(Asked::NetworkRules(NoDetail {}))),
+        "log_unavailable"
+    );
+    std::thread::sleep(Duration::from_millis(200));
+    reader.pump();
+    reader.stop();
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join(STATE_FILE)).unwrap(),
+        sealed
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_record_that_is_not_the_one_indexed_is_a_conflict() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    let (other, forked) = (Dir::new(), chain_at(500));
+    forked.0.lock().unwrap().fork_at = Some(0);
+    read_to_500(&other, &forked);
+    chain.0.lock().unwrap().head = 1000;
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    // Rewritten under the running reader.
+    std::fs::write(
+        &log_files(&dir.0)[0],
+        std::fs::read(&log_files(&other.0)[0]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(label(&reader.ask(report_of(signed(305)))), "log_conflict");
+    stopped(&mut reader, "log_conflict");
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn the_floor_follows_what_is_deleted_for_age() {
+    let dir = Dir::new();
+    let mut log = Log::open_with(&dir.0, 10, 30).unwrap();
+    log.set_floor(1).unwrap();
+    for number in 1..=100 {
+        log.append(&logged(number)).unwrap();
+    }
+    log.sync().unwrap();
+    for reopened in [false, true] {
+        let lowest = log.runs()[0].0;
+        assert!(lowest > 1, "files were deleted");
+        assert_eq!(log.floor(), Some(lowest), "reopened: {reopened}");
+        log = Log::open_with(&dir.0, 10, 30).unwrap();
+        log.join(100);
+        assert!(!log.has_gap(), "reopened: {reopened}");
+    }
 }
