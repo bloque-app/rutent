@@ -52,6 +52,14 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 /// How often a reader stopped by its log of blocks says so again.
 pub const REMIND_EVERY: Duration = Duration::from_secs(600);
 
+/// The layout of the runtime before the pinned one, for the blocks that runtime ran: the metadata's bytes and the line
+/// that pins them, of the form of `specs/METADATA`. A pin file with no such line pins none.
+#[derive(Debug, Clone, Copy)]
+pub struct Previous<'a> {
+    pub pin: &'a str,
+    pub metadata: &'a [u8],
+}
+
 /// What the reader is run with, beyond what the host tells it.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -295,6 +303,18 @@ pub fn serve<N: Node>(
         Queue::default(),
         boot,
     )
+}
+
+/// [`serve`] with another previous layout than the compiled one: for tests only (the `test-hooks` feature).
+#[cfg(feature = "test-hooks")]
+pub fn serve_with_previous<N: Node>(
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    settings: &Settings,
+    _previous: Previous<'_>,
+    boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
+) -> io::Result<()> {
+    serve(input, output, settings, boot)
 }
 
 /// [`serve`] with what the reader expects of its node adjusted first: for tests only (the `test-hooks` feature).

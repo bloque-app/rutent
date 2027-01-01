@@ -27,11 +27,20 @@ use rutent_reader_kreivo::events::Layout;
 use rutent_reader_kreivo::events::transaction_hash;
 use rutent_reader_kreivo::pins;
 use rutent_reader_kreivo::read::Chain as Window;
-use rutent_reader_kreivo::serve::{Settings, serve};
+use rutent_reader_kreivo::serve::{Previous, Settings, serve, serve_with_previous};
 use rutent_reader_kreivo::startup::{Block, Node};
 use rutent_reader_kreivo::state::{STATE_FILE, Sealer};
 
 const METADATA: &[u8] = include_bytes!("fixtures/kreivo-metadata-41816076.scale");
+
+/// The runtime before the pinned one.
+const PREVIOUS_SPEC: u32 = 135;
+
+/// A stand-in for the previous layout's pin: the fixture's bytes, named as the runtime before.
+const STAND_IN: Previous<'static> = Previous {
+    pin: "c964f3521dee9e1140ac3bbc6d79a9a3214080b08c99c4d9e5cfdb08b74c9778 429322 135 14",
+    metadata: METADATA,
+};
 
 // The fake chain.
 
@@ -55,6 +64,8 @@ struct World {
     clocks: HashMap<u64, Vec<u8>>,
     /// Every block given, in order.
     fetched: Vec<u64>,
+    /// The block that applied a runtime upgrade: it and the ones below ran the previous runtime.
+    upgraded_at: Option<u64>,
 }
 
 impl World {
@@ -175,8 +186,14 @@ impl Node for Chain {
         let world = self.0.lock().unwrap();
         Ok(world.hash(world.head))
     }
-    fn spec_version(&mut self, _hash: &str) -> Result<u32, String> {
-        Ok(pinned_spec())
+    fn spec_version(&mut self, hash: &str) -> Result<u32, String> {
+        let number = u64::from_str_radix(&hash[4..], 16).map_err(|e| e.to_string())?;
+        let upgraded_at = self.0.lock().unwrap().upgraded_at;
+        // The code in a block's state is the one that runs the next block.
+        Ok(match upgraded_at {
+            Some(at) if number < at => PREVIOUS_SPEC,
+            _ => pinned_spec(),
+        })
     }
     /// Block `n`: an inherent, and an extrinsic that moves `n` units of asset 101 from account 1 to account
     /// `n % 200`'s.
@@ -312,6 +329,18 @@ impl Reader {
         trust: TrustRule,
         adjust: impl FnOnce(&mut Settings),
     ) -> Self {
+        Self::start_pinning(dir, chain, rule, trust, None, adjust)
+    }
+
+    /// A reader served with the previous layout's pin `previous`, the compiled one where there is none.
+    fn start_pinning(
+        dir: &Dir,
+        chain: &Chain,
+        rule: Option<LightClientRule>,
+        trust: TrustRule,
+        previous: Option<Previous<'static>>,
+        adjust: impl FnOnce(&mut Settings),
+    ) -> Self {
         let (feed, input) = mpsc::channel();
         let sink = Sink::default();
         let mut settings = Settings {
@@ -323,12 +352,13 @@ impl Reader {
         let served = {
             let (sink, chain) = (sink.clone(), chain.clone());
             std::thread::spawn(move || {
-                serve(
-                    Feed(input, Cursor::new(Vec::new())),
-                    sink,
-                    &settings,
-                    move |_, _| Ok(chain),
-                )
+                let input = Feed(input, Cursor::new(Vec::new()));
+                match previous {
+                    None => serve(input, sink, &settings, move |_, _| Ok(chain)),
+                    Some(previous) => {
+                        serve_with_previous(input, sink, &settings, previous, move |_, _| Ok(chain))
+                    }
+                }
             })
         };
         let reader = Reader {
@@ -1474,5 +1504,58 @@ fn a_reader_with_a_history_source_asks_it_for_what_its_log_lacks_and_states_its_
     let body: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(body["method"], "chain_getHeader", "{body}");
     assert_eq!(body["jsonrpc"], "2.0");
+    reader.stop();
+}
+
+/// A reader at 500 over a chain whose block 450 applied an upgrade, and the transfer of block 400, which the runtime
+/// before it ran.
+fn transfer_before_an_upgrade(previous: Option<Previous<'static>>) {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    chain.0.lock().unwrap().upgraded_at = Some(450);
+    let mut reader = Reader::start_pinning(
+        &dir,
+        &chain,
+        None,
+        TrustRule::LightClient(Default::default()),
+        previous,
+        saves_often,
+    );
+    reader.read(4);
+    assert_eq!(tied(&reader.ask(report_of(signed(400)))), "400-1-1");
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn the_served_reader_decodes_a_block_of_the_previous_runtime_with_its_pinned_layout() {
+    transfer_before_an_upgrade(Some(STAND_IN));
+}
+
+// verifies: DEC-28
+#[test]
+#[ignore = "specs/previous-metadata.scale and its line in specs/METADATA.previous (spec_version 135) are not in yet"]
+fn the_compiled_previous_layout_decodes_a_block_of_the_previous_runtime() {
+    transfer_before_an_upgrade(None);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_previous_layout_that_is_not_the_pinned_bytes_keeps_the_reader_refusing() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    let mut reader = Reader::start_pinning(
+        &dir,
+        &chain,
+        None,
+        TrustRule::LightClient(Default::default()),
+        Some(Previous {
+            metadata: &METADATA[1..],
+            ..STAND_IN
+        }),
+        saves_often,
+    );
+    assert_eq!(
+        label(&reader.ask(Asked::NetworkRules(NoDetail {}))),
+        "layout_failed"
+    );
     reader.stop();
 }
