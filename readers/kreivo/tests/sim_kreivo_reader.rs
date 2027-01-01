@@ -96,7 +96,7 @@ fn run(node_genesis: String, metadata: Vec<u8>) -> Seen {
             identity: NetworkIdentity::GenesisHash {
                 hash: GenesisHash::new(genesis()).unwrap(),
             },
-            trust: TrustRule::LightClient(NoDetail {}),
+            trust: TrustRule::LightClient(Default::default()),
             light_client: None,
         },
     );

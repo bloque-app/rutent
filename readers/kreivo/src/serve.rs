@@ -248,7 +248,7 @@ fn rules(genesis: GenesisHash) -> NetworkRules {
         identity: NetworkIdentity::GenesisHash { hash: genesis },
         finality: Finality::Checkpoint(NoDetail {}),
         reorg: ReorgRule::UntilFinal(NoDetail {}),
-        trust: TrustRule::LightClient(NoDetail {}),
+        trust: TrustRule::LightClient(Default::default()),
     }
 }
 

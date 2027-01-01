@@ -329,7 +329,7 @@ impl Reader {
             identity: NetworkIdentity::GenesisHash {
                 hash: GenesisHash::new(kreivo_genesis()).unwrap(),
             },
-            trust: TrustRule::LightClient(NoDetail {}),
+            trust: TrustRule::LightClient(Default::default()),
             light_client: rule,
         });
         reader
@@ -881,6 +881,7 @@ fn from_block(number: u64) -> Option<LightClientRule> {
         ports: Vec::new(),
         max_connections: 1,
         read_from_block: Some(number),
+        history_in_flight: None,
     })
 }
 

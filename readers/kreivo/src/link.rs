@@ -308,6 +308,8 @@ impl Link {
                     }
                 }
             },
+            // Nothing asks a history source yet.
+            ToReader::History { .. } => {}
             // A second Start is not on this wire: ignore it.
             ToReader::Start { .. } | ToReader::Rpc { .. } => {}
             // The host's clean shutdown (`T-031-02`): the serving loop saves the state and exits, while the host holds

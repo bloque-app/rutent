@@ -32,7 +32,8 @@ use crate::keys::{resolve_seal_key, seal_holds, seal_state};
 use crate::records::START_UP;
 use crate::time::past;
 use crate::wire::{
-    FromReader, ReceiveResult, RpcResult, SealResult, ToReader, read_frame, write_frame,
+    FromReader, HistoryResult, ReceiveResult, RpcResult, SealResult, ToReader, read_frame,
+    write_frame,
 };
 use rutent_prov::keys::Resolver;
 
@@ -958,6 +959,12 @@ impl Worker {
                 }
             }
             FromReader::Close { conn } => self.egress.close(conn),
+            FromReader::History { call, .. } => {
+                let result = HistoryResult::Unreadable {
+                    why: "not_served".to_owned(),
+                };
+                self.send(&ToReader::History { call, result });
+            }
             FromReader::Seal { call, digest } => {
                 let result = match self.seal_secret() {
                     Some(secret) => match seal_state(

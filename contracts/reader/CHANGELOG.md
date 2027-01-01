@@ -1,6 +1,7 @@
 # reader changelog
 
 ## 5.0.0
+- Added to the unreleased 5.0.0: a `light_client` trust rule may name `history`, archive endpoints of blocks older than its peers serve, each once and on a host of its own. The reader proves what they give; they are no quorum. (DEC-28)
 - Breaking, forced by provider-role 7.0.0 and router-api 8.0.0 (`AMD-025`; the contract guard's major rule): this contract names provider-role's URNs or uses a contract that does, so its shapes changed with that major. No shape, type or rule of its own changed. Stacked after the open provider-role 6.0.0 (#521), which claims this contract's next major too, so this is the major after it (`AMD-025`'s design note). `VERSION` is `5.0.0`. (DEC-4, DEC-20, AMD-025)
 
 ## 3.0.0

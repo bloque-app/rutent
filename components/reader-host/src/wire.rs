@@ -85,6 +85,13 @@ pub enum ToReader {
         /// What the pool agreed on, or why there is nothing to read.
         result: RpcResult,
     },
+    /// The host's answer to an [`FromReader::History`].
+    History {
+        /// The call it answers.
+        call: u64,
+        /// The body the history source gave, or why there is none.
+        result: HistoryResult,
+    },
     /// The host's answer to an [`FromReader::Open`].
     Opened {
         /// The call it answers.
@@ -167,6 +174,22 @@ pub enum SealResult {
     },
 }
 
+/// What a history source gave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "history", rename_all = "snake_case", deny_unknown_fields)]
+pub enum HistoryResult {
+    /// The body as it came: no quorum and no reading of it, which is the reader's to prove.
+    Answered {
+        /// The body, as text.
+        body: String,
+    },
+    /// None.
+    Unreadable {
+        /// Why, as a label.
+        why: String,
+    },
+}
+
 /// What a connection gave.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "receive", rename_all = "snake_case", deny_unknown_fields)]
@@ -196,6 +219,15 @@ pub enum FromReader {
         call: u64,
         /// The endpoints to ask, as the trust rule writes them.
         endpoints: Vec<String>,
+        /// The request's body.
+        body: String,
+    },
+    /// One JSON-RPC request, `POST /`, to one of a light client's history sources, answered by the body as it comes.
+    History {
+        /// The call's number, the reader's.
+        call: u64,
+        /// The endpoint to ask, as the trust rule writes it.
+        endpoint: String,
         /// The request's body.
         body: String,
     },

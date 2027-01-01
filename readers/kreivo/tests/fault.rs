@@ -4,7 +4,6 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{GenesisHash, NetworkIdentity, TrustRule};
 use rutent_contracts::router_api::{Id, Version};
 use rutent_reader_host::wire::{ToReader, write_frame};
@@ -48,7 +47,7 @@ fn a_reader_whose_standard_error_is_gone_still_exits_6_on_a_frame_it_cannot_read
         identity: NetworkIdentity::GenesisHash {
             hash: GenesisHash::new(format!("0x{}", "cd".repeat(32))).unwrap(),
         },
-        trust: TrustRule::LightClient(NoDetail {}),
+        trust: TrustRule::LightClient(Default::default()),
         light_client: None,
     };
     write_frame(&mut input, &serde_json::to_vec(&start).unwrap()).unwrap();

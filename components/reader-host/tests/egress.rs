@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use common::*;
 use rutent_contracts::module_interface::{CallOutcome, RefusalReason, Refused};
-use rutent_contracts::reader::{Answered, Standing};
+use rutent_contracts::reader::{Answered, LightClientSources, RpcEndpoint, Standing, TrustRule};
 use rutent_prov::egress::Response;
 use rutent_reader_host::ReaderConfig;
 use rutent_reader_host::config::Protocol;
@@ -753,4 +753,77 @@ fn an_opening_that_settles_while_the_host_stops_the_reader_is_answered_and_given
         "and left on its own: {took:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A light client whose trust rule names one history source, which gives `bytes` bytes of a body.
+fn with_history(bytes: usize) -> (ReaderConfig, Arc<StubConnector>, Peer) {
+    let peer = Peer::serve(GENESIS, true);
+    let mut reader = light_reader(
+        "kreivo",
+        &["peer-a.kreivo.example:p2p:30333"],
+        kreivo_rule(2),
+        &["history"],
+    );
+    reader.trust = TrustRule::LightClient(LightClientSources {
+        history: vec![RpcEndpoint::new("https://archive.kreivo.example").expect("an endpoint")],
+    });
+    let connector = Arc::new(StubConnector::default());
+    connector.set(
+        "archive.kreivo.example",
+        Box::new(move |_| {
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: vec![b'x'; bytes],
+            })
+        }),
+    );
+    (reader, connector, peer)
+}
+
+// verifies: DEC-28, REQ-MDL-7
+#[test]
+fn light_client_reader_reads_its_history_sources_raw_and_nothing_else() {
+    // Past the relay window of a connection, and under the egress layer's own bound on a response.
+    let (reader, connector, peer) = with_history(400 << 10);
+    let rig = Rig::start(
+        vec![reader.clone()],
+        connector.clone(),
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    assert!(rig.host.wait_ready(&reader.name, READY));
+    let _ = ask(&rig.host, &reader, status_of("0xmove"));
+    let line = |prefix: &str| logged(&rig.host, &reader, prefix, READY);
+    assert_eq!(
+        line("history declared: ").as_deref(),
+        Some("answered 409600 bytes"),
+        "{:?}",
+        rig.host.log(&reader.name)
+    );
+    assert_eq!(
+        line("history undeclared: ").as_deref(),
+        Some("undeclared_destination")
+    );
+    assert!(!connector.dialled().iter().any(|d| d == "evil.example"));
+}
+
+// verifies: DEC-28
+#[test]
+fn a_light_clients_history_calls_have_a_budget_of_their_own_and_past_it_are_refused_not_fatal() {
+    let (mut reader, connector, peer) = with_history(10);
+    reader.limits.history_calls_per_window = 1;
+    let rig = Rig::start(
+        vec![reader.clone()],
+        connector,
+        &[("peer-a.kreivo.example", &peer)],
+    );
+    assert!(rig.host.wait_ready(&reader.name, READY));
+    let answer = ask(&rig.host, &reader, status_of("0xmove"));
+    assert!(unreadable(&answer).is_none(), "{answer:?}");
+    let line = |prefix: &str| logged(&rig.host, &reader, prefix, READY);
+    assert_eq!(
+        line("history declared: ").as_deref(),
+        Some("answered 10 bytes")
+    );
+    assert_eq!(line("history again: ").as_deref(), Some("limit_reached"));
 }

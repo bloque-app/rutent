@@ -157,7 +157,7 @@ fn start_taking(dir: &Dir, now: i64, takes: bool) -> Started {
         identity: NetworkIdentity::GenesisHash {
             hash: GenesisHash::new(kreivo_genesis()).unwrap(),
         },
-        trust: TrustRule::LightClient(NoDetail {}),
+        trust: TrustRule::LightClient(Default::default()),
         light_client: None,
     }))
     .unwrap();
@@ -538,7 +538,7 @@ fn a_first_save_that_gets_no_export_leaves_the_next_start_on_the_compiled_checkp
         identity: NetworkIdentity::GenesisHash {
             hash: GenesisHash::new(kreivo_genesis()).unwrap(),
         },
-        trust: TrustRule::LightClient(NoDetail {}),
+        trust: TrustRule::LightClient(Default::default()),
         light_client: None,
     }))
     .unwrap();
@@ -755,7 +755,7 @@ fn saving(cost: Duration, every: Duration) -> Saving {
         identity: NetworkIdentity::GenesisHash {
             hash: GenesisHash::new(kreivo_genesis()).unwrap(),
         },
-        trust: TrustRule::LightClient(NoDetail {}),
+        trust: TrustRule::LightClient(Default::default()),
         light_client: None,
     }))
     .unwrap();

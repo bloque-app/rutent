@@ -594,10 +594,7 @@ fn rpc_pool_trust_rule_with_a_quorum_below_two_is_refused() {
         quorum: 2,
     };
     assert!(twice.check().is_err(), "an endpoint named twice");
-    assert_eq!(
-        TrustRule::LightClient(rutent_contracts::provider_role::NoDetail {}).check(),
-        Ok(())
-    );
+    assert_eq!(TrustRule::LightClient(Default::default()).check(), Ok(()));
     // The fixtures, by both.
     for name in [
         "answer-of-an-rpc-pool-with-a-quorum-of-one",

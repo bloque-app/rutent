@@ -280,7 +280,7 @@ pub enum ReorgRule {
 pub enum TrustRule {
     /// An embedded light client, anchored on the network's genesis and answering only on finalised state: a
     /// Substrate network's, such as Kreivo's.
-    LightClient(NoDetail),
+    LightClient(LightClientSources),
     /// A preset pool of RPC endpoints, answered only where at least `quorum` of them agree: an EVM network's.
     RpcPool {
         /// The pool's endpoints, each once, at least as many as the quorum.
@@ -288,6 +288,17 @@ pub enum TrustRule {
         /// How many of them must agree: at least two.
         quorum: u32,
     },
+}
+
+/// What a light client may read besides its peers. Blocks older than they serve come from these, and nothing one of
+/// them says is believed until the reader has proven it against a header hash it already holds, so they are no quorum
+/// and no trust.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightClientSources {
+    /// Archive endpoints of old blocks, each once, each on a host of its own. None: the reader has no history source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<RpcEndpoint>,
 }
 
 /// The fewest endpoints of a pool that must agree: two (item `reader-answer-trust`).
@@ -306,6 +317,14 @@ impl TrustRule {
                 Err(Violation(rule))
             }
         };
+        if let TrustRule::LightClient(LightClientSources { history }) = self
+            && history
+                .iter()
+                .enumerate()
+                .any(|(i, e)| history[..i].iter().any(|o| o.host() == e.host()))
+        {
+            broke("a light client names each history source once")?;
+        }
         if let TrustRule::RpcPool { endpoints, quorum } = self {
             if *quorum < LEAST_QUORUM {
                 broke("an rpc pool's quorum is at least two")?;

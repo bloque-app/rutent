@@ -276,7 +276,7 @@ pub fn light_reader(
         identity: NetworkIdentity::GenesisHash {
             hash: GenesisHash::new(GENESIS).expect("a genesis hash"),
         },
-        trust: TrustRule::LightClient(NoDetail {}),
+        trust: TrustRule::LightClient(Default::default()),
         program: standin(),
         args,
         statement_key: listed_key(name),
@@ -291,6 +291,7 @@ pub fn light_reader(
 pub fn kreivo_rule(cap: u32) -> LightClientRule {
     LightClientRule {
         read_from_block: None,
+        history_in_flight: None,
         ports: vec![
             PortRule {
                 protocol: Protocol::P2p,
