@@ -12,7 +12,14 @@ on:
     branches:
       - main
       - develop
-      - "m*"
+      - m4
+
+# A newer commit on the same pull request cancels the older run. A second run at the same commit (ready for review,
+# reopened) waits instead: a cancelled run's checks stay in the commit's rollup. A push run has a group of its own
+# commit: GitHub keeps one pending run in a group and cancels the older one, whatever `cancel-in-progress` says.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 permissions:
   contents: read

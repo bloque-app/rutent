@@ -11,12 +11,11 @@ name: Standalone deployment
 # binary is built on the runner that runs it, with no cache, and the release manifest of their digests is written
 # once they are built, for the test that holds each running process to it. The deployment's own workspace's format,
 # lint and documentation (`-D warnings`) are checked here: no other job sees it (T-024-24).
-# A pull request starts it when the deployment, the core host, Core, the contracts or this file change, so a change that
-# breaks a run shows before it merges. A push starts it on this task's branches, T-032-02's, a milestone branch or
-# develop, when the deployment, a component or the contracts change. This file is a DEC-20 path. A workflow_dispatch runs only
-# for a workflow file on the default branch, so until this file reaches main the run is the push of this task's branch;
-# its run id goes in F-030's notes. T-030-06 adds its branches: the three replicas, their spare and each node's host
-# check (rutent-stm-vos-host-check, built beside the host server and listed in the release manifest). T-030-07's links to
+# A pull request, or a push to `m4`, `develop` or `main`, starts it when the deployment, a component, the scenarios or the
+# contracts change, so a change that breaks a run shows before it merges. This file is a DEC-20 path. A
+# workflow_dispatch runs only for a workflow file on the default branch, so until this file reaches main a branch's run
+# is its pull request's. T-030-06 adds its branches: the three replicas, their spare and each node's host check
+# (rutent-stm-vos-host-check, built beside the host server and listed in the release manifest). T-030-07's links to
 # the reader host are exercised by the listed run (T-030-11), whose network list lists T-031-03's EVM reader
 # (rutent-evm-reader, in the manifest) at a pool that never resolves. T-030-08 adds its branches: the
 # protocol cutover runner, rutent-cutover, a member of the deployment's workspace, which every step here builds, lints
@@ -24,24 +23,9 @@ name: Standalone deployment
 on:
   push:
     branches:
-      - "f-030/t-030-02*"
-      - "f-030/t-030-06*"
-      # T-032-02: M3's scenarios against the deployment run here before they merge.
-      - "f-032/t-032-02*"
-      - "f-030/t-030-07*"
-      - "f-030/t-030-09*"
-      # T-030-16: its parts change the core host and the scenarios the deployment runs; #454 never ran this job.
-      - "f-030/t-030-16*"
-      - "f-030/t-030-10*"
-      - "f-030/t-030-08*"
-      # The supervisor's kill race (restart.rs), which only this job sees.
-      - "f-030/restart-kill-race"
-      # The reader host logs a link only when asked (T-030-07 (2) review M1): this job asks.
-      - "f-030/reader-host-quiet-links"
-      # T-032-05: the scenarios T-032-02 couldn't run, and its notes' table the suite test reads.
-      - "f-032/t-032-05*"
-      - "m*"
-      - "develop"
+      - main
+      - develop
+      - m4
     paths:
       - "deployment/**"
       # F-032's notes hold the table the suite's named test reads, and the scenarios it counts.
@@ -53,14 +37,28 @@ on:
       - "Cargo.lock"
       - "rust-toolchain.toml"
       - ".github/workflows/deployment.yml"
+      - ".github/actions/key-store-image/**"
   pull_request:
     paths:
-      - "contracts/**"
-      - "components/core-host/**"
-      - "components/core-orch/**"
       - "deployment/**"
+      # F-032's notes hold the table the suite's named test reads, and the scenarios it counts.
+      - "features/F-032-verification-evidence/**"
+      - "conformance/scenarios/**"
+      - "components/**"
+      - "contracts/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
       - ".github/workflows/deployment.yml"
+      - ".github/actions/key-store-image/**"
   workflow_dispatch:
+
+# A newer commit on the same pull request cancels the older run. A second run at the same commit (ready for review,
+# reopened) waits instead: a cancelled run's checks stay in the commit's rollup. A push run has a group of its own
+# commit: GitHub keeps one pending run in a group and cancels the older one, whatever `cancel-in-progress` says.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 # T-030-22: `actions: read` is read-only, and is the workflow's because it has one job: it lets the step that downloads
 # the git database's artifact, from a run of m4's, list it.
@@ -320,24 +318,30 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" "$root"
           echo "CGROUP_ROOT=$root" >> "$GITHUB_ENV"
 
+      # Loaded from the Actions cache, and pulled by the pin only on a miss; the entry is the one ci.yml's live resolver
+      # job uses. The deployments below run it by the verified local image ID.
+      - name: The key store's image
+        id: key-store
+        uses: ./.github/actions/key-store-image
+        with:
+          image: ${{ env.KEY_STORE_IMAGE }}
+          ids: >-
+            sha256:1747a4ab1e1bea8938269b23827165c5d80eecbdb5c115fd58e6380569537c84 sha256:db6a5f78749204d0a8d002be1cc6e9a2a6de53dffce41a894c4a06d309dca360 sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
+
       # T-030-09: two deployments side by side, the test deployment's identity (RUN, which every other test uses) and
       # production's (RUN_PRODUCTION, on ports of its own), each with its own name, keys and key store, and each holding
       # the other apart (REQ-PRT-1).
       - name: The deployments, made and up
+        env:
+          KEY_STORE_LOCAL_IMAGE: ${{ steps.key-store.outputs.image }}
         run: |
           set -o pipefail
-          # Pulled here, with a bounded retry, so the `docker run` of each key store finds the image already local.
-          for attempt in 1 2 3; do
-            docker pull "$KEY_STORE_IMAGE" && break
-            [ "$attempt" -lt 3 ] || exit 1
-            sleep $((attempt * 10))
-          done
           echo $$ | sudo tee "$CGROUP_ROOT/ci/cgroup.procs" > /dev/null
           standalone=deployment/target/release/rutent-standalone
           make() {
             "$standalone" make "$1" --name "$2" --ports "$3" \
               --bin "$GITHUB_WORKSPACE/target/release" \
-              --key-store-image "$KEY_STORE_IMAGE" \
+              --key-store-image "$KEY_STORE_LOCAL_IMAGE" \
               --stm-serve "$BUILD/client-target/release/rutent-stm-vos-serve" \
               --stm-host-check "$BUILD/client-target/release/rutent-stm-vos-host-check" \
               --vos-bin "$BUILD/bin/vos" \
@@ -362,7 +366,7 @@ jobs:
           # start by a decided `list_public_network`. The purpose-built state machine, since the list is what it shows, and
           # ports of its own. No other test lists by hand on it.
           "$standalone" make "$RUN_LISTED" --name rutent-listed --ports 18480 \
-            --bin "$GITHUB_WORKSPACE/target/release" --key-store-image "$KEY_STORE_IMAGE" \
+            --bin "$GITHUB_WORKSPACE/target/release" --key-store-image "$KEY_STORE_LOCAL_IMAGE" \
             --state-machine purpose-built --cgroup "$CGROUP_ROOT/listed" \
             --networks "$GITHUB_WORKSPACE/deployment/networks/test.json"
           "$standalone" up "$RUN_LISTED"

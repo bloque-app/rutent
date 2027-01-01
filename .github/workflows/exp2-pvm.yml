@@ -1,11 +1,8 @@
 name: EXP-2 PolkaVM
 
 # EXP-2's PolkaVM binding on the scoring platform, x86_64-unknown-linux-gnu (item exp2-run-platform). The Wasm
-# binding has its own workflow, exp2-wasm.yml, on exp2/wasm-** branches.
+# binding has its own workflow, exp2-wasm.yml. Both run only by a dispatch.
 on:
-  push:
-    branches:
-      - "exp2/pvm-**"
   workflow_dispatch:
     inputs:
       run_id:

@@ -1,3 +1,4 @@
+# Until this file is on main, it runs only from a pull request into m4 that touches its paths.
 name: carry-across
 
 # The carried platform record (conformance/carry/): a log and the module platform's record, written by Core at the
@@ -18,17 +19,17 @@ on:
       - conformance/carry/**
       - conformance/scenarios/src/sim/fleet.rs
       - conformance/scenarios/src/kit.rs
-  push:
-    branches:
-      - test/carry-platform-record-m4
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# A newer commit on the same pull request cancels the older run. A second run at the same commit (ready for review,
+# reopened) waits instead: a cancelled run's checks stay in the commit's rollup. A push run has a group of its own
+# commit: GitHub keeps one pending run in a group and cancels the older one, whatever `cancel-in-progress` says.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 env:
   CARGO_TERM_COLOR: always

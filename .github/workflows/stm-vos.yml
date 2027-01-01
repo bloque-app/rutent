@@ -3,8 +3,8 @@ name: STM on VOS
 # T-010-05: CMP-STM as a VOS program, tested on real VOS nodes, one and three, with the JIT (the host-contract suite
 # and the leader killed mid-submit). The nodes run on the runner host, never in a container or a Docker step, whose
 # default seccomp profile blocks userfaultfd. Every binary is built on the runner that runs it, with no cache.
-# It never runs on a pull request. A push starts it on this task's branch, a milestone branch or develop, when the
-# program, the contracts or the suite it runs change.
+# A pull request, or a push to `m4`, `develop` or `main`, starts it when the program, the contracts or the suite it runs
+# change.
 # T-010-08 adds, as steps of the vos job: the production-host check (G-37, host-check.sh) on the runner, its tests, a
 # node built without native codegen with the host-contract suite run on it, and the recovery drill (a test of
 # vos_node.rs, so the full-suite step runs it). The default build and `cargo test --workspace` never need VOS;
@@ -20,8 +20,7 @@ name: STM on VOS
 # a secret's plaintext and a module's private state that the run was planted with, and shows it can see by letting
 # each kind through the boundary once. A hit, or a scan that can't see the nodes' files, fails the job. That step is a
 # DEC-20 path, like the rest of this file.
-# GitHub runs a workflow_dispatch only for a workflow file on the default branch, so until this file reaches main
-# the run is the push of this task's branch; the run id goes in F-010's notes (F-024's for T-024-02's steps).
+# A branch is run by a workflow_dispatch; the run id goes in F-010's notes (F-024's for T-024-02's steps).
 # T-030-02 adds its branches: the host server's reattach to an existing cluster, and its test in vos_node.rs (the
 # full-suite step runs it), are F-010's code edited in that row; its run id goes in F-030's notes. T-030-06 adds its
 # branches likewise: the cluster's spare and replacement, and each node's host check before it starts, with their
@@ -29,15 +28,23 @@ name: STM on VOS
 on:
   push:
     branches:
-      - "f-010/t-010-05-vos-program"
-      - "f-010/t-010-06-g54-damaged-frame"
-      - "f-010/t-010-08-production-host-check"
-      - "f-024/t-024-02-assembly"
-      - "f-025/t-025-03-secrets-scan-vos"
-      - "f-030/t-030-02*"
-      - "f-030/t-030-06*"
-      - "m*"
-      - "develop"
+      - main
+      - develop
+      - m4
+    paths:
+      - "components/stm/**"
+      - "components/core-orch/**"
+      - "components/core-authz/**"
+      - "components/core-audit/**"
+      - "components/prov/**"
+      - "components/router/**"
+      - "components/evidence/**"
+      - "contracts/**"
+      - "conformance/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/stm-vos.yml"
+  pull_request:
     paths:
       - "components/stm/**"
       - "components/core-orch/**"
@@ -52,6 +59,13 @@ on:
       - "Cargo.lock"
       - ".github/workflows/stm-vos.yml"
   workflow_dispatch:
+
+# A newer commit on the same pull request cancels the older run. A second run at the same commit (ready for review,
+# reopened) waits instead: a cancelled run's checks stay in the commit's rollup. A push run has a group of its own
+# commit: GitHub keeps one pending run in a group and cancels the older one, whatever `cancel-in-progress` says.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 permissions:
   contents: read
