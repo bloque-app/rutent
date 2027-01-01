@@ -93,13 +93,12 @@ work: release the previous code with a new checkpoint instead.
 ## The log of blocks
 
 The reader keeps, in its state directory, the finalised blocks it read (`blocks-*.log`, 30 days of them), and answers
-from them after they leave its window and after a restart. A block it never read is not held, and a question that may
-concern one is answered as unreadable, so Core waits. With no gap, a report no held block has is
-`report_not_in_window`, and a `movement_status` below what is held is `outside_window`. There is a gap where blocks
-are missing between held ones, where blocks held are not yet read again after a restart, where a file is set aside,
-while the finalised head is not yet read, and, where `read_from_block` names an older block, from it to the lowest
-block held. Then a report no held block has is `history_unavailable`, and so is a `movement_status` of a block in the
-gap; one below the floor stays `outside_window`, unless a file is set aside.
+from them after they leave its window and after a restart. A block it never read is not held. A question that names a
+block or a transaction and may concern one is answered as unreadable, never as 'no movement', and Core waits;
+`src/read.rs` gives the label and says when each one is given. Nobody restarts the reader or touches its log for such
+an answer. Past its time the order is declared stuck and the operator is warned, and it is handled by its runbook
+(`operations/runbooks/stuck-order.md`); `ReaderUnreadable` fires too, but only if the reader's last three answers were
+all unreadable.
 
 - **`log_not_on_chain`, `log_conflict`.** A logged block is not on the chain, or two records of one block differ. The
   reader answers every question with that label, says so every ten minutes, and `ReaderUnreadable` fires. Nobody
@@ -120,11 +119,11 @@ gap; one below the floor stays `outside_window`, unless a file is set aside.
 - **`read_from_block`** (the host's `light_client` setting) names the block an empty log begins at; with a log that
   holds blocks it is not used. It does not make the reader read older blocks.
 - **Going back to an earlier reader version.** It starts from the same `state.json` and leaves the log files alone.
-  Remove `read_from_block` from the host's settings first: an earlier version refuses a setting it doesn't know.
-  Once the earlier version has saved, `state.json` holds no top for the log, so on coming forward again no logged
-  block is taken on trust. The way out is the same as after any restart: what is not joined is answered again only
-  once it has been read from the network, which for now reaches the 200 blocks below the finalised head; until then a
-  question about it is `history_unavailable`.
+  Remove `read_from_block` from the host's settings first: an earlier version refuses a setting it doesn't know. Once
+  the earlier version has saved, `state.json` holds no top for the log, so on coming forward again no logged block is
+  taken on trust. The way out is the same as after any restart: what is not joined is answered again only once it has
+  been read from the network, which for now reaches the 200 blocks below the finalised head; until then a question
+  about it is answered as unreadable, and Core waits.
 
 ## What the reader does not read
 
