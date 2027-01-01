@@ -150,6 +150,18 @@
       "notes": "Settles a stuck segment's reported outcome (the report the schedule's StuckReports job made to the mover). Failed takes the failed path; done only through the grading of the provider's kept settled answer (CMP-EVIDENCE): one that does not grade settles nothing and the report stands. A report is confirmed once; a stale or changed one is refused. The statement is taken as evidence before policy is asked."
     },
     {
+      "call": "decline_segment_outcome",
+      "request": "decline_segment_outcome",
+      "permission": {
+        "kind": "stuck",
+        "name": "DeclineOutcome",
+        "asked": "As confirming a segment's report, a permission apart from it: an actor of another party and another login than the mover, and not the segment's own provider. A decline settles nothing and frees nothing."
+      },
+      "entry_point": "schedule::decline_reported_outcome",
+      "response": "one of {\"not_done\": text}, {\"not_permitted\": text}, {\"awaits_confirmation\": {\"report\": version}}, {\"declined\": {\"report\": version}}, {\"carried_out\": {\"effect\": receipt, \"resolved\": text, \"result\": receipt or null}}",
+      "notes": "Declines a stuck segment's reported outcome, naming the report's exact version and receipt, on another maker's statement, which is taken as evidence before policy is asked. A new report of the segment's move is then admitted; the declined one is not made again."
+    },
+    {
       "call": "decline_stuck_outcome",
       "request": "settle_stuck_outcome",
       "permission": {
