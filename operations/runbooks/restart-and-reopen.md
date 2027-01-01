@@ -23,6 +23,19 @@ log, its copy, the evidence store and its copy byte for byte as they were.
   `EvidenceCopyBehind` alerts ask for. Restart it once the copy's volume is healthy, and read the alert clear.
 - A change to `operator_ca.intermediates` (a withdrawn intermediate) is in force from the next start: restart at once.
 
+## Going back to an earlier build
+
+A lifting refusal the platform keeps writes `ask_after` to its record, and a build from before that field can't open a
+record that holds it. Until one is written, going back is possible. Before going back, count the lines that hold it in the
+file the settings name as `platform.record`:
+
+```
+grep -c '"ask_after":' <platform.record>
+```
+
+`0` means none does. **Any other number: nobody goes back without the reviewer's word.** A later line in the record
+doesn't take an earlier one out of the file, so the count is of the whole file.
+
 ## What a start does, in order
 
 1. Opens the log's store and its copy, the checkpoint store and its copy, and the evidence store and its copy. A copy

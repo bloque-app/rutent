@@ -4,6 +4,9 @@
 - What a repeat answers: the outcome of the operation under that transaction, so a provider that can't tell it, or
   refuses only the repeat, answers `unknown`. Wording only: no shape, schema or fixture changes. A refusal answering a
   move left unknown is read as unknown. Ignorable: no. (DEC-4, DEC-20, T-020-63)
+- The platform's record gains `ask_after`, written only when a lifting refusal is kept: an earlier build can't open a
+  record that holds it (`operations/runbooks/restart-and-reopen.md`, "Going back to an earlier build"). Ignorable: no.
+  (DEC-4, DEC-20, T-020-63)
 - Breaking: pay-ins, and the one funding a withdrawal names (`AMD-025`, `REQ-ORD-44`, `REQ-ORD-45`, `REQ-ORD-46`).
   Adds a protection: a withdrawal rests on exactly one funding, spent once, and a pay-in counts only as its reserve
   confirmed it, for its own order, under its instructions' method and check. Stacked after the open 6.0.0 (#521), which claims this contract's next
