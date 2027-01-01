@@ -3682,6 +3682,17 @@ fn settled_arrives(
     order: &Id,
     deposit: &Id,
 ) -> rutent_contracts::core_internal::Receipt {
+    let word = settled_signed(core, order, deposit, &statements_key(OUT_UNTRACKED));
+    core.late_delivery(order, deposit, &word).expect("kept")
+}
+
+/// The bytes of [`settled_arrives`]'s answer, signed with the provider's key `key`.
+fn settled_signed(
+    core: &mut Core,
+    order: &Id,
+    deposit: &Id,
+    key: &ed25519_dalek::SigningKey,
+) -> Vec<u8> {
     let (mut clean, session) = core_with("AC-5", &[IN, EXCHANGE, QUICK, OUT_UNTRACKED]);
     let (other_order, ran) = run(&mut clean, across_untracked("req-refused-repeat", &session));
     let other = segments_of(&ran)[3].segment.clone();
@@ -3706,9 +3717,8 @@ fn settled_arrives(
     )
     .expect("JSON");
     word["made_at"] = core.clock.timestamp().as_str().into();
-    rutent_conformance::signing::sign_value(&mut word, &statements_key(OUT_UNTRACKED));
-    let word = serde_json::to_vec(&word).unwrap();
-    core.late_delivery(order, deposit, &word).expect("kept")
+    rutent_conformance::signing::sign_value(&mut word, key);
+    serde_json::to_vec(&word).unwrap()
 }
 
 /// The report as another actor reads it, to confirm on `maker`'s statement.
@@ -5623,4 +5633,34 @@ fn copies_that_dont_verify_block_no_result() {
     core.late_delivery(&order, &deposit, &good).expect("kept");
     let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
     failed_stays_unconfirmed(&mut confirm, &by_in);
+}
+
+/// A report made while the log could not take the statement's new entry names the earlier one: it is still found, and
+/// confirmed after the key is retired.
+// verifies: REQ-AUD-2, REQ-AUZ-4, INV-4
+#[test]
+fn a_report_naming_the_earlier_entry_of_a_statement_is_confirmed() {
+    use rutent_contracts::provider_role::RESULT_SHAPE;
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit) =
+        carried_out_again(ran_unanswered(), Behaviour::act(Act::RefuseLifting));
+    core.clock.advance(2 * kit::DECLARED + 5);
+    core.tick();
+    let key = core.other_statements_key(0);
+    let settled = settled_signed(&mut core, &order, &deposit, &key);
+    let earlier = core
+        .late_delivery(&order, &deposit, &settled)
+        .expect("kept");
+    core.take_statements_key(OUT_UNTRACKED, 0).expect("listed");
+    core.clock.advance(10);
+    core.refuse_log_appends(RESULT_SHAPE, 1_000);
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, 1);
+    let report = reported_once(&mut core, &deposit);
+    assert_eq!(report.statement, earlier);
+    core.refuse_log_appends(RESULT_SHAPE, 0);
+    core.clock.advance(10);
+    core.tick();
+    core.take_statements_key(OUT_UNTRACKED, 1).expect("listed");
+    core.clock.advance(10);
+    confirmed_done(to_confirm(core, &order, &deposit, &report, Resolved::Done));
 }
