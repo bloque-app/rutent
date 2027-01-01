@@ -113,6 +113,10 @@ impl<E: Evidence, L: Log> Statements<E, L> {
         ) else {
             return Err(AppendFailure::Refused(Violation(NOT_A_STATEMENT)));
         };
+        // An advertisement is stated by Core's listing alone (`rutent_prov::catalogue::statable_shape`).
+        let Some(shape) = rutent_prov::catalogue::statable_shape(shape) else {
+            return Err(AppendFailure::Refused(Violation(NOT_A_STATEMENT)));
+        };
         let transaction = field(&envelope["statement"]["transaction"]);
         let kept = self.evidence.keep(&presented.bytes)?;
         let relayed_by = (presented.presented_by.acts != presented.maker.acts)

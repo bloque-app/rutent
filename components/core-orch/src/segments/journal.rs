@@ -8,8 +8,8 @@
 
 use rutent_contracts::core_internal::calls::{AppendFailure, Evidence, GeneralEntry, Log};
 use rutent_contracts::core_internal::{
-    About, Actor, Attribution, Entry, Outcome, Receipt, ShapeId, SignedWith, StatedEntry,
-    StatedKind, StatedOutcome, StatedStatus, StatedTimeSource, StatedWhat, StatedWhen, TimeSource,
+    About, Actor, Attribution, Entry, Outcome, Receipt, SignedWith, StatedEntry, StatedKind,
+    StatedOutcome, StatedStatus, StatedTimeSource, StatedWhat, StatedWhen, TimeSource,
     VerifiedEntry, VerifiedKind, Violation, What, When,
 };
 use rutent_contracts::provider_role::Signature;
@@ -87,7 +87,8 @@ pub(crate) fn stated_entry(
     about: Option<About>,
 ) -> Result<Entry, Unappended> {
     let claimed: Claimed = serde_json::from_slice(bytes).map_err(|_| Unappended::Unrecordable)?;
-    let shape = ShapeId::new(claimed.shape).ok_or(Unappended::Unrecordable)?;
+    let shape =
+        rutent_prov::catalogue::statable_shape(claimed.shape).ok_or(Unappended::Unrecordable)?;
     let made_at = Timestamp::new(claimed.made_at).ok_or(Unappended::Unrecordable)?;
     let kept = evidence.keep(bytes).map_err(Unappended::Append)?;
     let relayed_by = crate::relay::relayed_by(&maker, presented_by);

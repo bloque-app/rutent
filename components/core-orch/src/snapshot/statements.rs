@@ -23,7 +23,7 @@
 
 use rutent_contracts::core_internal::calls::{AppendFailure, Evidence};
 use rutent_contracts::core_internal::{
-    About, Actor, ActorKind, Attribution, Entry, Receipt, Role, ShapeId, SignedWith, StatedEntry,
+    About, Actor, ActorKind, Attribution, Entry, Receipt, Role, SignedWith, StatedEntry,
     StatedKind, StatedOutcome, StatedStatus, StatedTimeSource, StatedWhat, StatedWhen,
 };
 use rutent_contracts::provider_role::{CanonicalError, JUDGEMENT_SHAPE, Signature, canonicalize};
@@ -276,7 +276,8 @@ pub fn record_refused(
         role,
         kind: ActorKind::Component,
     };
-    let shape = ShapeId::new(claimed.shape).ok_or(RecordError::Unrecordable)?;
+    let shape =
+        rutent_prov::catalogue::statable_shape(claimed.shape).ok_or(RecordError::Unrecordable)?;
     let made_at = Timestamp::new(claimed.made_at).ok_or(RecordError::Unrecordable)?;
     let relayed_by = crate::relay::relayed_by(&maker, presented_by);
     let attribution = Attribution::Unverified { claimed_by: maker };

@@ -578,3 +578,15 @@ impl Catalogue {
         verify_envelope(&key, &value, received).map_err(StatementRefusal::BadSignature)
     }
 }
+
+/// The shape a stated entry takes from the one a statement's bytes name: none where they name no shape the log holds,
+/// or the advertisement's. The log's key register joins any stated entry of that shape, so Core's listing
+/// (`settings::listing::advertise`) alone states it: every other builder of a stated entry asks here, and treats none
+/// as it treats bytes it can't record.
+#[must_use]
+pub fn statable_shape(claimed: String) -> Option<rutent_contracts::core_internal::ShapeId> {
+    if claimed == ADVERTISEMENT_SHAPE {
+        return None;
+    }
+    rutent_contracts::core_internal::ShapeId::new(claimed)
+}
