@@ -1711,7 +1711,6 @@ fn the_served_reader_decodes_the_real_upgrade_block_with_the_layout_of_134() {
 
 // verifies: DEC-28
 #[test]
-#[ignore = "the reader does not yet take an event after the inherents, as block 40163714's migration step is"]
 fn the_served_reader_decodes_the_child_of_the_upgrade_block_with_the_layout_of_136() {
     let (kept, said) = read_upgrade(UPGRADE_BLOCK + 1, None);
     assert_eq!(kept, [UPGRADE_BLOCK, UPGRADE_BLOCK + 1]);
