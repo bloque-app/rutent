@@ -12,8 +12,8 @@
 //!   the same name runs other binaries, so it doesn't inherit it, and neither does a later release of the same
 //!   provider until the operator names its digests.
 //! - **Its own ranges.** Every address the name resolves to must fall inside a range the operator wrote for it, and
-//!   none may be loopback or link-local ([`NEVER_OPENED`]) or a cloud metadata address ([`CLOUD_METADATA`]), whatever
-//!   the range covers; the host's settings refuse a range that covers one of the latter. An
+//!   none may be loopback or link-local ([`NEVER_OPENED`]) or one of the listed metadata and platform addresses
+//!   ([`CLOUD_METADATA`]), whatever the range covers; the host's settings refuse a range that covers a listed one. An
 //!   address in any other special-purpose range stays refused too: only the private-use ranges ([`PRIVATE_USE`]) and
 //!   globally routable addresses can be reached.
 //! - **Its own roots.** The connection is verified only against the roots file the operator names for it
@@ -40,7 +40,7 @@ use super::layer::{Call, within};
 use super::tls::{Dialer, InvalidRoots, TlsConnector};
 
 /// Never reached through an operator-named private destination, whatever range the operator writes: loopback and
-/// link-local, beside every cloud metadata address ([`CLOUD_METADATA`]).
+/// link-local, beside the listed metadata and platform addresses ([`CLOUD_METADATA`]).
 pub const NEVER_OPENED: &[(&str, u8)] = &[
     ("0.0.0.0", 8),
     ("127.0.0.0", 8),
@@ -50,10 +50,11 @@ pub const NEVER_OPENED: &[(&str, u8)] = &[
     ("fe80::", 10),
 ];
 
-/// The cloud metadata addresses, which serve an instance's metadata and its credentials: never reached through an
-/// operator-named private destination, and a range written for one that covers any of them refuses the host's
-/// settings ([`metadata_address_covered_by`]). Each is from its provider's public documentation. Each IPv4 one is
-/// held in its IPv4-in-IPv6 forms too (`metadata_ranges`).
+/// The listed cloud metadata and platform addresses, which serve an instance's metadata, credentials or platform
+/// services: never reached through an operator-named private destination, and a range written for one that covers any
+/// of them refuses the host's settings ([`metadata_address_covered_by`]). The list holds these addresses and no claim
+/// about others. Each is from its provider's public documentation. Each IPv4 one is held in its IPv4-in-IPv6 forms
+/// too (`metadata_ranges`).
 pub const CLOUD_METADATA: &[(&str, u8)] = &[
     // Amazon EC2 (and Google, Azure and Oracle), IPv4:
     // https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html
@@ -73,6 +74,15 @@ pub const CLOUD_METADATA: &[(&str, u8)] = &[
     ("fd00:c1::a9fe:a9fe", 128),
     // Alibaba Cloud: https://www.alibabacloud.com/help/en/ecs/user-guide/view-instance-metadata
     ("100.100.100.200", 32),
+    // Akamai Cloud (Linode), IPv6: https://techdocs.akamai.com/cloud-computing/docs/metadata-service-api
+    ("fd00:a9fe:a9fe::1", 128),
+    // Scaleway, IPv6, as Scaleway's own SDK reaches it:
+    // https://github.com/scaleway/scaleway-sdk-go/blob/master/api/instance/v1/instance_metadata_sdk.go
+    ("fd00:42::42", 128),
+    // Azure's platform address: https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16
+    // It is a public address, in no special-purpose range, so this list is the only thing here that stops a written
+    // range from reaching it.
+    ("168.63.129.16", 32),
 ];
 
 /// [`CLOUD_METADATA`] as ranges, each IPv4 address with the IPv6 addresses that embed it: IPv4-mapped,
@@ -99,7 +109,7 @@ fn metadata_ranges() -> impl Iterator<Item = (IpAddr, u8)> {
         })
 }
 
-/// A cloud metadata address `block` covers, in whole or in part, if it covers any ([`CLOUD_METADATA`]).
+/// A listed address `block` covers, in whole or in part, if it covers any ([`CLOUD_METADATA`]).
 pub fn metadata_address_covered_by(block: &AddressBlock) -> Option<IpAddr> {
     let (start, len) = block.parts();
     metadata_ranges()
@@ -210,7 +220,7 @@ impl PrivateDestination {
     }
 
     /// Whether a connection to it may land on `address`: inside a range written for it, never in [`NEVER_OPENED`] nor
-    /// a cloud metadata address ([`CLOUD_METADATA`]), and in no special-purpose range other than [`PRIVATE_USE`].
+    /// a listed address ([`CLOUD_METADATA`]), and in no special-purpose range other than [`PRIVATE_USE`].
     pub fn allows(&self, address: IpAddr) -> bool {
         let inside = |set: &[(&str, u8)]| {
             set.iter().any(|(range, len)| {

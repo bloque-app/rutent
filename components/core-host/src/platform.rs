@@ -119,7 +119,7 @@ pub fn egress_roots(settings: &settings::Platform) -> Result<Vec<u8>, PlatformRe
 /// # Errors
 ///
 /// Where the destination's settings are malformed: a provider that isn't an identifier, a host that isn't one exact
-/// name, port 0, no range, or a range that isn't a block; or where a range covers a cloud metadata address
+/// name, port 0, no range, or a range that isn't a block; or where a range covers a listed metadata or platform address
 /// (`rutent_prov::egress::CLOUD_METADATA`).
 pub fn private_destination(
     settings: &settings::Platform,
@@ -142,7 +142,7 @@ pub fn private_destination(
         .collect::<Result<Vec<_>, _>>()?;
     if let Some(address) = ranges.iter().find_map(metadata_address_covered_by) {
         return Err(refused(&format!(
-            "a range covers a cloud metadata address, {address}"
+            "a range covers a listed address, {address}"
         )));
     }
     let destination =

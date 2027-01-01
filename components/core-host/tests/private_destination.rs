@@ -172,10 +172,58 @@ fn a_range_covering_a_cloud_metadata_address_refuses_the_host_start() {
         let why = start_refusal(|setting| setting["ranges"] = ranges.clone());
         assert!(
             why.as_deref()
-                .is_some_and(|w| w.contains("covers a cloud metadata address")),
+                .is_some_and(|w| w.contains("covers a listed address")),
             "{ranges}: {why:?}"
         );
     }
+}
+
+/// A destination whose ranges are `block` alone refuses the host start, as covering a listed address.
+fn assert_covering_refused(block: &str) {
+    let why = start_refusal(|setting| setting["ranges"] = json!([block]));
+    assert!(
+        why.as_deref()
+            .is_some_and(|w| w.contains("covers a listed address")),
+        "{block}: {why:?}"
+    );
+}
+
+// Neither block covers the IPv4 address, nor any other form of it.
+// verifies: REQ-MDL-7, THR-79
+#[test]
+fn a_range_covering_only_a_nat64_form_of_a_listed_address_refuses_the_host_start() {
+    assert_covering_refused("64:ff9b::a9fe:a9fe/128");
+    assert_covering_refused("64:ff9b:1::a9fe:a9fe/128");
+}
+
+// verifies: REQ-MDL-7, THR-79
+#[test]
+fn a_range_covering_only_the_ecs_task_credentials_address_refuses_the_host_start() {
+    assert_covering_refused("169.254.170.2/32");
+}
+
+// verifies: REQ-MDL-7, THR-79
+#[test]
+fn a_range_covering_only_the_eks_pod_identity_address_refuses_the_host_start() {
+    assert_covering_refused("169.254.170.23/32");
+}
+
+// verifies: REQ-MDL-7, THR-79
+#[test]
+fn a_range_covering_only_the_akamai_metadata_address_refuses_the_host_start() {
+    assert_covering_refused("fd00:a9fe:a9fe::1/128");
+}
+
+// verifies: REQ-MDL-7, THR-79
+#[test]
+fn a_range_covering_only_the_scaleway_metadata_address_refuses_the_host_start() {
+    assert_covering_refused("fd00:42::42/128");
+}
+
+// verifies: REQ-MDL-7, THR-79
+#[test]
+fn a_range_covering_only_the_azure_platform_address_refuses_the_host_start() {
+    assert_covering_refused("168.63.129.16/32");
 }
 
 // An IPv4-mapped address is no block at all, so a range written as one is refused before it is compared.

@@ -7,7 +7,7 @@
 //! 2. it opens for one provider's release only, by the identifier and both parts' digests, for one exact host and
 //!    port;
 //! 3. every address the name resolves to falls inside a range written for it;
-//! 4. never loopback, link-local or a metadata address, whatever the range;
+//! 4. never loopback, link-local or a listed metadata or platform address, whatever the range;
 //! 5. TLS is verified for the configured name, no redirect either way, one resolution per connection;
 //! 6. its own roots verify it and nothing else, each way, and missing or empty roots leave it closed;
 //! 7. an egress layer has none unless one is opened.
@@ -375,7 +375,7 @@ fn every_address_it_resolves_to_must_fall_inside_a_range_written_for_it() {
 
 // Rule 4 -------------------------------------------------------------------------------------------------------------
 
-/// Loopback, link-local and the cloud metadata addresses are never reached, IPv4 or IPv6, even when the operator's
+/// Loopback, link-local and the listed metadata addresses are never reached, IPv4 or IPv6, even when the operator's
 /// range covers them (all of IPv4 and IPv6 here, and each one's own block); nor any other special-purpose range
 /// than the private-use ones. A private-use address in the same ranges is the control.
 // verifies: REQ-MDL-7, THR-79
@@ -456,8 +456,8 @@ fn it_never_reaches_loopback_link_local_or_a_metadata_address_whatever_the_range
     }
 }
 
-/// Every cloud metadata address stays unreached whatever a written range says, whether or not its own range is a
-/// private-use one, and so does each IPv4 one written inside IPv6.
+/// Each listed metadata and platform address stays unreached whatever a written range says, whether or not its own
+/// range is a private-use one, and so does each IPv4 one written inside IPv6.
 // verifies: REQ-MDL-7, THR-79
 #[test]
 fn no_cloud_metadata_address_is_reached_whatever_a_written_range_says() {
@@ -466,6 +466,8 @@ fn no_cloud_metadata_address_is_reached_whatever_a_written_range_says() {
         "fd00:ec2::23",
         "fd20:ce::254",
         "fd00:c1::a9fe:a9fe",
+        "fd00:a9fe:a9fe::1",
+        "fd00:42::42",
     ]
     .map(str::to_owned)
     .to_vec();
@@ -474,6 +476,7 @@ fn no_cloud_metadata_address_is_reached_whatever_a_written_range_says() {
         "169.254.170.2",
         "169.254.170.23",
         "100.100.100.200",
+        "168.63.129.16",
     ] {
         let octets = address
             .parse::<std::net::Ipv4Addr>()
@@ -516,9 +519,15 @@ fn no_cloud_metadata_address_is_reached_whatever_a_written_range_says() {
             assert!(private.dials().is_empty(), "{address}");
         }
     }
-    // Their neighbours in the unique local range are still reached.
-    let everything = opened_for(&["::/0"]);
-    for control in ["fd20:ce::253", "fd00:c1::a9fe:a9fd"] {
+    // Their neighbours, in the unique local range and the public one, are still reached.
+    let everything = opened_for(&["0.0.0.0/0", "::/0"]);
+    for control in [
+        "fd20:ce::253",
+        "fd00:c1::a9fe:a9fd",
+        "fd00:a9fe:a9fe::2",
+        "fd00:42::43",
+        "168.63.129.17",
+    ] {
         assert!(
             everything.allows(control.parse().expect("an address")),
             "{control}"
