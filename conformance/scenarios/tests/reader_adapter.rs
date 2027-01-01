@@ -827,7 +827,8 @@ fn reader_that_hangs_is_unreadable_once_its_host_gives_it_up_and_its_segment_wai
         core.readers().reader_signals().get(bank.as_str()),
         Some(&rutent_core_orch::closing::readers::ReaderSignal {
             started: true,
-            streak: 1
+            streak: 1,
+            last_unreadable: Some("reader_hung".to_owned()),
         }),
         "the last question to a reader that hung was unreadable: a streak of one"
     );
@@ -1209,7 +1210,8 @@ fn reader_stopped_by_its_log_raises_reader_unreadable_through_the_signals_core_a
         core.readers().reader_signals().get(bank.as_str()),
         Some(&rutent_core_orch::closing::readers::ReaderSignal {
             started: true,
-            streak: 3
+            streak: 3,
+            last_unreadable: Some("movements_unread".to_owned()),
         }),
         "three unreadable answers in a row fire the alert"
     );

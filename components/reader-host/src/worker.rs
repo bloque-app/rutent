@@ -32,7 +32,8 @@ use crate::keys::{resolve_seal_key, seal_holds, seal_state};
 use crate::records::START_UP;
 use crate::time::past;
 use crate::wire::{
-    FromReader, ReceiveResult, RpcResult, SealResult, ToReader, read_frame, write_frame,
+    FromReader, HistoryResult, ReceiveResult, RpcResult, SealResult, ToReader, read_frame,
+    write_frame,
 };
 use rutent_prov::keys::Resolver;
 
@@ -66,6 +67,8 @@ pub(crate) enum Event {
     /// What an opening the dialing pool took came to, for the reader's call of this number, of this generation: the
     /// answer to the reader is the worker's to send, and the relay is the one the connection will give its bytes to.
     Dialed(u64, u64, Dialed, Relay),
+    /// What a history call of the process of this generation came to, for the reader's call of this number.
+    History(u64, u64, HistoryResult),
     /// The host is stopping.
     Stop,
 }
@@ -277,6 +280,9 @@ struct Running {
     /// The light client's connections and sends asked for in the window that started at `window_from`.
     background: u32,
     window_from: Instant,
+    /// The history calls asked for in the window that started at `history_from`.
+    history: u32,
+    history_from: Instant,
 }
 
 impl Running {
@@ -458,6 +464,11 @@ impl Worker {
                 }
                 // A reader's opening that settled: answered to the reader that asked; one of a reader that is gone is
                 // dropped here, and its connection shut (`Connected`'s drop), the pool having recorded it.
+                Some(Event::History(generation, call, result))
+                    if generation == self.generation && self.running.is_some() =>
+                {
+                    self.on_history(call, result);
+                }
                 Some(Event::Dialed(generation, call, dialed, relay))
                     if generation == self.generation && self.running.is_some() =>
                 {
@@ -518,6 +529,9 @@ impl Worker {
                 }
                 // An opening that settled meanwhile: its slot is free, the connection made for it is shut, and the reader
                 // is told how it ended, so it has what it waited for.
+                Ok(Event::History(g, call, result)) if g == generation => {
+                    self.on_history(call, result)
+                }
                 Ok(Event::Dialed(g, call, dialed, _)) if g == generation => {
                     let result = self.egress.open_abandon(dialed);
                     self.send(&ToReader::Opened { call, result });
@@ -621,6 +635,8 @@ impl Worker {
             calls: 0,
             background: 0,
             window_from: Instant::now(),
+            history: 0,
+            history_from: Instant::now(),
         });
         self.phase = Phase::Starting {
             until: Instant::now() + self.config.limits.start_within(),
@@ -794,6 +810,40 @@ impl Worker {
         })
     }
 
+    /// Counts one history call against its own budget; false once the window's is spent. It is refused, not a limit hit.
+    fn count_history(&mut self) -> bool {
+        let limits = self.config.limits;
+        self.running.as_mut().is_some_and(|r| {
+            if r.history_from.elapsed() >= limits.background_window() {
+                r.history_from = Instant::now();
+                r.history = 0;
+            }
+            r.history = r.history.saturating_add(1);
+            r.history <= limits.history_calls_per_window
+        })
+    }
+
+    /// Hands the reader what a history call came to. A body that would not fit with what waits to be written is not
+    /// queued, so a reader slow to read is refused its history and not stopped for it.
+    fn on_history(&mut self, call: u64, result: HistoryResult) {
+        self.egress.history_ended();
+        let fits = match (&result, &self.running) {
+            // The frame holds the body as a JSON string, which grows a JSON body by a fraction of itself.
+            (HistoryResult::Answered { body }, Some(running)) => {
+                running.unwritten.load(Ordering::SeqCst) + body.len() + body.len() / 4 < WRITE_BYTES
+            }
+            _ => true,
+        };
+        let result = if fits {
+            result
+        } else {
+            HistoryResult::Unreadable {
+                why: "reader_behind".to_owned(),
+            }
+        };
+        self.send(&ToReader::History { call, result });
+    }
+
     /// For an RPC pool's reader, the chain id the pool itself agrees on, asked by the host, never taken from the
     /// reader's report alone: whether it is the configured one.
     fn pool_names_the_configured_chain(&mut self) -> bool {
@@ -958,6 +1008,26 @@ impl Worker {
                 }
             }
             FromReader::Close { conn } => self.egress.close(conn),
+            FromReader::History {
+                call,
+                endpoint,
+                body,
+            } => {
+                let refused = if self.count_history() {
+                    let (events, generation) = (self.sender.clone(), self.generation);
+                    let done = Box::new(move |result| {
+                        let _ = events.send(Event::History(generation, call, result));
+                    });
+                    self.egress.history_begin(&endpoint, &body, done)
+                } else {
+                    Some(HistoryResult::Unreadable {
+                        why: "limit_reached".to_owned(),
+                    })
+                };
+                if let Some(result) = refused {
+                    self.send(&ToReader::History { call, result });
+                }
+            }
             FromReader::Seal { call, digest } => {
                 let result = match self.seal_secret() {
                     Some(secret) => match seal_state(
@@ -1268,6 +1338,8 @@ mod tests {
             calls: 0,
             background: 0,
             window_from: Instant::now(),
+            history: 0,
+            history_from: Instant::now(),
         });
         worker.phase = Phase::Ready;
         (worker, queued)

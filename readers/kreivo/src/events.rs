@@ -28,6 +28,8 @@
 
 use blake2_rfc::blake2b::blake2b;
 use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
+use std::collections::BTreeSet;
+
 use parity_scale_codec::{Compact, Decode};
 use rutent_contracts::router_api::{Amount, Id};
 use scale_info::{PortableRegistry, TypeDef, TypeDefPrimitive};
@@ -222,9 +224,7 @@ impl Layout {
     /// one bare `Timestamp.set` of its body must state too.
     pub fn time(&self, now: &[u8], extrinsics: &[Vec<u8>]) -> Result<u64, Error> {
         let bad = |why: &str| Err(Error::Events(why.to_owned()));
-        let Ok(now) = <[u8; 8]>::try_from(now).map(u64::from_le_bytes) else {
-            return bad("the block's time is not eight bytes");
-        };
+        let now = milliseconds(now)?;
         let mut set = extrinsics.iter().filter_map(|e| self.time_set_by(e));
         match (set.next(), set.next()) {
             (Some(Some(stated)), None) if stated == now => Ok(now),
@@ -277,6 +277,70 @@ impl Layout {
         scale_value::scale::encode_as_type(error, error.context, &self.registry, &mut out)
             .map_err(|e| Error::Events(format!("{e}")))?;
         Ok(out)
+    }
+
+    /// Whether the events alone say the block's record holds nothing of its body: every extrinsic up to the last with
+    /// an outcome succeeded, once, and is of the mandatory class, and none moved an asset. Where they don't say so, or
+    /// don't read, the body is needed.
+    pub fn needs_no_body(&self, events: &[u8]) -> bool {
+        let mut cursor = events;
+        let Ok(records) =
+            scale_value::scale::decode_as_type(&mut cursor, self.events, &self.registry)
+        else {
+            return false;
+        };
+        let ValueDef::Composite(Composite::Unnamed(records)) = records.value else {
+            return false;
+        };
+        let mut named = BTreeSet::new();
+        let mut done = BTreeSet::new();
+        let mut succeeded = BTreeSet::new();
+        for record in &records {
+            let Some(ValueDef::Variant(phase)) = field(record, "phase").map(|p| &p.value) else {
+                return false;
+            };
+            if phase.name != "ApplyExtrinsic" {
+                continue;
+            }
+            let (Some(extrinsic), Some(event)) =
+                (first_u128(&phase.values), field(record, "event"))
+            else {
+                return false;
+            };
+            named.insert(extrinsic);
+            if is_system_event(event, "ExtrinsicSuccess") {
+                // A second outcome of an extrinsic: the decoding, with the body, refuses the block.
+                if !succeeded.insert(extrinsic) {
+                    return false;
+                }
+                if class_of(event) == Class::Mandatory {
+                    done.insert(extrinsic);
+                }
+            }
+            if is_system_event(event, "ExtrinsicFailed") || asset_event_of(event).is_some() {
+                return false;
+            }
+        }
+        let count = named.len() as u128;
+        count > 0 && named.last() == Some(&(count - 1)) && done == named
+    }
+
+    /// Whether the events say the block installed a runtime: a `System.CodeUpdated`. Events that don't read say
+    /// nothing.
+    pub fn installs_runtime(&self, events: &[u8]) -> bool {
+        let mut cursor = events;
+        let Ok(records) =
+            scale_value::scale::decode_as_type(&mut cursor, self.events, &self.registry)
+        else {
+            return false;
+        };
+        let ValueDef::Composite(Composite::Unnamed(records)) = records.value else {
+            return false;
+        };
+        records
+            .iter()
+            .filter_map(|record| field(record, "event"))
+            .any(|event| is_system_event(event, "CodeUpdated"))
     }
 
     /// [`transfers`](Self::transfers), with the block's kept extrinsics and their outcomes.
@@ -402,6 +466,13 @@ impl Layout {
             transfers: out.into_iter().map(|(_, transfer)| transfer).collect(),
         })
     }
+}
+
+/// The milliseconds the raw value of `Timestamp.Now` holds.
+pub fn milliseconds(now: &[u8]) -> Result<u64, Error> {
+    <[u8; 8]>::try_from(now)
+        .map(u64::from_le_bytes)
+        .map_err(|_| Error::Events("the block's time is not eight bytes".to_owned()))
 }
 
 /// The named field of a composite value.

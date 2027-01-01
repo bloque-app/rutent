@@ -601,3 +601,25 @@ fn metadata_without_a_plain_u64_timestamp_now_is_refused() {
         refused("no Timestamp.set call")
     );
 }
+
+// verifies: DEC-28
+#[test]
+fn a_block_with_a_repeated_outcome_needs_its_body() {
+    let mandatory = || {
+        let mut out = success();
+        let class = out.len() - 2;
+        out[class] = 2;
+        out
+    };
+    let needs_no_body = |outcomes: &[Vec<u8>]| {
+        let records: Vec<_> = outcomes
+            .iter()
+            .map(|o| record(Some(0), o.clone()))
+            .collect();
+        layout().needs_no_body(&events(&records))
+    };
+    assert!(needs_no_body(&[mandatory()]));
+    assert!(!needs_no_body(&[mandatory(), mandatory()]), "two successes");
+    assert!(!needs_no_body(&[success(), mandatory()]), "of two classes");
+    assert!(!needs_no_body(&[mandatory(), success()]), "of two classes");
+}

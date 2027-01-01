@@ -22,7 +22,9 @@
 //! hexadecimal characters.
 
 use std::collections::{BTreeMap, HashMap};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{Answered, Asked, Movement, Reason, Standing};
@@ -51,6 +53,16 @@ pub const READ_TIME: Duration = Duration::from_secs(4);
 /// The longest an idle refresh (`serve`'s timer) runs: a question that arrives meanwhile waits for it, so it is short.
 pub const IDLE_READ_TIME: Duration = Duration::from_secs(1);
 
+/// How long the log may lack blocks before the reader calls its history gap long.
+pub const GAP_LONG: Duration = Duration::from_secs(3600);
+
+/// The file, in the log's directory, that holds when the gap open now was first seen, in seconds since the epoch.
+const GAP_SINCE: &str = "gap.since";
+
+fn locked(log: &Mutex<Log>) -> MutexGuard<'_, Log> {
+    log.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// What the walk takes of one block.
 struct Taken {
     number: u64,
@@ -77,12 +89,36 @@ impl Segment {
     }
 }
 
+/// The layouts the reader decodes with, each of a runtime `spec_version`.
+pub struct Layouts(Vec<(u32, Layout)>);
+
+impl Layouts {
+    /// The layout of runtime `spec_version`.
+    pub fn new(spec_version: u32, layout: Layout) -> Self {
+        Layouts(vec![(spec_version, layout)])
+    }
+
+    /// Adds another runtime's layout.
+    pub fn and(mut self, spec_version: u32, layout: Layout) -> Self {
+        self.0.push((spec_version, layout));
+        self
+    }
+
+    /// The layout of runtime `spec_version`, if it is one of these.
+    pub fn of(&self, spec_version: u32) -> Option<&Layout> {
+        self.0
+            .iter()
+            .find(|(spec, _)| *spec == spec_version)
+            .map(|(_, layout)| layout)
+    }
+}
+
 /// The decoded window of finalised blocks. The top run reaches the finalised head the last refresh started from, and is
 /// extended downwards until it is a full window; when the head runs ahead faster than a refresh reads, the blocks just
 /// read form a new top run beside the old window, which they are extended down to meet and then join, so nothing read
 /// is thrown away.
 pub struct Chain {
-    layout: Layout,
+    layouts: Arc<Layouts>,
     /// The runtime `spec_version` the layout is of: a block of another runtime is never decoded with it.
     spec_version: u32,
     window: u64,
@@ -95,8 +131,13 @@ pub struct Chain {
     by_hash: HashMap<String, u64>,
     /// The finalised head the last refresh started from.
     head: Option<String>,
+    /// The block whose state's runtime was read last, and its `spec_version`.
+    last_runtime: Option<(String, u32)>,
     /// The log of the blocks read, on disk.
-    blocks: Option<Log>,
+    blocks: Option<Arc<Mutex<Log>>>,
+    /// How long the log may lack blocks before the gap is long, and since when it has, in seconds since the epoch.
+    gap_long: Duration,
+    gap_since: Option<u64>,
     /// The label the log stopped the reader with, and the line that says so.
     stopped: Option<(&'static str, String)>,
     /// The log's top as last sealed, kept for the next save while no log is open.
@@ -115,7 +156,7 @@ impl Chain {
     /// An empty window of `window` blocks over the layout of the pinned metadata (of runtime `spec_version`), filled `budget` blocks at a time.
     pub fn new(layout: Layout, spec_version: u32, window: u64, budget: u64) -> Self {
         Self {
-            layout,
+            layouts: Arc::new(Layouts::new(spec_version, layout)),
             spec_version,
             window: window.max(1),
             budget: budget.max(1),
@@ -123,7 +164,10 @@ impl Chain {
             segments: Vec::new(),
             by_hash: HashMap::new(),
             head: None,
+            last_runtime: None,
             blocks: None,
+            gap_long: GAP_LONG,
+            gap_since: None,
             stopped: None,
             carried: None,
             log: Vec::new(),
@@ -139,8 +183,93 @@ impl Chain {
     /// The same window over `log`: every block read is appended to it, and one it holds is taken from it, never read
     /// again.
     pub fn with_log(mut self, log: Log) -> Self {
-        self.blocks = Some(log);
+        self.gap_since = std::fs::read_to_string(log.directory().join(GAP_SINCE))
+            .ok()
+            .and_then(|s| s.trim().parse().ok());
+        self.blocks = Some(Arc::new(Mutex::new(log)));
         self
+    }
+
+    /// The same window, decoding the runtime before the pinned one too.
+    pub fn with_previous(mut self, layout: Layout, spec_version: u32) -> Self {
+        if let Some(layouts) = Arc::get_mut(&mut self.layouts) {
+            layouts.0.push((spec_version, layout));
+        }
+        self
+    }
+
+    /// The layouts it decodes with.
+    pub fn layouts(&self) -> Arc<Layouts> {
+        self.layouts.clone()
+    }
+
+    /// The same window, calling a gap long once it is open past `limit`.
+    pub fn with_gap_long(mut self, limit: Duration) -> Self {
+        self.gap_long = limit;
+        self
+    }
+
+    /// The log, shared with whoever fills it.
+    pub fn shared_log(&self) -> Option<Arc<Mutex<Log>>> {
+        self.blocks.clone()
+    }
+
+    /// Runs `f` on the log, if one is open.
+    fn on_log<R>(&self, f: impl FnOnce(&mut Log) -> R) -> Option<R> {
+        self.blocks.as_deref().map(|log| f(&mut locked(log)))
+    }
+
+    /// Notes since when the log has lacked blocks, and keeps it beside the log.
+    fn note_gap(&mut self) {
+        let Some((lacks, dir)) = self.on_log(|log| (log.has_gap(), log.directory().to_path_buf()))
+        else {
+            return;
+        };
+        let write = |dir: &Path, since: Option<u64>| match since {
+            Some(since) => std::fs::write(dir.join(GAP_SINCE), since.to_string()),
+            None => std::fs::remove_file(dir.join(GAP_SINCE)),
+        };
+        match (lacks, self.gap_since) {
+            (true, None) => self.gap_since = Some(now()),
+            (false, Some(_)) => self.gap_since = None,
+            _ => return,
+        }
+        if let Err(e) = write(&dir, self.gap_since) {
+            self.log
+                .push(format!("block log: the gap's start not kept: {e}"));
+        }
+    }
+
+    /// For how long the log has lacked blocks.
+    fn gap_age(&self) -> Option<Duration> {
+        self.gap_since
+            .map(|since| Duration::from_secs(now().saturating_sub(since)))
+    }
+
+    /// The label of a question that a block the reader should hold and does not keeps from being answered.
+    fn history_label(&self) -> &'static str {
+        match self.gap_age() {
+            Some(age) if age >= self.gap_long => "history_gap_long",
+            _ => "history_unavailable",
+        }
+    }
+
+    /// The line that says which blocks the history lacks and for how long, while it does.
+    pub fn gap_line(&self) -> Option<String> {
+        let (lowest, highest) = self.on_log(|log| log.lacking()).flatten()?;
+        let age = self.gap_age().unwrap_or_default().as_secs();
+        Some(format!(
+            "history gap open: blocks {lowest}..{highest}, for {age} s"
+        ))
+    }
+
+    /// Stops the reader where filling the log found it must.
+    fn take_failure(&mut self) {
+        if self.stopped.is_none()
+            && let Some(fault) = self.on_log(|log| log.failed().cloned()).flatten()
+        {
+            self.faulted(&fault);
+        }
     }
 
     /// Keeps `mark` for the next save while no log is open.
@@ -150,8 +279,8 @@ impl Chain {
 
     /// The log's top for the host to seal.
     pub fn mark(&self) -> Option<Mark> {
-        match &self.blocks {
-            Some(log) => log.mark(),
+        match self.on_log(|log| log.mark()) {
+            Some(mark) => mark,
             None => self.carried.clone(),
         }
     }
@@ -178,11 +307,7 @@ impl Chain {
             self.log.push(format!("block log: {fault}"));
             return;
         };
-        if let Some(Err(e)) = self
-            .blocks
-            .as_ref()
-            .map(|log| Log::stop(log.directory(), fault))
-        {
+        if let Some(Err(e)) = self.on_log(|log| Log::stop(log.directory(), fault)) {
             self.log
                 .push(format!("block log: the stop was not marked: {e}"));
         }
@@ -203,14 +328,26 @@ impl Chain {
 
     /// Whether the log holds, joined, the block of this hash, which is block `number` if that is known.
     fn logged(&self, hash: &str, number: Option<u64>) -> bool {
-        self.blocks.as_ref().is_some_and(|log| {
+        self.on_log(|log| {
             log.number_of(hash, number)
                 .is_some_and(|number| log.is_joined(number))
         })
+        .unwrap_or(false)
     }
 
     /// The block at `hash`, which must be block `expected` if that is known: from the log if it holds it joined, else read
     /// from the node, decoded and appended to the log, which compares it with a record it holds.
+    /// The `spec_version` of the code in the state of the block `hash`. The last one read is kept: the walk asks for a
+    /// block's parent and then for the parent itself.
+    fn runtime_after(&mut self, node: &mut impl Node, hash: &str) -> Result<u32, String> {
+        if let Some((_, spec)) = self.last_runtime.as_ref().filter(|(at, _)| at == hash) {
+            return Ok(*spec);
+        }
+        let spec = node.spec_version(hash)?;
+        self.last_runtime = Some((hash.to_owned(), spec));
+        Ok(spec)
+    }
+
     fn take(
         &mut self,
         node: &mut impl Node,
@@ -222,7 +359,7 @@ impl Chain {
             Some(n) if n != number => Err("the client's blocks are not a chain".to_owned()),
             _ => Ok(()),
         };
-        let held = self.blocks.as_ref().map(|log| {
+        let held = self.on_log(|log| {
             log.number_of(hash, expected)
                 .map_or(Ok(None), |number| log.answerable(number))
         });
@@ -242,23 +379,59 @@ impl Chain {
             }
             _ => {}
         }
-        // The layout is the pinned runtime's: a block of another runtime (an upgrade while the reader runs) is not
-        // decoded with it, and ends the walk like any block the reader can't read.
-        let spec = node.spec_version(hash)?;
-        if spec != self.spec_version {
+        // A block is decoded with the layout of the runtime that ran it. That is the code in its parent's state, whose
+        // `spec_version` the client gives; the record holds the runtime of the code after the block. The two differ at
+        // the block that applied an upgrade. A block of a runtime the reader has no layout of is not decoded, and ends
+        // the walk like any block it can't read.
+        let spec = self.runtime_after(node, hash)?;
+        let block: Block = node.block(hash)?;
+        chained(block.number)?;
+        // The client may not answer for the parent: at the low edge of the window it is a block below the ones it still
+        // holds. The block is then, wherever in the walk it is, decoded with the runtime of its own state, which is the
+        // one that ran it unless it installed a runtime. One whose events say it did (`System.CodeUpdated`) is not read.
+        let ran = match (block.number > 0).then(|| self.runtime_after(node, &block.parent)) {
+            Some(Ok(ran)) => ran,
+            Some(Err(why)) => {
+                // A block that installed a runtime is the one its own state's runtime did not run: it is not kept, and
+                // is read again at the next refresh.
+                let installs = self
+                    .layouts
+                    .of(spec)
+                    .is_some_and(|layout| layout.installs_runtime(&block.events));
+                if installs {
+                    return Err(format!(
+                        "block {} installed a runtime and the runtime of its parent can't be read ({why}): not kept",
+                        block.number
+                    ));
+                }
+                self.log.push(format!(
+                    "block {}: the runtime of its parent can't be read ({why}): decoded with its own",
+                    block.number
+                ));
+                spec
+            }
+            None => spec,
+        };
+        if self.layouts.of(ran).is_none() {
             return Err(format!(
-                "a block of runtime spec_version {spec}, not the pinned {}",
+                "a block of runtime spec_version {ran}, not the pinned {}",
                 self.spec_version
             ));
         }
-        let block: Block = node.block(hash)?;
-        chained(block.number)?;
-        let decoded = self
-            .layout
+        let layout = self
+            .layouts
+            .of(ran)
+            .ok_or_else(|| format!("no layout of runtime spec_version {ran}"))?;
+        let decoded = layout
             .decode(block.number, &block.events, &block.extrinsics)
             .map_err(|e| format!("block {}: {e}", block.number))?;
-        let time_ms = self
-            .layout
+        if ran != spec {
+            self.log.push(format!(
+                "block {} applied a runtime upgrade: decoded with the layout of spec_version {ran}, which ran it",
+                block.number
+            ));
+        }
+        let time_ms = layout
             .time(&block.now, &block.extrinsics)
             .map_err(|e| format!("block {}: {e}", block.number))?;
         let kept = Logged {
@@ -271,15 +444,20 @@ impl Chain {
             time_ms,
         };
         // A block that can't be kept is not read: the walk ends at it, and the next refresh reads it again.
-        if let Some(Err(fault)) = self.blocks.as_mut().map(|log| log.append(&kept)) {
-            if fault.label().is_none() {
+        // The block installed a runtime if another one ran it than its own state holds, or its events say so.
+        let installs = ran != spec || layout.installs_runtime(&block.events);
+        match self.on_log(|log| log.append_read(&kept, installs)) {
+            Some(Err(fault)) if fault.label().is_none() => {
                 return Err(format!("block {} not kept: {fault}", kept.number));
             }
-            self.faulted(&fault);
-            return Err(fault.to_string());
+            Some(Err(fault)) => {
+                self.faulted(&fault);
+                return Err(fault.to_string());
+            }
+            _ => {}
         }
-        if let Some(log) = self.blocks.as_mut() {
-            self.log.extend(log.take_notes());
+        if let Some(notes) = self.on_log(Log::take_notes) {
+            self.log.extend(notes);
         }
         Ok(Taken {
             number: kept.number,
@@ -312,6 +490,7 @@ impl Chain {
     /// [`refresh`](Self::refresh) with its own bound on time.
     pub fn refresh_within(&mut self, node: &mut impl Node, time: Duration) -> Result<(), String> {
         let until = Instant::now() + time;
+        self.take_failure();
         if self.stopped.is_some() {
             return Ok(());
         }
@@ -319,9 +498,10 @@ impl Chain {
         let done = self.refresh_until(node, until);
         node.bound(None);
         // Once a refresh, whatever it came to.
-        if let Some(Err(why)) = self.blocks.as_mut().map(Log::sync) {
+        if let Some(Err(why)) = self.on_log(Log::sync) {
             self.log.push(format!("block log: not synced: {why}"));
         }
+        self.note_gap();
         done
     }
 
@@ -525,7 +705,7 @@ impl Chain {
                         Some(transfers) => transfers,
                         // No block held has it. Where blocks are missing, it may be in one of them; where none is, it is
                         // not in what the reader holds.
-                        None if self.has_gap() => return Ok(unreadable("history_unavailable")),
+                        None if self.has_gap() => return Ok(unreadable(self.history_label())),
                         None => return Ok(unreadable("report_not_in_window")),
                     },
                     None => self.transfers(),
@@ -566,13 +746,13 @@ impl Chain {
     fn has_gap(&self) -> bool {
         !self.is_current()
             || self.segments.len() > 1
-            || self.blocks.as_ref().is_some_and(Log::has_gap)
+            || self.on_log(|log| log.has_gap()).unwrap_or(false)
     }
 
     /// The transfers of the transaction `hash` in the blocks held, in the log or the window; `None` if no block held
     /// has it. `Err` is the label where the log couldn't be read: nothing is said then.
     fn of_transaction(&mut self, hash: &str) -> Result<Option<Vec<Transfer>>, &'static str> {
-        match self.blocks.as_ref().map(|log| log.transaction(hash)) {
+        match self.on_log(|log| log.transaction(hash)) {
             Some(Ok(Some(transfers))) => return Ok(Some(transfers)),
             Some(Err(fault)) => return Err(self.unread(&fault)),
             _ => {}
@@ -594,7 +774,7 @@ impl Chain {
         let Some((number, _, _)) = parse_id(movement.as_str()) else {
             return unreadable("non_canonical_spelling");
         };
-        let logged = match self.blocks.as_ref().map(|log| log.answerable(number)) {
+        let logged = match self.on_log(|log| log.answerable(number)) {
             Some(Ok(held)) => held,
             Some(Err(fault)) => return unreadable(self.unread(&fault)),
             None => None,
@@ -610,17 +790,17 @@ impl Chain {
                 .segments
                 .first()
                 .and_then(Segment::top)
-                .max(self.blocks.as_ref().and_then(Log::highest));
+                .max(self.on_log(|log| log.highest()).flatten());
             // Below all that is held, and where no file is held back, is outside what is kept.
-            let bottom = match &self.blocks {
-                Some(log) if log.holds_back() => None,
-                Some(log) => log.floor(),
+            let bottom = match self.on_log(|log| (!log.holds_back()).then(|| log.floor()).flatten())
+            {
+                Some(floor) => floor,
                 None => self.segments.last().and_then(Segment::bottom),
             };
             return unreadable(match (top, bottom) {
                 (Some(top), _) if number > top => "block_not_final",
                 (_, Some(bottom)) if number < bottom => "outside_window",
-                _ => "history_unavailable",
+                _ => self.history_label(),
             });
         };
         let found = held.iter().find(|t| t.id == *movement);
@@ -637,6 +817,12 @@ impl Chain {
         };
         Answered::MovementStatus { standing }
     }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// A movement id's parts, only if the id is in its one canonical spelling ([`crate::movement::movement_id`]).

@@ -50,7 +50,8 @@ use rutent_contracts::reader::{
 use rutent_contracts::router_api::{Amount, Id};
 use rutent_reader_host::config::Protocol;
 use rutent_reader_host::wire::{
-    FromReader, OpenResult, ReceiveResult, RpcResult, SealResult, ToReader, read_frame, write_frame,
+    FromReader, HistoryResult, OpenResult, ReceiveResult, RpcResult, SealResult, ToReader,
+    read_frame, write_frame,
 };
 use serde_json::{Value, json};
 
@@ -706,6 +707,13 @@ fn main() {
     else {
         std::process::exit(2);
     };
+    if let TrustRule::LightClient(sources) = &trust {
+        reader.endpoints = sources
+            .history
+            .iter()
+            .map(|e| e.as_str().to_owned())
+            .collect();
+    }
     if let TrustRule::RpcPool { endpoints, .. } = &trust {
         reader.endpoints = endpoints.iter().map(|e| e.as_str().to_owned()).collect();
     }
@@ -823,6 +831,33 @@ fn main() {
                     bytes: b"wait\n".to_vec(),
                 });
                 pause(Duration::from_millis(5));
+            }
+        }
+        if reader.hostile("history") {
+            // Asks its history source twice and an endpoint it did not declare once, and logs what came of each.
+            let body = json!({"jsonrpc": "2.0", "id": 1, "method": "chain_getBlock"}).to_string();
+            let declared = reader.endpoints.first().cloned().unwrap_or_default();
+            for (name, endpoint) in [
+                ("declared", declared.clone()),
+                ("again", declared),
+                ("undeclared", "https://evil.example".to_owned()),
+            ] {
+                let call = reader.next_call();
+                reader.io.send(&FromReader::History {
+                    call,
+                    endpoint,
+                    body: body.clone(),
+                });
+                let line = match reader.io.receive() {
+                    ToReader::History { call: c, result } if c == call => match result {
+                        HistoryResult::Answered { body } => {
+                            format!("answered {} bytes", body.len())
+                        }
+                        HistoryResult::Unreadable { why } => why,
+                    },
+                    _ => std::process::exit(4),
+                };
+                reader.io.log(format!("history {name}: {line}"));
             }
         }
         if reader.hostile("chatty") {

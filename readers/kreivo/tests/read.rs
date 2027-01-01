@@ -745,7 +745,6 @@ impl std::io::Write for Sink {
 // verifies: DEC-28
 #[test]
 fn a_checked_reader_answers_movement_questions_from_the_blocks_it_reads() {
-    use rutent_contracts::provider_role::NoDetail;
     use rutent_contracts::reader::{
         GenesisHash, NetworkIdentity, ReaderQuestion, RequestId, TrustRule,
     };
@@ -771,7 +770,7 @@ fn a_checked_reader_answers_movement_questions_from_the_blocks_it_reads() {
             identity: NetworkIdentity::GenesisHash {
                 hash: GenesisHash::new(&genesis).unwrap(),
             },
-            trust: TrustRule::LightClient(NoDetail {}),
+            trust: TrustRule::LightClient(Default::default()),
             light_client: None,
         },
         question(
@@ -846,7 +845,6 @@ fn a_refresh_ends_within_its_time_and_keeps_what_it_read() {
 // verifies: DEC-28
 #[test]
 fn an_idle_reader_reads_new_blocks_on_its_timer() {
-    use rutent_contracts::provider_role::NoDetail;
     use rutent_contracts::reader::{GenesisHash, NetworkIdentity, TrustRule};
     use rutent_contracts::router_api::Version;
     use rutent_reader_host::wire::{ToReader, write_frame};
@@ -882,7 +880,7 @@ fn an_idle_reader_reads_new_blocks_on_its_timer() {
             identity: NetworkIdentity::GenesisHash {
                 hash: GenesisHash::new(&genesis).unwrap(),
             },
-            trust: TrustRule::LightClient(NoDetail {}),
+            trust: TrustRule::LightClient(Default::default()),
             light_client: None,
         })
         .unwrap(),

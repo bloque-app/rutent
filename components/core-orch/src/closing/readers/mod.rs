@@ -253,11 +253,11 @@ pub struct Readers {
     sources: RefCell<VecDeque<SocketAddr>>,
     /// How many questions in a row Core's last ones to each network's reader came back unreadable, reset to 0 by any
     /// readable one, for the host's metrics (`LAUNCH-ALARMS` (b)). A network never asked has no entry.
-    streaks: RefCell<BTreeMap<String, u32>>,
+    streaks: RefCell<BTreeMap<String, (u32, Option<String>)>>,
 }
 
 /// What Core knows of one listed network's reader for the host's metrics (`LAUNCH-ALARMS` (b)).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReaderSignal {
     /// Whether the reader passed Core's start-up check. One that did not (it never started, or a re-check has not
     /// started it yet) is held off every route, whatever the questions say.
@@ -265,6 +265,23 @@ pub struct ReaderSignal {
     /// How many of the last questions put to it in a row were unreadable: 0 once one was readable. Always 0 for a
     /// reader that has not started, which is asked nothing.
     pub streak: u32,
+    /// Why the last question was unreadable: the label the reader gave, or Core's own where Core could not read it.
+    /// None once one was readable.
+    pub last_unreadable: Option<String>,
+}
+
+/// Counts one question's result into a network's run of unreadable answers and its last reason.
+fn counted(run: &mut (u32, Option<String>), result: &Result<Answered, Unreadable>) {
+    *run = match result {
+        Ok(_) => (0, None),
+        Err(why) => (
+            run.0.saturating_add(1),
+            Some(match why {
+                Unreadable::Reader(label) => label.as_str().to_owned(),
+                other => other.token().to_owned(),
+            }),
+        ),
+    };
 }
 
 /// How long the re-check waits after a network's first failed attempt, in seconds; each failure after doubles the wait
@@ -855,12 +872,7 @@ impl Readers {
         }
         let result = self.ask_listed(network, listing, asked, clock);
         let mut streaks = self.streaks.borrow_mut();
-        let streak = streaks.entry(network.to_owned()).or_insert(0);
-        *streak = if result.is_ok() {
-            0
-        } else {
-            streak.saturating_add(1)
-        };
+        counted(streaks.entry(network.to_owned()).or_default(), &result);
         result
     }
 
@@ -877,11 +889,14 @@ impl Readers {
                     ReaderSignal {
                         started: false,
                         streak: 0,
+                        last_unreadable: None,
                     }
                 } else {
+                    let (streak, last_unreadable) = streaks.get(network)?.clone();
                     ReaderSignal {
                         started: true,
-                        streak: *streaks.get(network)?,
+                        streak,
+                        last_unreadable,
                     }
                 };
                 Some((network.clone(), signal))
@@ -1369,5 +1384,30 @@ mod tests {
             drawn, 1,
             "one draw, from Core's random source, makes every request id"
         );
+    }
+}
+
+#[cfg(test)]
+mod signal_tests {
+    use super::*;
+
+    // verifies: DEC-28
+    #[test]
+    fn the_last_unreadable_reason_is_the_readers_and_is_gone_once_an_answer_is_readable() {
+        let mut run = (0, None);
+        let reader = Err(Unreadable::Reader(
+            Reason::new("history_gap_long").expect("a label"),
+        ));
+        counted(&mut run, &reader);
+        assert_eq!(run, (1, Some("history_gap_long".to_owned())));
+        counted(&mut run, &Err(Unreadable::NoAnswer));
+        assert_eq!(run, (2, Some("no_answer".to_owned())));
+        counted(
+            &mut run,
+            &Ok(Answered::MovementStatus {
+                standing: rutent_contracts::reader::Standing::Unknown(NoDetail {}),
+            }),
+        );
+        assert_eq!(run, (0, None));
     }
 }

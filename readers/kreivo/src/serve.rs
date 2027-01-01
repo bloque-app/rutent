@@ -26,7 +26,8 @@ use rutent_reader_host::wire::{FromReader, ToReader, read_frame};
 use crate::blocklog::{Log, Mark};
 use crate::client::DATABASE_TIMEOUT;
 use crate::events::Layout;
-use crate::link::{Link, Queue, spawn_dispatch};
+use crate::filler::{Filler, Step};
+use crate::link::{Link, LinkArchive, Queue, spawn_dispatch};
 use crate::pins::{self, METADATA, PINS};
 use crate::read::{BUDGET, Chain, IDLE_READ_TIME, WINDOW};
 use crate::startup::{self, Expected, Node, Refusal};
@@ -41,12 +42,59 @@ const KREIVO_FILE: &str = "kreivo-light.json";
 /// How often the reader saves its state, and says which relay root it started from, while it serves.
 pub const SAVE_EVERY: Duration = Duration::from_secs(3600);
 
-/// How often the reader reads new finalised blocks while idle: about every block or two (six seconds a block), for the
-/// 1 s an idle refresh may run, so what it reads outpaces the chain at a light client's pace of a few blocks a second.
+/// How often the reader reads new finalised blocks while idle: about every four blocks (about two seconds a block), for
+/// the 1 s an idle refresh may run, so what it reads outpaces the chain at a light client's pace of more than four blocks
+/// a second.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(8);
+
+/// The longest the serving loop waits before it looks for the host's stop.
+const STOP_POLL: Duration = Duration::from_millis(100);
 
 /// How often a reader stopped by its log of blocks says so again.
 pub const REMIND_EVERY: Duration = Duration::from_secs(600);
+
+/// The layout of the runtime before the pinned one, for the blocks that runtime ran: the metadata's bytes and the line
+/// that pins them, of the form of `specs/METADATA`. A pin file with no such line pins none.
+#[derive(Debug, Clone, Copy)]
+pub struct Previous<'a> {
+    pub pin: &'a str,
+    pub metadata: &'a [u8],
+}
+
+impl Previous<'static> {
+    /// The one compiled in: `specs/METADATA.previous` and `specs/previous-metadata.scale`.
+    pub const COMPILED: Self = Self {
+        pin: include_str!("../specs/METADATA.previous"),
+        metadata: include_bytes!("../specs/previous-metadata.scale"),
+    };
+}
+
+impl Previous<'_> {
+    /// The previous runtime's `spec_version` and its layout, built only from bytes that are the pinned ones; `None`
+    /// where no line pins one. `current` is the pinned runtime's `spec_version`.
+    fn layout(&self, current: u32) -> Result<Option<(u32, Layout)>, String> {
+        let pins = |line: &str| {
+            let line = line.trim();
+            line.is_empty() || line.starts_with('#')
+        };
+        if self.pin.lines().all(pins) {
+            return Ok(None);
+        }
+        let pin = pins::parse_metadata(self.pin).map_err(|e| e.to_string())?;
+        if pin.spec_version >= current {
+            return Err(format!(
+                "spec_version {} is not before the pinned {current}",
+                pin.spec_version
+            ));
+        }
+        if pin.length != self.metadata.len() {
+            return Err("not the pinned length".to_owned());
+        }
+        let layout =
+            Layout::from_metadata(self.metadata, &pin.sha256).map_err(|e| e.to_string())?;
+        Ok(Some((pin.spec_version, layout)))
+    }
+}
 
 /// What the reader is run with, beyond what the host tells it.
 #[derive(Debug, Clone)]
@@ -184,6 +232,8 @@ pub struct Start {
     pub saved: Resume,
     /// The block the host says the log of blocks is to begin at.
     pub read_from_block: Option<u64>,
+    /// The most history calls the reader may have in flight, as its light client's rule says.
+    pub history_in_flight: Option<u32>,
 }
 
 fn reason(label: &str) -> Reason {
@@ -240,12 +290,12 @@ fn precheck(start: &Start, now: Option<i64>) -> Result<Expected, (&'static str, 
 
 /// The network's rules, as this reader states them: Kreivo by its genesis, final once a later checkpoint (GRANDPA's)
 /// covers a movement, never undone once final, read by a light client.
-fn rules(genesis: GenesisHash) -> NetworkRules {
+fn rules(genesis: GenesisHash, trust: &TrustRule) -> NetworkRules {
     NetworkRules {
         identity: NetworkIdentity::GenesisHash { hash: genesis },
         finality: Finality::Checkpoint(NoDetail {}),
         reorg: ReorgRule::UntilFinal(NoDetail {}),
-        trust: TrustRule::LightClient(NoDetail {}),
+        trust: trust.clone(),
     }
 }
 
@@ -259,7 +309,7 @@ fn answer_to(
     let answer = match (standing, &question.asked) {
         (Err(why), _) => Answered::Unreadable { why: reason(why) },
         (Ok(genesis), Asked::NetworkRules(_)) => Answered::NetworkRules {
-            rules: rules(genesis.clone()),
+            rules: rules(genesis.clone(), &start.trust),
         },
         (Ok(_), asked) => movement(asked),
     };
@@ -287,6 +337,27 @@ pub fn serve<N: Node>(
         settings,
         |expected| expected,
         Queue::default(),
+        Previous::COMPILED,
+        boot,
+    )
+}
+
+/// [`serve`] with another previous layout than the compiled one: for tests only (the `test-hooks` feature).
+#[cfg(feature = "test-hooks")]
+pub fn serve_with_previous<N: Node>(
+    input: impl Read + Send + 'static,
+    output: impl Write + Send + 'static,
+    settings: &Settings,
+    previous: Previous<'_>,
+    boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
+) -> io::Result<()> {
+    serve_inner(
+        input,
+        output,
+        settings,
+        |expected| expected,
+        Queue::default(),
+        previous,
         boot,
     )
 }
@@ -300,7 +371,15 @@ pub fn serve_expecting<N: Node>(
     adjust: impl FnOnce(Expected) -> Expected,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
-    serve_inner(input, output, settings, adjust, Queue::default(), boot)
+    serve_inner(
+        input,
+        output,
+        settings,
+        adjust,
+        Queue::default(),
+        Previous::COMPILED,
+        boot,
+    )
 }
 
 /// [`serve`] with the bound of its queue of the host's frames, and what happens past it, chosen: for tests only (the
@@ -313,7 +392,15 @@ pub fn serve_queued<N: Node>(
     queue: Queue,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
-    serve_inner(input, output, settings, |expected| expected, queue, boot)
+    serve_inner(
+        input,
+        output,
+        settings,
+        |expected| expected,
+        queue,
+        Previous::COMPILED,
+        boot,
+    )
 }
 
 /// The serving loop, with what the reader expects of its node adjusted first. [`serve`] never adjusts it; only
@@ -325,6 +412,7 @@ fn serve_inner<N: Node>(
     settings: &Settings,
     adjust: impl FnOnce(Expected) -> Expected,
     queue: Queue,
+    previous: Previous<'_>,
     boot: impl FnOnce(Arc<Link>, &Start) -> Result<N, String>,
 ) -> io::Result<()> {
     let first = read_frame(&mut input, MAX_FIRST_FRAME)?
@@ -344,7 +432,8 @@ fn serve_inner<N: Node>(
             identity,
             trust,
             saved: Resume::default(),
-            read_from_block: light_client.and_then(|rule| rule.read_from_block),
+            read_from_block: light_client.as_ref().and_then(|rule| rule.read_from_block),
+            history_in_flight: light_client.and_then(|rule| rule.history_in_flight),
         },
         _ => {
             return Err(io::Error::new(
@@ -423,8 +512,22 @@ fn serve_inner<N: Node>(
                                 }
                                 Some(spec_version) => {
                                     let window = Chain::new(layout, spec_version, WINDOW, BUDGET);
+                                    let window = match previous.layout(spec_version) {
+                                        Ok(None) => Ok(window),
+                                        Ok(Some((spec, layout))) => {
+                                            Ok(window.with_previous(layout, spec))
+                                        }
+                                        Err(why) => {
+                                            link.log(format!(
+                                                "the previous runtime's pinned metadata can't be used: {why}"
+                                            ));
+                                            Err("layout_failed")
+                                        }
+                                    };
                                     // Opened before `Checked`: no question waits on it.
-                                    match with_block_log(&link, settings, &start, window) {
+                                    match window.and_then(|window| {
+                                        with_block_log(&link, settings, &start, window)
+                                    }) {
                                         Err(label) => Err(label),
                                         Ok(opened) => {
                                             chain = Some(opened);
@@ -454,6 +557,10 @@ fn serve_inner<N: Node>(
         }
     };
 
+    if let Some(chain) = chain.as_ref() {
+        spawn_filler(&link, &start, chain);
+    }
+
     let mut next_save = Instant::now() + settings.save_every;
     let mut next_refresh = Instant::now() + settings.refresh_every;
     let mut next_reminder = Instant::now() + settings.remind_every;
@@ -461,7 +568,11 @@ fn serve_inner<N: Node>(
         let wait = next_save
             .min(next_refresh)
             .min(next_reminder)
-            .saturating_duration_since(Instant::now());
+            .saturating_duration_since(Instant::now())
+            .min(STOP_POLL);
+        if link.stopping() {
+            break;
+        }
         match asked.recv_timeout(wait) {
             Ok(question) => {
                 // A reader its log stopped answers every question unreadable, its network's rules among them.
@@ -496,6 +607,9 @@ fn serve_inner<N: Node>(
                     if let Some((_, line)) = chain.as_ref().and_then(Chain::stopped) {
                         link.log(line.to_owned());
                     }
+                    if let Some(line) = chain.as_ref().and_then(Chain::gap_line) {
+                        link.log(line);
+                    }
                     next_reminder = Instant::now() + settings.remind_every;
                 }
                 if Instant::now() >= next_refresh {
@@ -521,14 +635,63 @@ fn serve_inner<N: Node>(
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    // No save here: the host's end of the wire is closed, and only the host can seal a state. A save on a clean
-    // shutdown needs a stop frame from the host that leaves the wire open until the reader exits; until the host has
-    // one, the peers lost are those of at most the last interval.
+    // On the host's stop the wire is still open, so the state, the log's top with it, is saved and sealed; where the
+    // host's end is closed instead, nothing can be sealed, and what is lost is at most the last interval.
+    if link.stopping() {
+        let mark = chain.as_ref().and_then(Chain::mark);
+        save(&link, node.as_mut(), settings, &standing, mark.as_ref());
+    }
     drop(node);
-    for thread in reading {
-        let _ = thread.join();
+    // After a stop the host ends the wire only once the reader has exited, so there is nothing to wait for.
+    if !link.stopping() {
+        for thread in reading {
+            let _ = thread.join();
+        }
     }
     Ok(())
+}
+
+/// The longest the filler sleeps before it looks at the log again: a gap opens as the walk reads.
+const FILLER_POLL: Duration = Duration::from_secs(1);
+
+/// Starts the filler on a thread of its own, where the trust rule names history sources and there is a log to fill:
+/// its calls are its own, so an answer never waits on it. It ends with the reader's stop, the wire or a log that stops
+/// the reader, which the serving loop takes from the log.
+fn spawn_filler(link: &Arc<Link>, start: &Start, chain: &Chain) {
+    let TrustRule::LightClient(sources) = &start.trust else {
+        return;
+    };
+    let endpoints: Vec<String> = sources
+        .history
+        .iter()
+        .map(|e| e.as_str().to_owned())
+        .collect();
+    let (false, Some(log)) = (endpoints.is_empty(), chain.shared_log()) else {
+        return;
+    };
+    let in_flight = start.history_in_flight.unwrap_or(1) as usize;
+    let mut filler = Filler::new(chain.layouts(), in_flight);
+    let (link, own) = (link.clone(), link.clone());
+    let spawned = std::thread::Builder::new()
+        .name("reader-filler".to_owned())
+        .spawn(move || {
+            let mut archive = LinkArchive::new(link.clone(), endpoints);
+            while !link.stopping() && !link.closed() {
+                let step = filler.step(&log, &mut archive, Instant::now());
+                for line in filler.take_notes() {
+                    link.log(line);
+                }
+                match step {
+                    Step::Progress => {}
+                    Step::Idle => std::thread::sleep(FILLER_POLL),
+                    Step::Wait(left) => std::thread::sleep(left.min(FILLER_POLL)),
+                    Step::Stopped(_) => return,
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        own.log(format!("the history is not filled: {e}"));
+    }
 }
 
 /// The label of a reader whose log of blocks the disk won't give.

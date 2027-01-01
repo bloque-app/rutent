@@ -147,6 +147,20 @@ pub struct Mark {
     /// The runs of blocks held and not joined, first and last number of each.
     #[serde(default)]
     pub unjoined: Vec<(u64, u64)>,
+    /// How far the headers file of a gap had got.
+    #[serde(skip)]
+    pub gap: Option<GapMark>,
+}
+
+/// A headers file of a gap (`filler/gap.rs`) as the host's seal records it: what of it the seal covers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GapMark {
+    /// The block the file begins at.
+    pub top: u64,
+    /// How many entries it held.
+    pub entries: u64,
+    /// The digest of the last of them.
+    pub digest: String,
 }
 
 /// Why a block was not taken into the log, or a log not opened.
@@ -231,6 +245,41 @@ fn hex(hash: &Hash) -> String {
         let _ = write!(text, "{byte:02x}");
     }
     text
+}
+
+/// Whether the record `held` and the block `read` again, with its body, are the same. A record made from events alone
+/// holds no extrinsic of the mandatory class: such a one of a version byte the reader doesn't know is found only in the
+/// body, so its absence from the record is no difference.
+fn same(held: &Logged, read: &Logged) -> bool {
+    if held == read {
+        return true;
+    }
+    let only_in_the_body = |e: &Extrinsic| {
+        e.class == Class::Mandatory
+            && e.kind == ExtrinsicKind::Other
+            && !read.transfers.iter().any(|t| t.transaction == e.hash)
+    };
+    held.extrinsics.iter().all(|e| read.extrinsics.contains(e))
+        && read
+            .extrinsics
+            .iter()
+            .filter(|e| !held.extrinsics.contains(e))
+            .all(only_in_the_body)
+        && (
+            &held.number,
+            &held.hash,
+            &held.parent,
+            &held.spec_version,
+            &held.transfers,
+            held.time_ms,
+        ) == (
+            &read.number,
+            &read.hash,
+            &read.parent,
+            &read.spec_version,
+            &read.transfers,
+            read.time_ms,
+        )
 }
 
 impl Stored {
@@ -497,8 +546,12 @@ pub struct Log {
     unjoined: u64,
     /// Whether a file of this directory is held back from the log.
     held_back: bool,
+    /// How far the headers file of a gap has got, for the seal: sealed at the start, then as the filler says.
+    gap: Option<GapMark>,
     floor: Option<u64>,
     notes: Vec<String>,
+    /// A fault found while the log was filled, which stops the reader.
+    failed: Option<Fault>,
 }
 
 impl Log {
@@ -525,10 +578,12 @@ impl Log {
             unsynced: false,
             unjoined: 0,
             held_back: false,
+            gap: None,
             floor: fs::read_to_string(dir.join(FLOOR))
                 .ok()
                 .and_then(|text| text.trim().parse().ok()),
             notes: Vec::new(),
+            failed: None,
         };
         let mut sequences = Vec::new();
         for entry in fs::read_dir(dir)? {
@@ -700,6 +755,7 @@ impl Log {
         let Some(mark) = mark else {
             return false;
         };
+        self.gap.clone_from(&mark.gap);
         let Some(sealed) = self.by_number.get(mark.number).filter(|at| {
             hex(&at.hash) == mark.hash
                 && self
@@ -742,6 +798,16 @@ impl Log {
         true
     }
 
+    /// How far the headers file of a gap has got.
+    pub fn gap_mark(&self) -> Option<GapMark> {
+        self.gap.clone()
+    }
+
+    /// Records how far a headers file has got, for the next seal.
+    pub fn set_gap(&mut self, gap: Option<GapMark>) {
+        self.gap = gap;
+    }
+
     /// The log's top for the host to seal, `None` if nothing is held.
     pub fn mark(&self) -> Option<Mark> {
         let (number, hash, digest) = self.last?;
@@ -759,6 +825,7 @@ impl Log {
             hash: hex(&hash),
             digest: hex(&digest),
             unjoined,
+            gap: self.gap.clone(),
         })
     }
 
@@ -775,6 +842,57 @@ impl Log {
     /// The lines for the reader's log that opening left, taken.
     pub fn take_notes(&mut self) -> Vec<String> {
         std::mem::take(&mut self.notes)
+    }
+
+    /// The hash of block `number`, if held.
+    pub fn hash_of(&self, number: u64) -> Option<String> {
+        self.by_number.get(number).map(|at| hex(&at.hash))
+    }
+
+    /// The blocks that are joined and whose block below, at or above the floor, is not: lowest first. Each is where
+    /// there is work to do below.
+    pub fn frontiers(&self) -> Vec<u64> {
+        let Some(floor) = self.floor() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut before: Option<(u64, bool)> = None;
+        for (n, at) in self.by_number.iter() {
+            if at.joined && n > floor && before != Some((n - 1, true)) {
+                out.push(n);
+            }
+            before = Some((n, at.joined));
+        }
+        out
+    }
+
+    /// The lowest and highest blocks from the floor up that are missing or not joined.
+    pub fn lacking(&self) -> Option<(u64, u64)> {
+        if !self.has_gap() {
+            return None;
+        }
+        let floor = self.floor()?;
+        let mut next = floor;
+        let mut found: Option<(u64, u64)> = None;
+        for (n, at) in self.by_number.iter().filter(|(n, _)| *n >= floor) {
+            let first = (n > next).then_some((next, n - 1));
+            let second = (!at.joined).then_some((n, n));
+            for (low, high) in first.into_iter().chain(second) {
+                found = Some(found.map_or((low, high), |(a, b)| (a.min(low), b.max(high))));
+            }
+            next = n.saturating_add(1);
+        }
+        found
+    }
+
+    /// Records a fault met while filling the log, which stops the reader.
+    pub fn fail(&mut self, fault: Fault) {
+        self.failed.get_or_insert(fault);
+    }
+
+    /// The fault met while filling the log, if there was one.
+    pub fn failed(&self) -> Option<&Fault> {
+        self.failed.as_ref()
     }
 
     /// The highest block held.
@@ -932,6 +1050,12 @@ impl Log {
     /// Appends `block`, read from the chain, unless it is held already. A block that doesn't fit the ones held is not
     /// taken.
     pub fn append(&mut self, block: &Logged) -> Result<(), Fault> {
+        self.append_read(block, false)
+    }
+
+    /// [`append`](Self::append) of a block that `installs` a runtime, or not. A record of one that does may name
+    /// either runtime: the one that ran it, or the one its state holds. Everything else of it has to match.
+    pub fn append_read(&mut self, block: &Logged, installs: bool) -> Result<(), Fault> {
         let n = block.number;
         let stored = Stored::of(block)
             .ok_or_else(|| Fault::Io(format!("block {n} has a hash that isn't one")))?;
@@ -939,7 +1063,13 @@ impl Log {
             if at.hash != stored.hash {
                 return Err(Fault::NotOnChain(n));
             }
-            if self.block(n)?.as_ref() != Some(block) {
+            let read_again = self.block(n)?.is_some_and(|mut held| {
+                if installs {
+                    held.spec_version = block.spec_version;
+                }
+                same(&held, block)
+            });
+            if !read_again {
                 return Err(Fault::Conflict(n));
             }
             self.join(n);
@@ -953,13 +1083,28 @@ impl Log {
         {
             self.roll()?;
         }
-        let body = stored.encode();
-        let next = digest(&self.tip, &body);
+        let (sequence, offset) = self.write(&stored.encode())?;
+        self.last = Some((n, stored.hash, self.tip));
+        self.index(&stored, sequence, offset, true);
+        // The block is written: only a fault that stops the reader is this append's.
+        match self.prune() {
+            Err(fault) if fault.label().is_some() => Err(fault),
+            Err(fault) => {
+                self.notes.push(format!("block log: not pruned: {fault}"));
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
+    }
+
+    /// Writes a record of `body` at the end of the current file, and gives where it went.
+    fn write(&mut self, body: &[u8]) -> Result<(u32, u32), Fault> {
+        let next = digest(&self.tip, body);
         let length = body.len() as u32;
         let mut bytes = Vec::with_capacity(AROUND + body.len());
         bytes.extend_from_slice(&length.to_le_bytes());
         bytes.extend_from_slice(&(!length).to_le_bytes());
-        bytes.extend_from_slice(&body);
+        bytes.extend_from_slice(body);
         bytes.extend_from_slice(&next);
         let current = self
             .current
@@ -976,25 +1121,15 @@ impl Log {
             }
             return Err(e.into());
         }
-        let (sequence, offset) = (current.sequence, current.length as u32);
+        let at = (current.sequence, current.length as u32);
         current.length += bytes.len() as u64;
         current.records += 1;
         self.tip = next;
-        self.last = Some((n, stored.hash, next));
         self.unsynced = true;
         if let Some(held) = self.files.back_mut() {
             held.ends = next;
         }
-        self.index(&stored, sequence, offset, true);
-        // The block is written: only a fault that stops the reader is this append's.
-        match self.prune() {
-            Err(fault) if fault.label().is_some() => Err(fault),
-            Err(fault) => {
-                self.notes.push(format!("block log: not pruned: {fault}"));
-                Ok(())
-            }
-            Ok(()) => Ok(()),
-        }
+        Ok(at)
     }
 
     /// Syncs the file being appended to, and starts the next.

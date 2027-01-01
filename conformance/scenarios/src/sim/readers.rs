@@ -149,7 +149,7 @@ pub fn peer_of(network: &str) -> String {
 /// Never for a simulated network, whose pool's endpoints are host names.
 pub fn trust_of(network: &str) -> TrustRule {
     match rule_of(network) {
-        Rule::LightClient => TrustRule::LightClient(NoDetail {}),
+        Rule::LightClient => TrustRule::LightClient(Default::default()),
         Rule::RpcPool => TrustRule::RpcPool {
             endpoints: pool_of(network)
                 .into_iter()

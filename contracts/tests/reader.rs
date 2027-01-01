@@ -594,10 +594,7 @@ fn rpc_pool_trust_rule_with_a_quorum_below_two_is_refused() {
         quorum: 2,
     };
     assert!(twice.check().is_err(), "an endpoint named twice");
-    assert_eq!(
-        TrustRule::LightClient(rutent_contracts::provider_role::NoDetail {}).check(),
-        Ok(())
-    );
+    assert_eq!(TrustRule::LightClient(Default::default()).check(), Ok(()));
     // The fixtures, by both.
     for name in [
         "answer-of-an-rpc-pool-with-a-quorum-of-one",
@@ -825,4 +822,50 @@ impl ParseId for str {
     fn parse_id(&self) -> rutent_contracts::router_api::Id {
         rutent_contracts::router_api::Id::new(self).unwrap()
     }
+}
+
+// A light client's history sources (`DEC-28`): optional, each endpoint once.
+
+// verifies: DEC-28
+#[test]
+fn a_light_client_may_name_history_sources_each_once() {
+    let mut value = fixture("valid", "answer-of-a-light-client-networks-rules");
+    let history = |value: &mut Value, list: Value| {
+        value["statement"]["answer"]["rules"]["trust"]["history"] = list;
+    };
+    history(
+        &mut value,
+        serde_json::json!(["https://archive.kreivo.example"]),
+    );
+    assert!(validator("answer").is_valid(&value), "the schema");
+    assert_eq!(through_rust("answer", &value), Ok(value.clone()), "Rust");
+    history(
+        &mut value,
+        serde_json::json!([
+            "https://archive.kreivo.example",
+            "https://archive.kreivo.example"
+        ]),
+    );
+    assert!(!validator("answer").is_valid(&value), "the schema");
+    assert!(through_rust("answer", &value).is_err(), "Rust");
+    // A history source is https only: its calls are HTTP requests.
+    history(
+        &mut value,
+        serde_json::json!(["wss://archive.kreivo.example"]),
+    );
+    assert!(!validator("answer").is_valid(&value), "the schema");
+    assert!(
+        through_rust("answer", &value)
+            .is_err_and(|why| why.to_string().contains("history sources are https")),
+        "Rust"
+    );
+    // Two spellings of one host are one source.
+    history(
+        &mut value,
+        serde_json::json!([
+            "https://archive.kreivo.example",
+            "https://archive.kreivo.example:443/"
+        ]),
+    );
+    assert!(through_rust("answer", &value).is_err(), "Rust");
 }

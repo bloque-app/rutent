@@ -39,7 +39,6 @@
 //! client a port its rule doesn't name). A key the listing doesn't name is the harness's to plant, in the host's
 //! configuration: the reader never holds a key.
 
-use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{
     Ambiguous, Answered, Asked, ChainId, Finality, GenesisHash, MOST_CANDIDATES, NetworkIdentity,
     NetworkRules, ReaderAnswer, Reason, ReorgRule, Standing, Tied, TrustRule,
@@ -271,7 +270,7 @@ impl Reader {
                         trust: self
                             .trust
                             .clone()
-                            .unwrap_or(TrustRule::LightClient(NoDetail {})),
+                            .unwrap_or(TrustRule::LightClient(Default::default())),
                     },
                 })
             }),

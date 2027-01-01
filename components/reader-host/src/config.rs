@@ -142,7 +142,14 @@ pub struct LightClientRule {
     /// the first block the reader reads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_from_block: Option<u64>,
+    /// The most requests its history sources may have in flight at once, at most [`MAX_HISTORY_IN_FLIGHT`]; one where
+    /// not given. An operator raises it for a source that takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_in_flight: Option<u32>,
 }
+
+/// The most requests a light client's history sources may have in flight at once.
+pub const MAX_HISTORY_IN_FLIGHT: u32 = 8;
 
 /// One protocol and port a light client may connect to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -208,6 +215,9 @@ pub struct ReaderLimits {
     pub background_calls_per_window: u32,
     /// The window [`ReaderLimits::background_calls_per_window`] counts over, in milliseconds.
     pub background_window_ms: u64,
+    /// The most requests to its history sources a light client may ask for in one window of
+    /// [`ReaderLimits::background_window_ms`]; one more is refused, not a limit hit. They are no question's.
+    pub history_calls_per_window: u32,
     /// How long the host waits for a reader to exit after it sends it [`crate::wire::ToReader::Stop`] on a clean
     /// shutdown, serving the calls it makes meanwhile (sealing its saved state), before it kills the process as it
     /// always did, in milliseconds (`T-031-02`). A reader that doesn't know the frame, or ignores it, costs this much
@@ -243,6 +253,7 @@ impl Default for ReaderLimits {
             calls_per_question: 64,
             background_calls_per_window: 12_000,
             background_window_ms: 60_000,
+            history_calls_per_window: 3_000,
             stop_within_ms: 10_000,
         }
     }
@@ -448,6 +459,9 @@ impl HostConfig {
                     "a chain id is read from an rpc pool, and a genesis hash by a light client",
                 );
             }
+            if let Err(broken) = reader.trust.check() {
+                return bad(&reader.name, broken.0);
+            }
             match (&reader.trust, &reader.light_client) {
                 (TrustRule::LightClient(_), None) => {
                     return bad(&reader.name, "a light client needs its rule");
@@ -489,6 +503,7 @@ impl HostConfig {
                 || l.calls_per_question == 0
                 || l.background_calls_per_window == 0
                 || l.background_window_ms == 0
+                || l.history_calls_per_window == 0
                 || l.stop_within_ms == 0
             {
                 return bad(&reader.name, "every bound is above zero");

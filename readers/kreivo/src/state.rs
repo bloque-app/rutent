@@ -278,8 +278,9 @@ pub fn save(
     )
 }
 
-/// [`save`], recording the top of the log of blocks (`blocklog.rs`) under `log_top`, which a reader that doesn't know
-/// it ignores: the format's version is the same.
+/// [`save`], recording the top of the log of blocks (`blocklog.rs`) under `log_top`, and how far a gap's headers file
+/// has got under `gap`, which a reader that doesn't know
+/// them ignores: the format's version is the same.
 pub fn save_marked(
     dir: &Path,
     relay: &str,
@@ -307,6 +308,9 @@ pub fn save_marked(
     });
     if let Some(mark) = mark {
         content["log_top"] = json!(mark);
+        if let Some(gap) = &mark.gap {
+            content["gap"] = json!(gap);
+        }
     }
     let content = content.to_string();
     let seal = sealer
@@ -342,7 +346,11 @@ pub fn log_mark(dir: &Path, sealer: &impl Sealer) -> Option<Mark> {
         return None;
     }
     let mut all: Value = serde_json::from_str(&content).ok()?;
-    serde_json::from_value(all.get_mut("log_top")?.take()).ok()
+    let mut mark: Mark = serde_json::from_value(all.get_mut("log_top")?.take()).ok()?;
+    mark.gap = all
+        .get_mut("gap")
+        .and_then(|gap| serde_json::from_value(gap.take()).ok());
+    Some(mark)
 }
 
 /// The saved state in `dir`, if its seal holds, it descends from the compiled checkpoint and both its genesis hashes

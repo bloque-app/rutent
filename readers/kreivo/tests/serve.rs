@@ -9,7 +9,8 @@ use std::time::{Duration, Instant};
 
 use rutent_contracts::provider_role::NoDetail;
 use rutent_contracts::reader::{
-    Asked, GenesisHash, NetworkIdentity, ReaderQuestion, RequestId, TrustRule,
+    Asked, GenesisHash, LightClientSources, NetworkIdentity, ReaderQuestion, RequestId,
+    RpcEndpoint, TrustRule,
 };
 use rutent_contracts::router_api::{Id, Timestamp, Version};
 use rutent_reader_host::wire::{FromReader, ToReader, write_frame};
@@ -163,7 +164,10 @@ fn why(answer: &Value) -> &str {
 #[test]
 fn a_reader_whose_metadata_is_not_the_pinned_one_refuses_every_question() {
     let input = frames(&[
-        start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
+        start(
+            &pinned_genesis(),
+            TrustRule::LightClient(Default::default()),
+        ),
         question(1, network_rules()),
     ]);
     let out = run(input, fake_node(), Some(now()));
@@ -185,7 +189,10 @@ fn a_reader_whose_metadata_is_not_the_pinned_one_refuses_every_question() {
 #[test]
 fn a_reader_on_another_chain_refuses_before_it_reads_metadata() {
     let input = frames(&[
-        start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
+        start(
+            &pinned_genesis(),
+            TrustRule::LightClient(Default::default()),
+        ),
         question(1, network_rules()),
     ]);
     let node = Fake {
@@ -202,7 +209,7 @@ fn a_reader_on_another_chain_refuses_before_it_reads_metadata() {
 fn a_host_that_names_another_genesis_is_refused_without_starting_the_client() {
     let other = format!("0x{}", "cd".repeat(32));
     let input = frames(&[
-        start(&other, TrustRule::LightClient(NoDetail {})),
+        start(&other, TrustRule::LightClient(Default::default())),
         question(1, network_rules()),
     ]);
     let sink = Sink::default();
@@ -221,7 +228,10 @@ fn a_host_that_names_another_genesis_is_refused_without_starting_the_client() {
 #[test]
 fn a_reader_that_cannot_build_the_events_layout_refuses_every_question() {
     let input = frames(&[
-        start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
+        start(
+            &pinned_genesis(),
+            TrustRule::LightClient(Default::default()),
+        ),
         question(1, network_rules()),
         question(
             2,
@@ -256,7 +266,10 @@ fn a_reader_that_cannot_build_the_events_layout_refuses_every_question() {
 #[test]
 fn a_reader_with_no_pinned_runtime_version_refuses_every_question() {
     let input = frames(&[
-        start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
+        start(
+            &pinned_genesis(),
+            TrustRule::LightClient(Default::default()),
+        ),
         question(1, network_rules()),
     ]);
     let node = good_node();
@@ -281,7 +294,10 @@ fn a_stale_checkpoint_refuses() {
     let pins = pins::parse(PINS).unwrap();
     let made = pins.iter().filter_map(|p| p.checkpoint_at).min().unwrap();
     let input = frames(&[
-        start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
+        start(
+            &pinned_genesis(),
+            TrustRule::LightClient(Default::default()),
+        ),
         question(1, network_rules()),
     ]);
     let out = run(input, good_node(), Some(made + 90 * 86_400));
@@ -296,7 +312,10 @@ fn the_reader_refuses_at_seven_days_and_starts_one_second_under() {
     let seven_days = 7 * 86_400;
     for (clock, refused) in [(made + seven_days, true), (made + seven_days - 1, false)] {
         let input = frames(&[
-            start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
+            start(
+                &pinned_genesis(),
+                TrustRule::LightClient(Default::default()),
+            ),
             question(1, network_rules()),
         ]);
         let out = run(input, good_node(), Some(clock));
@@ -310,6 +329,26 @@ fn the_reader_refuses_at_seven_days_and_starts_one_second_under() {
             );
         }
     }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_start_naming_a_wss_history_source_is_refused() {
+    let trust = TrustRule::LightClient(LightClientSources {
+        history: vec![RpcEndpoint::new("wss://archive.kreivo.example").unwrap()],
+    });
+    let sink = Sink::default();
+    let refused = serve(
+        Cursor::new(frames(&[start(&pinned_genesis(), trust)])),
+        sink,
+        &Settings::new(Some(now())),
+        |_, _| -> Result<Fake, String> { panic!("no client") },
+    )
+    .unwrap_err();
+    assert!(
+        refused.to_string().contains("history sources are https"),
+        "{refused}"
+    );
 }
 
 // verifies: DEC-28
@@ -337,7 +376,10 @@ fn a_clock_that_cannot_be_read_or_is_before_the_checkpoint_refuses() {
         (Some(made - 1), "clock_wrong"),
     ] {
         let input = frames(&[
-            start(&pinned_genesis(), TrustRule::LightClient(NoDetail {})),
+            start(
+                &pinned_genesis(),
+                TrustRule::LightClient(Default::default()),
+            ),
             question(1, network_rules()),
         ]);
         let out = run(input, good_node(), clock);
@@ -418,7 +460,7 @@ fn a_checked_reader_saves_its_peers_sealed_by_the_host_on_its_timer() {
     };
     feed.send(frames(&[start(
         &pinned_genesis(),
-        TrustRule::LightClient(NoDetail {}),
+        TrustRule::LightClient(Default::default()),
     )]))
     .unwrap();
     wait_for(&sink, "Checked", |f| {
@@ -487,7 +529,7 @@ fn a_refusing_reader_saves_nothing() {
     };
     feed.send(frames(&[start(
         &pinned_genesis(),
-        TrustRule::LightClient(NoDetail {}),
+        TrustRule::LightClient(Default::default()),
     )]))
     .unwrap();
     // The fake's metadata is not the pinned one, so the checks fail; give the timer several turns.
@@ -660,7 +702,7 @@ fn a_reader_blocked_writing_to_the_host_still_reads_the_hosts_wire() {
     let gate = Gate::default();
     let first = frames(&[start(
         &pinned_genesis(),
-        TrustRule::LightClient(NoDetail {}),
+        TrustRule::LightClient(Default::default()),
     )]);
     let input = Counted(Feed(wire, Cursor::new(first)), read.clone());
     let (held, ready) = mpsc::channel::<()>();
@@ -765,7 +807,7 @@ fn a_node_that_does_not_say_it_took_the_saved_root_leaves_the_compiled_checkpoin
     };
     feed.send(frames(&[start(
         &pinned_genesis(),
-        TrustRule::LightClient(NoDetail {}),
+        TrustRule::LightClient(Default::default()),
     )]))
     .unwrap();
     let call = wait_for(&sink, "a CheckSeal call", |f| match f {
@@ -818,7 +860,7 @@ fn a_save_whose_export_gets_no_answer_keeps_the_saved_state_whole_and_the_reader
     };
     feed.send(frames(&[start(
         &pinned_genesis(),
-        TrustRule::LightClient(NoDetail {}),
+        TrustRule::LightClient(Default::default()),
     )]))
     .unwrap();
     let call = wait_for(&sink, "a CheckSeal call", |f| match f {

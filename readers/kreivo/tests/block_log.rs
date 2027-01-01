@@ -13,25 +13,39 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
-use parity_scale_codec::{Compact, Encode};
+use parity_scale_codec::{Compact, Decode, Encode};
 use rutent_contracts::provider_role::{NoDetail, PublicTransaction};
 use rutent_contracts::reader::{
-    Answered, Asked, GenesisHash, NetworkIdentity, ReaderAnswer, ReaderQuestion, RequestId,
-    Standing, TrustRule,
+    Answered, Asked, GenesisHash, LightClientSources, NetworkIdentity, ReaderAnswer,
+    ReaderQuestion, RequestId, RpcEndpoint, Standing, TrustRule,
 };
 use rutent_contracts::router_api::{Amount, Id, Timestamp, Version};
 use rutent_reader_host::config::LightClientRule;
-use rutent_reader_host::wire::{FromReader, ToReader, read_frame, write_frame};
-use rutent_reader_kreivo::blocklog::{Class, Extrinsic, ExtrinsicKind, Log, Logged, Mark, RETAIN};
+use rutent_reader_host::wire::{FromReader, HistoryResult, ToReader, read_frame, write_frame};
+use rutent_reader_kreivo::blocklog::{
+    Class, Extrinsic, ExtrinsicKind, GapMark, Log, Logged, Mark, RETAIN,
+};
+use rutent_reader_kreivo::client::TIME_KEY;
 use rutent_reader_kreivo::events::Layout;
 use rutent_reader_kreivo::events::transaction_hash;
+use rutent_reader_kreivo::filler::{EVENTS_KEY, UPGRADE_KEY};
 use rutent_reader_kreivo::pins;
 use rutent_reader_kreivo::read::Chain as Window;
-use rutent_reader_kreivo::serve::{Settings, serve};
+use rutent_reader_kreivo::serve::{Previous, Settings, serve, serve_with_previous};
 use rutent_reader_kreivo::startup::{Block, Node};
-use rutent_reader_kreivo::state::{STATE_FILE, Sealer};
+use rutent_reader_kreivo::state::{STATE_FILE, Sealer, log_mark, save_marked};
+use smoldot::trie::proof_decode::{Config, decode_and_verify_proof};
 
 const METADATA: &[u8] = include_bytes!("fixtures/kreivo-metadata-41816076.scale");
+
+/// The runtime before the pinned one.
+const PREVIOUS_SPEC: u32 = 134;
+
+/// A stand-in for the previous layout's pin: the fixture's bytes, named as the runtime before.
+const STAND_IN: Previous<'static> = Previous {
+    pin: "c964f3521dee9e1140ac3bbc6d79a9a3214080b08c99c4d9e5cfdb08b74c9778 429322 134 14",
+    metadata: METADATA,
+};
 
 // The fake chain.
 
@@ -55,6 +69,18 @@ struct World {
     clocks: HashMap<u64, Vec<u8>>,
     /// Every block given, in order.
     fetched: Vec<u64>,
+    /// The block that applied a runtime upgrade: it and the ones below ran the previous runtime.
+    upgraded_at: Option<u64>,
+    /// Real blocks, which the chain then is, the last one its head.
+    real: Vec<Real>,
+}
+
+#[derive(Clone)]
+struct Real {
+    hash: String,
+    /// The `spec_version` of the code in the block's state.
+    spec_version: u32,
+    block: Option<Block>,
 }
 
 impl World {
@@ -173,15 +199,35 @@ impl Node for Chain {
     }
     fn finalized_head(&mut self) -> Result<String, String> {
         let world = self.0.lock().unwrap();
-        Ok(world.hash(world.head))
+        Ok(match world.real.last() {
+            Some(real) => real.hash.clone(),
+            None => world.hash(world.head),
+        })
     }
-    fn spec_version(&mut self, _hash: &str) -> Result<u32, String> {
-        Ok(pinned_spec())
+    fn spec_version(&mut self, hash: &str) -> Result<u32, String> {
+        if let Some(real) = self.0.lock().unwrap().real.iter().find(|r| r.hash == hash) {
+            return Ok(real.spec_version);
+        }
+        let number = u64::from_str_radix(&hash[4..], 16).map_err(|e| e.to_string())?;
+        let upgraded_at = self.0.lock().unwrap().upgraded_at;
+        // The code in a block's state is the one that runs the next block.
+        Ok(match upgraded_at {
+            Some(at) if number < at => PREVIOUS_SPEC,
+            _ => pinned_spec(),
+        })
     }
     /// Block `n`: an inherent, and an extrinsic that moves `n` units of asset 101 from account 1 to account
     /// `n % 200`'s.
     fn block(&mut self, hash: &str) -> Result<Block, String> {
         let mut world = self.0.lock().unwrap();
+        if !world.real.is_empty() {
+            return world
+                .real
+                .iter()
+                .find(|r| r.hash == hash)
+                .and_then(|r| r.block.clone())
+                .ok_or_else(|| "no such block".to_owned());
+        }
         let number = u64::from_str_radix(&hash[4..], 16).map_err(|e| e.to_string())?;
         if number > world.head || world.hash(number) != hash {
             return Err("no such block".to_owned());
@@ -272,6 +318,8 @@ struct Reader {
     answers: Vec<ReaderAnswer>,
     log: Vec<String>,
     seals: usize,
+    /// The history calls asked: the endpoint and the body.
+    history: Vec<(String, String)>,
     served: std::thread::JoinHandle<std::io::Result<()>>,
 }
 
@@ -294,6 +342,34 @@ impl Reader {
         rule: Option<LightClientRule>,
         adjust: impl FnOnce(&mut Settings),
     ) -> Self {
+        Self::start_trusting(
+            dir,
+            chain,
+            rule,
+            TrustRule::LightClient(Default::default()),
+            adjust,
+        )
+    }
+
+    fn start_trusting(
+        dir: &Dir,
+        chain: &Chain,
+        rule: Option<LightClientRule>,
+        trust: TrustRule,
+        adjust: impl FnOnce(&mut Settings),
+    ) -> Self {
+        Self::start_pinning(dir, chain, rule, trust, None, adjust)
+    }
+
+    /// A reader served with the previous layout's pin `previous`, the compiled one where there is none.
+    fn start_pinning(
+        dir: &Dir,
+        chain: &Chain,
+        rule: Option<LightClientRule>,
+        trust: TrustRule,
+        previous: Option<Previous<'static>>,
+        adjust: impl FnOnce(&mut Settings),
+    ) -> Self {
         let (feed, input) = mpsc::channel();
         let sink = Sink::default();
         let mut settings = Settings {
@@ -305,12 +381,13 @@ impl Reader {
         let served = {
             let (sink, chain) = (sink.clone(), chain.clone());
             std::thread::spawn(move || {
-                serve(
-                    Feed(input, Cursor::new(Vec::new())),
-                    sink,
-                    &settings,
-                    move |_, _| Ok(chain),
-                )
+                let input = Feed(input, Cursor::new(Vec::new()));
+                match previous {
+                    None => serve(input, sink, &settings, move |_, _| Ok(chain)),
+                    Some(previous) => {
+                        serve_with_previous(input, sink, &settings, previous, move |_, _| Ok(chain))
+                    }
+                }
             })
         };
         let reader = Reader {
@@ -320,6 +397,7 @@ impl Reader {
             answers: Vec::new(),
             log: Vec::new(),
             seals: 0,
+            history: Vec::new(),
             served,
         };
         reader.send(&ToReader::Start {
@@ -329,7 +407,7 @@ impl Reader {
             identity: NetworkIdentity::GenesisHash {
                 hash: GenesisHash::new(kreivo_genesis()).unwrap(),
             },
-            trust: TrustRule::LightClient(NoDetail {}),
+            trust,
             light_client: rule,
         });
         reader
@@ -385,6 +463,19 @@ impl Reader {
                     self.answers.push(serde_json::from_value(answer).unwrap());
                 }
                 FromReader::Log { line } => self.log.push(line),
+                FromReader::History {
+                    call,
+                    endpoint,
+                    body,
+                } => {
+                    self.history.push((endpoint, body));
+                    self.send(&ToReader::History {
+                        call,
+                        result: HistoryResult::Unreadable {
+                            why: "no_answer".to_owned(),
+                        },
+                    });
+                }
                 _ => {}
             }
         }
@@ -881,6 +972,7 @@ fn from_block(number: u64) -> Option<LightClientRule> {
         ports: Vec::new(),
         max_connections: 1,
         read_from_block: Some(number),
+        history_in_flight: None,
     })
 }
 
@@ -1395,5 +1487,360 @@ fn a_transfer_after_the_extrinsics_is_no_reports() {
         reader.ask(report_of(inherent(500))),
         Answered::Unreadable { .. }
     ));
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn a_clean_stop_saves_the_logs_top_and_the_reader_exits() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    reader.send(&ToReader::Stop);
+    let until = Instant::now() + Duration::from_secs(5);
+    while !reader.served.is_finished() && Instant::now() < until {
+        reader.pump();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(reader.served.is_finished(), "the reader exits");
+    let state = std::fs::read_to_string(dir.0.join(STATE_FILE)).unwrap_or_default();
+    assert!(
+        state.contains("log_top"),
+        "the log's top is saved: {state:?}"
+    );
+}
+
+fn with_history() -> TrustRule {
+    TrustRule::LightClient(LightClientSources {
+        history: vec![RpcEndpoint::new("https://archive.kreivo.example").unwrap()],
+    })
+}
+
+// verifies: DEC-28
+#[test]
+fn a_reader_with_a_history_source_asks_it_for_what_its_log_lacks_and_states_its_trust_rule() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    let mut reader =
+        Reader::start_trusting(&dir, &chain, from_block(100), with_history(), saves_often);
+    let Answered::NetworkRules { rules } = reader.ask(Asked::NetworkRules(NoDetail {})) else {
+        panic!("no rules");
+    };
+    assert_eq!(rules.trust, with_history(), "as configured");
+    reader.read(1);
+    reader.until("a history call", |r| !r.history.is_empty());
+    let (endpoint, body) = reader.history[0].clone();
+    assert_eq!(endpoint, "https://archive.kreivo.example");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["method"], "chain_getHeader", "{body}");
+    assert_eq!(body["jsonrpc"], "2.0");
+    reader.stop();
+}
+
+/// A reader at 500 over a chain whose block 450 applied an upgrade, and the transfer of block 400, which the runtime
+/// before it ran.
+fn transfer_before_an_upgrade(previous: Option<Previous<'static>>) {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    chain.0.lock().unwrap().upgraded_at = Some(450);
+    let mut reader = Reader::start_pinning(
+        &dir,
+        &chain,
+        None,
+        TrustRule::LightClient(Default::default()),
+        previous,
+        saves_often,
+    );
+    reader.read(4);
+    assert_eq!(tied(&reader.ask(report_of(signed(400)))), "400-1-1");
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn the_served_reader_decodes_a_block_of_the_previous_runtime_with_its_pinned_layout() {
+    transfer_before_an_upgrade(Some(STAND_IN));
+}
+
+/// Kreivo block 40163713 applied spec_version 136: spec_version 134 ran it, and its state reports 136. Block 40163714
+/// is the first one 136 ran. The fixtures are their `chain_getBlock` and `state_getReadProof` answers.
+const UPGRADE_BLOCK: u64 = 40_163_713;
+
+/// The time each of the upgrade's blocks has.
+fn upgrade_time(number: u64) -> u64 {
+    if number == UPGRADE_BLOCK {
+        1_793_086_878_000
+    } else {
+        1_793_086_884_000
+    }
+}
+
+fn bytes(value: &serde_json::Value) -> Vec<u8> {
+    let digits = value.as_str().unwrap().strip_prefix("0x").unwrap();
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+/// A real block of the upgrade: as the light client would give it, with the events its proof holds under its header's
+/// state root, and the runtime its `LastRuntimeUpgrade` says ran it.
+fn real_block(number: u64) -> (Real, u32) {
+    let file = |what: &str| -> serde_json::Value {
+        let path = format!(
+            "{}/tests/fixtures/kreivo-upgrade-40163713/{what}-{number}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let (block, proof) = (file("block"), file("proof"));
+    let header = &block["result"]["block"]["header"];
+    let root: [u8; 32] = bytes(&header["stateRoot"]).try_into().unwrap();
+    let nodes: Vec<Vec<u8>> = proof["result"]["proof"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(bytes)
+        .collect();
+    let proven = decode_and_verify_proof(Config {
+        proof: nodes.encode(),
+    })
+    .unwrap();
+    let value = |key: &str| {
+        let key = bytes(&serde_json::json!(key));
+        proven.storage_value(&root, &key).unwrap().unwrap().0
+    };
+    let ran = Compact::<u32>::decode(&mut &value(UPGRADE_KEY)[..])
+        .unwrap()
+        .0;
+    let real = Real {
+        hash: proof["result"]["at"].as_str().unwrap().to_owned(),
+        spec_version: pinned_spec(),
+        block: Some(Block {
+            number,
+            parent: header["parentHash"].as_str().unwrap().to_owned(),
+            extrinsics: block["result"]["block"]["extrinsics"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(bytes)
+                .collect(),
+            events: value(EVENTS_KEY).to_vec(),
+            // The proofs of these two hold no time: it is the one each body sets.
+            now: upgrade_time(number).to_le_bytes().to_vec(),
+        }),
+    };
+    (real, ran)
+}
+
+// verifies: DEC-28
+#[test]
+fn the_real_proof_of_block_40163714s_time_verifies_and_is_what_its_body_sets() {
+    let file = |name: &str| -> serde_json::Value {
+        let path = format!(
+            "{}/tests/fixtures/kreivo-upgrade-40163713/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let (block, proof) = (file("block-40163714"), file("proof-timestamp-now-40163714"));
+    let root: [u8; 32] = bytes(&block["result"]["block"]["header"]["stateRoot"])
+        .try_into()
+        .unwrap();
+    let nodes: Vec<Vec<u8>> = proof["result"]["proof"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(bytes)
+        .collect();
+    let proven = decode_and_verify_proof(Config {
+        proof: nodes.encode(),
+    })
+    .unwrap();
+    let key = bytes(&serde_json::json!(TIME_KEY));
+    let (value, _) = proven.storage_value(&root, &key).unwrap().unwrap();
+    assert_eq!(value, 1_793_086_884_000u64.to_le_bytes());
+    let (real, _) = real_block(UPGRADE_BLOCK + 1);
+    assert_eq!(proof["result"]["at"], real.hash.as_str());
+    let body = &real.block.as_ref().unwrap().extrinsics;
+    assert_eq!(current_layout().time(value, body), Ok(1_793_086_884_000));
+    // The runtime before holds the time the same way, and its layout's load checks it.
+    let (before, _) = real_block(UPGRADE_BLOCK);
+    let body = &before.block.as_ref().unwrap().extrinsics;
+    let time = 1_793_086_878_000u64;
+    assert_eq!(previous_layout().time(&time.to_le_bytes(), body), Ok(time));
+}
+
+/// The chain up to `head`: the upgrade's blocks, above their parent, of which only the hash and the runtime are known.
+fn upgrade_chain(head: u64) -> Chain {
+    let blocks: Vec<Real> = (UPGRADE_BLOCK..=head).map(|n| real_block(n).0).collect();
+    let parent = Real {
+        hash: blocks[0].block.as_ref().unwrap().parent.clone(),
+        spec_version: PREVIOUS_SPEC,
+        block: None,
+    };
+    let chain = chain_at(0);
+    chain.0.lock().unwrap().real = std::iter::once(parent).chain(blocks).collect();
+    chain
+}
+
+fn previous_layout() -> Layout {
+    let pin = pins::parse_metadata(Previous::COMPILED.pin).unwrap();
+    Layout::from_metadata(Previous::COMPILED.metadata, &pin.sha256).unwrap()
+}
+
+fn current_layout() -> Layout {
+    let pin = pins::parse_metadata(pins::METADATA).unwrap();
+    Layout::from_metadata(METADATA, &pin.sha256).unwrap()
+}
+
+// verifies: DEC-28
+#[test]
+fn the_upgrades_blocks_were_run_by_134_and_136_and_134_cannot_decode_the_second() {
+    let [(first, ran_first), (second, ran_second)] =
+        [UPGRADE_BLOCK, UPGRADE_BLOCK + 1].map(real_block);
+    assert_eq!([ran_first, ran_second], [PREVIOUS_SPEC, pinned_spec()]);
+    let decode = |layout: Layout, real: &Real| {
+        let block = real.block.as_ref().unwrap();
+        layout.decode(block.number, &block.events, &block.extrinsics)
+    };
+    // The upgrade's block reads the same under both layouts, so that it decodes says nothing of the layout chosen.
+    assert_eq!(
+        decode(previous_layout(), &first).unwrap(),
+        decode(current_layout(), &first).unwrap()
+    );
+    assert!(decode(previous_layout(), &second).is_err());
+}
+
+/// What a reader served over the upgrade's blocks up to `head`, with the previous layout `previous`, kept of them and
+/// said of the layout it chose.
+fn read_upgrade(head: u64, previous: Option<Previous<'static>>) -> (Vec<u64>, Vec<String>) {
+    let (dir, chain) = (Dir::new(), upgrade_chain(head));
+    let mut reader = Reader::start_pinning(
+        &dir,
+        &chain,
+        None,
+        TrustRule::LightClient(Default::default()),
+        previous,
+        saves_often,
+    );
+    reader.read(1);
+    let said = reader
+        .log
+        .iter()
+        .filter(|l| l.contains("applied a runtime upgrade"))
+        .cloned()
+        .collect();
+    reader.stop();
+    let log = Log::open(&dir.0).unwrap();
+    let kept = (UPGRADE_BLOCK..=head)
+        .filter(|&n| log.block(n).unwrap().is_some())
+        .collect();
+    (kept, said)
+}
+
+// verifies: DEC-28
+#[test]
+fn an_upgrade_block_whose_parent_cannot_be_read_is_not_kept_and_is_read_again() {
+    // The client answers for the block and not for its parent, so its events alone say it installed a runtime.
+    let (dir, chain) = (Dir::new(), upgrade_chain(UPGRADE_BLOCK));
+    let parent = chain.0.lock().unwrap().real.remove(0);
+    let mut reader = Reader::start(&dir, &chain);
+    let answer = reader.ask(report_of(signed(u64::MAX)));
+    assert!(matches!(answer, Answered::Unreadable { .. }), "{answer:?}");
+    let held = || {
+        Log::open(&dir.0)
+            .unwrap()
+            .block(UPGRADE_BLOCK)
+            .unwrap()
+            .is_some()
+    };
+    assert!(!held(), "not kept");
+    // Read at the next refresh, once the parent is.
+    chain.0.lock().unwrap().real.insert(0, parent);
+    reader.read(1);
+    assert!(reader.said("decoded with the layout of spec_version 134") == 1);
+    reader.stop();
+    assert!(held());
+}
+
+// verifies: DEC-28
+#[test]
+fn the_seal_records_how_far_a_gaps_headers_file_had_got() {
+    let dir = Dir::new();
+    let mark = Mark {
+        number: 7,
+        hash: format!("0x{:064x}", 7),
+        digest: format!("0x{:064x}", 8),
+        unjoined: Vec::new(),
+        gap: Some(GapMark {
+            top: 90,
+            entries: 12,
+            digest: format!("0x{:064x}", 9),
+        }),
+    };
+    save_marked(
+        &dir.0,
+        &relay_db_at(anchor().at + DAY - 60),
+        &kreivo_db(&kreivo_genesis()),
+        &anchor().genesis_hash,
+        &kreivo_genesis(),
+        Some(&mark),
+        &Host("key"),
+    )
+    .unwrap();
+    assert_eq!(log_mark(&dir.0, &Host("key")), Some(mark));
+}
+
+/// No previous layout pinned.
+const NONE_PINNED: Previous<'static> = Previous {
+    pin: "",
+    metadata: &[],
+};
+
+// verifies: DEC-28
+#[test]
+fn the_served_reader_decodes_the_real_upgrade_block_with_the_layout_of_134() {
+    let (kept, said) = read_upgrade(UPGRADE_BLOCK, None);
+    assert_eq!(kept, [UPGRADE_BLOCK]);
+    assert_eq!(
+        said,
+        [
+            "block 40163713 applied a runtime upgrade: decoded with the layout of spec_version 134, which ran it"
+        ]
+    );
+    // It is the layout of 134 that reads it: without one it is not read.
+    assert_eq!(
+        read_upgrade(UPGRADE_BLOCK, Some(NONE_PINNED)).0,
+        Vec::<u64>::new()
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn the_served_reader_decodes_the_child_of_the_upgrade_block_with_the_layout_of_136() {
+    let (kept, said) = read_upgrade(UPGRADE_BLOCK + 1, None);
+    assert_eq!(kept, [UPGRADE_BLOCK, UPGRADE_BLOCK + 1]);
+    // Only the upgrade's block is decoded with another layout than the pinned one.
+    assert_eq!(said.len(), 1, "{said:?}");
+}
+
+// verifies: DEC-28
+#[test]
+fn a_previous_layout_that_is_not_the_pinned_bytes_keeps_the_reader_refusing() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    let mut reader = Reader::start_pinning(
+        &dir,
+        &chain,
+        None,
+        TrustRule::LightClient(Default::default()),
+        Some(Previous {
+            metadata: &METADATA[1..],
+            ..STAND_IN
+        }),
+        saves_often,
+    );
+    assert_eq!(
+        label(&reader.ask(Asked::NetworkRules(NoDetail {}))),
+        "layout_failed"
+    );
     reader.stop();
 }

@@ -20,6 +20,9 @@ rutent-reader-host = { path = "../../components/reader-host" }
 # The light client, from the public fork at a pinned commit; `std` without `wasmtime`: the reader runs no runtime
 # of its own beyond what smoldot's interpreter does.
 smoldot-light = { git = "https://github.com/bloque-app/smoldot", rev = "67ad6c379d271be27b5cdd841dcf0d321668d30d", default-features = false, features = ["std"] }
+# The light client's library, at the same pin: headers, the extrinsics root and the storage proofs of blocks read from
+# an archive source are checked with it.
+smoldot = { git = "https://github.com/bloque-app/smoldot", rev = "67ad6c379d271be27b5cdd841dcf0d321668d30d", default-features = false, features = ["std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.10"

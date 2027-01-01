@@ -456,6 +456,7 @@ fn light_rule() -> LightClientRule {
         ],
         max_connections: 2,
         read_from_block: None,
+        history_in_flight: None,
     }
 }
 
