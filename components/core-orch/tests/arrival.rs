@@ -5788,3 +5788,50 @@ fn an_answer_the_store_cannot_keep_now_is_held_and_recorded_later() {
     assert_eq!(providers.verifications.len(), 1, "asked once");
     assert_admitted(&env);
 }
+
+/// One question of Core's goes unanswered, or gets an answer that can't be recorded, and a later one is answered well
+/// and in time: the reserve's mark is there from when the first answer was due, and the good answer takes it off.
+fn marked_from_its_due_time_and_back_after_a_good_answer(silent: bool) {
+    use rutent_prov::catalogue::{Eligibility, Instant};
+    let mut env = crate::env();
+    let mut providers = Reserve::new(&env);
+    let order = explicit_order(&mut env, &mut providers);
+    let mut arrivals = Arrivals::new();
+    let mut open = Open(vec![open_order(&order)]);
+    let report = report(1000, 0);
+    providers.silent = silent;
+    providers.answers_as =
+        (!silent).then_some(rutent_contracts::provider_role::ADVERTISEMENT_SHAPE);
+    let first = arrive(&mut env, &mut providers, &mut arrivals, &mut open, &report);
+    assert!(matches!(first, Ok(Arrived::Waiting { .. })), "{first:?}");
+    env.clock.set(START + 120);
+    assert!(
+        matches!(
+            env.catalogue
+                .reserve_eligibility(RESERVE, Instant(START + 120)),
+            Eligibility::TemporarilyUnavailable { .. }
+        ),
+        "the answer was due"
+    );
+    providers.silent = false;
+    providers.answers_as = None;
+    let again = arrive(&mut env, &mut providers, &mut arrivals, &mut open, &report);
+    assert!(matches!(again, Ok(Arrived::Held { .. })), "{again:?}");
+    assert_eq!(
+        env.catalogue
+            .reserve_eligibility(RESERVE, Instant(START + 120)),
+        Eligibility::Eligible
+    );
+}
+
+// verifies: REQ-CAT-19, INV-9
+#[test]
+fn a_reserve_once_silent_is_back_after_a_good_answer() {
+    marked_from_its_due_time_and_back_after_a_good_answer(true);
+}
+
+// verifies: REQ-CAT-19, INV-9
+#[test]
+fn a_reserve_whose_answer_could_not_be_recorded_is_back_after_a_good_one() {
+    marked_from_its_due_time_and_back_after_a_good_answer(false);
+}
