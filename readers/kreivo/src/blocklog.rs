@@ -1,21 +1,35 @@
 //! The log of the finalised blocks the reader read (`DEC-28`): what it read stays answerable after it leaves the
-//! window, and after a restart. It keeps, of each block, its number, hash and parent, its signed extrinsics (hash and
-//! outcome) and its transfers; an inherent adds nothing. Blocks are appended as they are read, so the numbers held
-//! form runs with gaps between them; a block not held is unread, and nothing is said about it.
+//! window, and after a restart. It keeps, of each block, its number, hash, parent and runtime `spec_version`, its
+//! signed extrinsics (index, hash and outcome) and its transfers; an inherent adds nothing. Blocks are appended as they
+//! are read, so the numbers held form runs with gaps between them; a block not held is unread, and nothing is said
+//! about it.
 //!
-//! The log is a sequence of files in the reader's state directory, `blocks-<sequence>.log`, each of at most
-//! [`SEGMENT`] records. A file is a header ([`MAGIC`], then the digest of the chain of records before it) and records:
-//! a length, a body, and `blake2b-256` of the digest before it followed by the body. The index, by number, by block
-//! hash and by transaction hash, is in memory, built from the files at a start.
+//! **Files.** `blocks-<sequence>.log` in the reader's state directory itself: the reader's jail lets it make no
+//! directory. Each is a header ([`MAGIC`], the format's number, then the digest its chain starts from) and at most
+//! [`SEGMENT`] records. A record is a length, the length's complement, a body, and `blake2b-256` of the digest before it
+//! followed by the body. The index, by number, by block hash and by transaction hash, is in memory, built at a start.
+//!
+//! **A file that fails its checks.** A last record cut short is a write that did not finish, and is truncated. Any
+//! other failure is not: the file is set aside whole under another name, never cut or deleted, and its blocks are not
+//! held. A file of another format is left where it is and not read.
+//!
+//! **What is answered from.** A block is *joined* once it is known to be on the chain: read in this process, or reached
+//! by parent hashes from one that was. A log whose top the host's seal holds is joined whole at a start, but for the
+//! blocks the seal lists as not joined; any other is joined only as the walk from the finalised head meets it.
+//!
+//! **What stops the reader.** A logged block that is not on the chain, or two records of one block that differ
+//! ([`Fault::label`]): the reader says so, marks its directory ([`Log::stop`]) and answers nothing until a person has
+//! moved the mark and the log aside.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use blake2_rfc::blake2b::blake2b;
+use blake2_rfc::blake2b::Blake2b;
 use parity_scale_codec::{Decode, Encode};
 use rutent_contracts::router_api::{Amount, Id};
+use serde::{Deserialize, Serialize};
 
 use crate::header;
 use crate::movement::{Kind, Transfer};
@@ -23,14 +37,29 @@ use crate::movement::{Kind, Transfer};
 /// The most records in one file.
 pub const SEGMENT: u64 = 10_000;
 
-/// A file's first bytes: the format and its version.
-const MAGIC: &[u8; 5] = b"RKBL\x01";
+/// The blocks retained below the highest held: 30 days of blocks 2.09 seconds apart.
+pub const RETAIN: u64 = 30 * 86_400 * 100 / 209 + 1;
 
-/// The bytes of a file's header.
-const HEADER: u64 = MAGIC.len() as u64 + 32;
+/// A file's first bytes, before the number of its format.
+const MAGIC: &[u8; 4] = b"RKBL";
+
+/// The format this version writes and reads.
+const FORMAT: u8 = 1;
+
+/// The bytes of a file's header: [`MAGIC`], [`FORMAT`] and a digest.
+const HEADER: usize = 37;
+
+/// The bytes of a record beside its body: two lengths and a digest.
+const AROUND: usize = 40;
 
 /// The most bytes of one record's body: far more than a block's transfers take.
 const MAX_BODY: usize = 16 << 20;
+
+/// The mark that stops the reader.
+const STOPPED: &str = "blocks.stopped";
+
+/// The file that keeps the block the log was told to begin at.
+const FLOOR: &str = "blocks.floor";
 
 /// A 32-byte hash.
 type Hash = [u8; 32];
@@ -63,23 +92,48 @@ pub struct Signed {
     pub error: Option<Vec<u8>>,
 }
 
-/// Why a block was not taken into the log.
+/// The log's top as the host's seal records it: the last record written, and what was not joined then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mark {
+    /// The block's number.
+    pub number: u64,
+    /// Its hash.
+    pub hash: String,
+    /// Its record's digest.
+    pub digest: String,
+    /// The runs of blocks held and not joined, first and last number of each.
+    #[serde(default)]
+    pub unjoined: Vec<(u64, u64)>,
+}
+
+/// Why a block was not taken into the log, or a log not opened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fault {
-    /// A logged block and this one are not on one chain.
-    NotOnChain,
-    /// The block is held, and reads differently now.
-    Conflict,
+    /// The logged block of this number and its neighbour are not on one chain.
+    NotOnChain(u64),
+    /// Two records of the block of this number differ, or its record no longer reads.
+    Conflict(u64),
     /// The disk or the block's own bytes would not do.
     Io(String),
+}
+
+impl Fault {
+    /// The label the reader is stopped with, if this fault stops it.
+    pub fn label(&self) -> Option<&'static str> {
+        match self {
+            Fault::NotOnChain(_) => Some("log_not_on_chain"),
+            Fault::Conflict(_) => Some("log_conflict"),
+            Fault::Io(_) => None,
+        }
+    }
 }
 
 impl std::fmt::Display for Fault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Fault::NotOnChain => f.write_str("a logged block is not on the chain"),
-            Fault::Conflict => f.write_str("a logged block reads differently"),
-            Fault::Io(why) => write!(f, "{why}"),
+            Fault::NotOnChain(n) => write!(f, "logged block {n} is not on the chain"),
+            Fault::Conflict(n) => write!(f, "logged block {n} reads two ways"),
+            Fault::Io(why) => f.write_str(why),
         }
     }
 }
@@ -88,6 +142,13 @@ impl From<io::Error> for Fault {
     fn from(e: io::Error) -> Self {
         Fault::Io(e.to_string())
     }
+}
+
+#[derive(Encode, Decode)]
+struct StoredSigned {
+    index: u32,
+    hash: Hash,
+    error: Option<Vec<u8>>,
 }
 
 #[derive(Encode, Decode)]
@@ -107,7 +168,8 @@ struct Stored {
     number: u64,
     hash: Hash,
     parent: Hash,
-    signed: Vec<(Hash, bool)>,
+    spec_version: u32,
+    signed: Vec<StoredSigned>,
     transfers: Vec<StoredTransfer>,
 }
 
@@ -147,15 +209,23 @@ impl Stored {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
+        let signed = block
+            .signed
+            .iter()
+            .map(|s| {
+                Some(StoredSigned {
+                    index: s.index,
+                    hash: unhex(&s.hash)?,
+                    error: s.error.clone(),
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
         Some(Stored {
             number: block.number,
             hash: unhex(&block.hash)?,
             parent: unhex(&block.parent)?,
-            signed: block
-                .signed
-                .iter()
-                .map(|s| Some((unhex(&s.hash)?, s.error.is_some())))
-                .collect::<Option<Vec<_>>>()?,
+            spec_version: block.spec_version,
+            signed,
             transfers,
         })
     }
@@ -190,61 +260,108 @@ impl Stored {
             number: self.number,
             hash: hex(&self.hash),
             parent: hex(&self.parent),
-            spec_version: 0,
+            spec_version: self.spec_version,
             signed: self
                 .signed
-                .iter()
-                .map(|(hash, failed)| Signed {
-                    index: 0,
-                    hash: hex(hash),
-                    error: failed.then(Vec::new),
+                .into_iter()
+                .map(|s| Signed {
+                    index: s.index,
+                    hash: hex(&s.hash),
+                    error: s.error,
                 })
                 .collect(),
             transfers,
         })
     }
+
+    /// The hashes of the transactions this block is looked up by.
+    fn transactions(&self) -> impl Iterator<Item = Hash> {
+        self.signed
+            .iter()
+            .map(|s| s.hash)
+            .chain(self.transfers.iter().map(|t| t.transaction))
+    }
 }
 
 fn digest(before: &Hash, body: &[u8]) -> Hash {
-    let mut all = Vec::with_capacity(32 + body.len());
-    all.extend_from_slice(before);
-    all.extend_from_slice(body);
+    let mut state = Blake2b::new(32);
+    state.update(before);
+    state.update(body);
     let mut out = [0; 32];
-    out.copy_from_slice(blake2b(32, &[], &all).as_bytes());
+    out.copy_from_slice(state.finalize().as_bytes());
     out
 }
 
-/// The record at the start of `bytes`, which follows the digest `before`: its body, its digest and its length in all;
-/// `None` if it is not whole and as it was written.
-fn record<'a>(bytes: &'a [u8], before: &Hash) -> Option<(&'a [u8], Hash, usize)> {
-    let length = u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?) as usize;
-    if length > MAX_BODY {
-        return None;
+/// What is at a place in a file.
+enum Found<'a> {
+    /// A whole record: its body, its digest and its length in all.
+    Record(&'a [u8], Hash, usize),
+    /// A record that stops before its end, or nothing but zeros: a write that did not finish.
+    CutShort,
+    /// Anything else.
+    Bad,
+}
+
+/// The record at the start of `bytes`, which follows the digest `before`.
+fn record<'a>(bytes: &'a [u8], before: &Hash) -> Found<'a> {
+    let word = |at: usize| {
+        bytes
+            .get(at..at + 4)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_le_bytes)
+    };
+    let (Some(length), Some(complement)) = (word(0), word(4)) else {
+        return Found::CutShort;
+    };
+    if length != !complement || length as usize > MAX_BODY {
+        return if bytes.iter().all(|&b| b == 0) {
+            Found::CutShort
+        } else {
+            Found::Bad
+        };
     }
-    let body = bytes.get(4..4 + length)?;
-    let stated: Hash = bytes.get(4 + length..36 + length)?.try_into().ok()?;
-    (digest(before, body) == stated).then_some((body, stated, 36 + length))
+    let length = length as usize;
+    let Some(whole) = bytes.get(8..AROUND + length) else {
+        return Found::CutShort;
+    };
+    let (body, stated) = whole.split_at(length);
+    let expected = digest(before, body);
+    if stated == expected {
+        Found::Record(body, expected, AROUND + length)
+    } else {
+        Found::Bad
+    }
 }
 
 fn file_name(sequence: u32) -> String {
     format!("blocks-{sequence:08}.log")
 }
 
-/// The sequence numbers of the log's files in `dir`, oldest first.
-fn sequences(dir: &Path) -> io::Result<Vec<u32>> {
-    let mut all = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let name = entry?.file_name();
-        if let Some(n) = name
-            .to_str()
-            .and_then(|n| n.strip_prefix("blocks-")?.strip_suffix(".log"))
-            .and_then(|n| n.parse::<u32>().ok())
-        {
-            all.push(n);
-        }
+fn private() -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    all.sort_unstable();
-    Ok(all)
+    options
+}
+
+fn sync_directory(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
+/// Writes `text` as a new file of `dir`, synced, its directory too.
+fn write_new(dir: &Path, name: &str, text: &str) -> io::Result<()> {
+    let mut file = private().create_new(true).open(dir.join(name))?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    sync_directory(dir)
 }
 
 /// Where a block's record is.
@@ -253,6 +370,8 @@ struct At {
     hash: Hash,
     file: u32,
     offset: u32,
+    /// Whether the block is known to be on the chain.
+    joined: bool,
 }
 
 /// The file being appended to.
@@ -267,88 +386,284 @@ struct Current {
 pub struct Log {
     dir: PathBuf,
     segment: u64,
+    retain: u64,
     by_number: BTreeMap<u64, At>,
     by_hash: HashMap<Hash, u64>,
     /// Each transaction held, signed or carrying a transfer, with the block that holds it.
     by_transaction: BTreeSet<(Hash, u64)>,
+    /// The parent of the lowest block of each run, by that block's number.
+    bottoms: HashMap<u64, Hash>,
+    /// The files read and written, oldest first, each with the highest block in it.
+    files: VecDeque<(u32, u64)>,
     current: Option<Current>,
-    /// The digest of the last record appended.
+    next_sequence: u32,
+    /// The digest of the last record.
     tip: Hash,
+    /// The last record written: its block's number and hash, and its digest.
+    last: Option<(u64, Hash, Hash)>,
     /// Whether records were appended that are not yet synced.
     unsynced: bool,
+    unjoined: u64,
+    /// Whether a file of this directory is held back from the log.
+    held_back: bool,
+    floor: Option<u64>,
+    notes: Vec<String>,
 }
 
 impl Log {
-    /// Opens the log in `dir`, empty if it has none, reading every record to build the index.
+    /// Opens the log in `dir`, empty if it has none, reading every record to build the index. No block of it is joined
+    /// yet ([`trust`](Self::trust)).
     pub fn open(dir: &Path) -> Result<Self, Fault> {
-        Self::open_with(dir, SEGMENT, u64::MAX)
+        Self::open_with(dir, SEGMENT, RETAIN)
     }
 
     /// [`open`](Self::open) with its own number of records in a file, and of blocks retained below the highest.
-    pub fn open_with(dir: &Path, segment: u64, _retain: u64) -> Result<Self, Fault> {
+    pub fn open_with(dir: &Path, segment: u64, retain: u64) -> Result<Self, Fault> {
         let mut log = Log {
             dir: dir.to_owned(),
             segment: segment.max(1),
+            retain: retain.max(1),
             by_number: BTreeMap::new(),
             by_hash: HashMap::new(),
             by_transaction: BTreeSet::new(),
+            bottoms: HashMap::new(),
+            files: VecDeque::new(),
             current: None,
+            next_sequence: 0,
             tip: [0; 32],
+            last: None,
             unsynced: false,
+            unjoined: 0,
+            held_back: false,
+            floor: fs::read_to_string(dir.join(FLOOR))
+                .ok()
+                .and_then(|text| text.trim().parse().ok()),
+            notes: Vec::new(),
         };
-        for sequence in sequences(dir)? {
-            let bytes = fs::read(dir.join(file_name(sequence)))?;
-            let (head, mut rest) = bytes
-                .split_at_checked(HEADER as usize)
-                .ok_or(Fault::Conflict)?;
-            if head[..MAGIC.len()] != MAGIC[..] {
-                return Err(Fault::Conflict);
+        let mut sequences = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let name = entry?.file_name();
+            let Some(rest) = name.to_str().and_then(|n| n.strip_prefix("blocks-")) else {
+                continue;
+            };
+            match rest.strip_suffix(".log").map(str::parse::<u32>) {
+                Some(Ok(sequence)) => sequences.push(sequence),
+                _ => log.held_back = true,
             }
-            log.tip.copy_from_slice(&head[MAGIC.len()..]);
-            let (mut offset, mut records) = (HEADER, 0);
-            while let Some((body, stated, length)) = record(rest, &log.tip) {
-                let stored = Stored::decode(&mut &body[..]).map_err(|_| Fault::Conflict)?;
-                log.index(&stored, sequence, offset as u32);
-                log.tip = stated;
-                offset += length as u64;
-                records += 1;
-                rest = &rest[length..];
-            }
-            let mut file = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(dir.join(file_name(sequence)))?;
-            file.seek(SeekFrom::End(0))?;
-            log.current = Some(Current {
-                sequence,
-                file,
-                length: bytes.len() as u64,
-                records,
-            });
+        }
+        sequences.sort_unstable();
+        for (at, &sequence) in sequences.iter().enumerate() {
+            log.read_file(sequence, at + 1 == sequences.len())?;
+            log.next_sequence = sequence.saturating_add(1);
         }
         Ok(log)
     }
 
-    fn index(&mut self, stored: &Stored, file: u32, offset: u32) {
-        self.by_number.insert(
-            stored.number,
-            At {
-                hash: stored.hash,
-                file,
-                offset,
-            },
-        );
-        self.by_hash.insert(stored.hash, stored.number);
-        for (hash, _) in &stored.signed {
-            self.by_transaction.insert((*hash, stored.number));
+    /// Reads the file `sequence` into the index; `newest` is whether it is the one last written.
+    fn read_file(&mut self, sequence: u32, newest: bool) -> Result<(), Fault> {
+        let name = file_name(sequence);
+        let path = self.dir.join(&name);
+        let bytes = fs::read(&path)?;
+        let Some((head, mut rest)) = bytes.split_at_checked(HEADER) else {
+            // Its header was never finished, so it holds no record.
+            if newest {
+                fs::remove_file(&path)?;
+                return Ok(());
+            }
+            return self.set_aside(&name);
+        };
+        if head[..4] != MAGIC[..] || head[4] != FORMAT {
+            self.held_back = true;
+            self.notes.push(format!(
+                "block log: {name} is of another format: left as it is, not read"
+            ));
+            return Ok(());
         }
-        for transfer in &stored.transfers {
-            self.by_transaction
-                .insert((transfer.transaction, stored.number));
+        let mut tip: Hash = [0; 32];
+        tip.copy_from_slice(&head[5..]);
+        let mut records = Vec::new();
+        let mut offset = HEADER;
+        let mut cut = false;
+        while !rest.is_empty() {
+            match record(rest, &tip) {
+                Found::Record(body, stated, length) => {
+                    let Ok(stored) = Stored::decode(&mut &body[..]) else {
+                        return self.set_aside(&name);
+                    };
+                    records.push((stored, offset as u32, stated));
+                    tip = stated;
+                    offset += length;
+                    rest = &rest[length..];
+                }
+                Found::CutShort if newest => {
+                    cut = true;
+                    break;
+                }
+                Found::CutShort | Found::Bad => return self.set_aside(&name),
+            }
+        }
+        let mut file = private().open(&path)?;
+        if cut {
+            file.set_len(offset as u64)?;
+            file.sync_all()?;
+            self.notes.push(format!(
+                "block log: {name} ended in a record cut short: truncated"
+            ));
+        }
+        file.seek(SeekFrom::Start(offset as u64))?;
+        self.files.push_back((sequence, 0));
+        let count = records.len() as u64;
+        for (stored, at, stated) in records {
+            match self.by_number.get(&stored.number) {
+                Some(held) if held.hash != stored.hash => {
+                    return Err(Fault::Conflict(stored.number));
+                }
+                Some(_) => {
+                    let number = stored.number;
+                    if self.block(number)? != stored.block() {
+                        return Err(Fault::Conflict(number));
+                    }
+                }
+                None => {
+                    self.fits(&stored)?;
+                    self.last = Some((stored.number, stored.hash, stated));
+                    self.index(&stored, sequence, at, false);
+                }
+            }
+        }
+        self.tip = tip;
+        if newest {
+            self.current = Some(Current {
+                sequence,
+                file,
+                length: offset as u64,
+                records: count,
+            });
+        }
+        Ok(())
+    }
+
+    /// Renames the file `name` to one the log does not read, whole.
+    fn set_aside(&mut self, name: &str) -> Result<(), Fault> {
+        let aside = (0u32..)
+            .map(|n| format!("{name}.aside{n}"))
+            .find(|aside| !self.dir.join(aside).exists())
+            .ok_or_else(|| Fault::Io("no name to set a file aside under".to_owned()))?;
+        fs::rename(self.dir.join(name), self.dir.join(&aside))?;
+        sync_directory(&self.dir)?;
+        self.held_back = true;
+        self.notes.push(format!(
+            "block log: {name} has a record that fails its check: set aside as {aside}, its blocks not held"
+        ));
+        Ok(())
+    }
+
+    /// Whether `stored`, whose number is not held, is on one chain with the neighbours held.
+    fn fits(&self, stored: &Stored) -> Result<(), Fault> {
+        let n = stored.number;
+        let below = n.checked_sub(1).and_then(|b| self.by_number.get(&b));
+        if below.is_some_and(|at| at.hash != stored.parent) {
+            return Err(Fault::NotOnChain(n.saturating_sub(1)));
+        }
+        let above = n.saturating_add(1);
+        if self.bottoms.get(&above).is_some_and(|p| *p != stored.hash) {
+            return Err(Fault::NotOnChain(above));
+        }
+        Ok(())
+    }
+
+    fn index(&mut self, stored: &Stored, file: u32, offset: u32, joined: bool) {
+        let n = stored.number;
+        self.bottoms.remove(&n.saturating_add(1));
+        if n.checked_sub(1)
+            .is_none_or(|b| !self.by_number.contains_key(&b))
+        {
+            self.bottoms.insert(n, stored.parent);
+        }
+        let at = At {
+            hash: stored.hash,
+            file,
+            offset,
+            joined,
+        };
+        self.by_number.insert(n, at);
+        self.unjoined += u64::from(!joined);
+        self.by_hash.insert(stored.hash, n);
+        for hash in stored.transactions() {
+            self.by_transaction.insert((hash, n));
+        }
+        if let Some((_, highest)) = self.files.back_mut() {
+            *highest = (*highest).max(n);
         }
     }
 
-    /// Whether the log holds the block of this hash.
+    /// Takes the host's sealed record of the log's top. Where the log holds that record, every block but those it lists
+    /// as not joined is joined; else none is, and this answers `false`.
+    pub fn trust(&mut self, mark: Option<&Mark>) -> bool {
+        let Some(mark) = mark else {
+            return false;
+        };
+        let held = self.by_number.get(&mark.number).is_some_and(|at| {
+            hex(&at.hash) == mark.hash
+                && self
+                    .digest_of(*at)
+                    .is_ok_and(|digest| hex(&digest) == mark.digest)
+        });
+        if !held {
+            return false;
+        }
+        for (&n, at) in &mut self.by_number {
+            if !at.joined && !mark.unjoined.iter().any(|&(a, b)| a <= n && n <= b) {
+                at.joined = true;
+                self.unjoined -= 1;
+            }
+        }
+        true
+    }
+
+    /// The log's top for the host to seal, `None` if nothing is held.
+    pub fn mark(&self) -> Option<Mark> {
+        let (number, hash, digest) = self.last?;
+        let mut unjoined: Vec<(u64, u64)> = Vec::new();
+        if self.unjoined > 0 {
+            for (&n, _) in self.by_number.iter().filter(|(_, at)| !at.joined) {
+                match unjoined.last_mut() {
+                    Some((_, last)) if *last + 1 == n => *last = n,
+                    _ => unjoined.push((n, n)),
+                }
+            }
+        }
+        Some(Mark {
+            number,
+            hash: hex(&hash),
+            digest: hex(&digest),
+            unjoined,
+        })
+    }
+
+    /// Joins block `number` and, by their parent hashes, every block held below it without a gap.
+    pub fn join(&mut self, mut number: u64) {
+        while self.unjoined > 0 {
+            match self.by_number.get_mut(&number) {
+                Some(at) if !at.joined => {
+                    at.joined = true;
+                    self.unjoined -= 1;
+                }
+                _ => break,
+            }
+            let Some(below) = number.checked_sub(1) else {
+                break;
+            };
+            number = below;
+        }
+    }
+
+    /// The lines for the reader's log that opening left, taken.
+    pub fn take_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.notes)
+    }
+
+    /// Whether the log holds the block of this hash, joined or not.
     pub fn holds(&self, hash: &str) -> bool {
         unhex(hash).is_some_and(|h| self.by_hash.contains_key(&h))
     }
@@ -358,9 +673,41 @@ impl Log {
         self.by_number.keys().next_back().copied()
     }
 
+    /// The block the log begins at: the one it was told to, else the lowest held.
+    pub fn floor(&self) -> Option<u64> {
+        self.floor.or_else(|| self.by_number.keys().next().copied())
+    }
+
+    /// Tells an empty log the block it is to begin at.
+    pub fn set_floor(&mut self, number: u64) -> Result<(), Fault> {
+        if self.floor != Some(number) {
+            match fs::remove_file(self.dir.join(FLOOR)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+            write_new(&self.dir, FLOOR, &number.to_string())?;
+            self.floor = Some(number);
+        }
+        Ok(())
+    }
+
     /// Whether nothing is held.
     pub fn is_empty(&self) -> bool {
         self.by_number.is_empty()
+    }
+
+    /// Whether a block from the floor up is missing or not joined: a file held back, more than one run, a floor below
+    /// the lowest held, or a run not joined.
+    pub fn has_gap(&self) -> bool {
+        self.held_back
+            || self.unjoined > 0
+            || self.bottoms.len() > 1
+            || self.floor() < self.by_number.keys().next().copied()
+    }
+
+    /// Whether a file of the directory is held back, so nothing says what is below the lowest block held.
+    pub fn holds_back(&self) -> bool {
+        self.held_back
     }
 
     /// The runs of block numbers held, lowest first.
@@ -375,26 +722,47 @@ impl Log {
         runs
     }
 
-    /// The block `number`, if held.
-    pub fn block(&self, number: u64) -> Result<Option<Logged>, Fault> {
-        let Some(at) = self.by_number.get(&number) else {
-            return Ok(None);
-        };
+    fn body_and_digest(&self, at: At) -> io::Result<(Vec<u8>, Hash)> {
         let mut file = File::open(self.dir.join(file_name(at.file)))?;
         file.seek(SeekFrom::Start(u64::from(at.offset)))?;
-        let mut length = [0; 4];
-        file.read_exact(&mut length)?;
-        let length = u32::from_le_bytes(length) as usize;
-        if length > MAX_BODY {
-            return Err(Fault::Conflict);
-        }
+        let mut lengths = [0; 8];
+        file.read_exact(&mut lengths)?;
+        let [a, b, c, d, ..] = lengths;
+        let length = (u32::from_le_bytes([a, b, c, d]) as usize).min(MAX_BODY);
         let mut body = vec![0; length];
         file.read_exact(&mut body)?;
-        Stored::decode(&mut &body[..])
-            .ok()
-            .and_then(Stored::block)
+        let mut digest = [0; 32];
+        file.read_exact(&mut digest)?;
+        Ok((body, digest))
+    }
+
+    fn digest_of(&self, at: At) -> io::Result<Hash> {
+        self.body_and_digest(at).map(|(_, digest)| digest)
+    }
+
+    fn stored(&self, number: u64, at: At) -> Result<Stored, Fault> {
+        let (body, _) = self.body_and_digest(at)?;
+        Stored::decode(&mut &body[..]).map_err(|_| Fault::Conflict(number))
+    }
+
+    /// The block `number`, if held, joined or not.
+    pub fn block(&self, number: u64) -> Result<Option<Logged>, Fault> {
+        let Some(&at) = self.by_number.get(&number) else {
+            return Ok(None);
+        };
+        self.stored(number, at)?
+            .block()
             .map(Some)
-            .ok_or(Fault::Conflict)
+            .ok_or(Fault::Conflict(number))
+    }
+
+    /// The block `number`, if held and joined: what may be answered from.
+    pub fn answerable(&self, number: u64) -> Result<Option<Logged>, Fault> {
+        if self.by_number.get(&number).is_some_and(|at| at.joined) {
+            self.block(number)
+        } else {
+            Ok(None)
+        }
     }
 
     /// The block of this hash, if held.
@@ -405,14 +773,14 @@ impl Log {
         }
     }
 
-    /// The transfers of the transaction `hash` in the blocks that hold it: `None` if no block held has it.
+    /// The transfers of the transaction `hash` in the joined blocks that hold it: `None` if none does.
     pub fn transaction(&self, hash: &str) -> Result<Option<Vec<Transfer>>, Fault> {
         let Some(wanted) = unhex(hash) else {
             return Ok(None);
         };
         let mut found = None;
         for &(_, number) in self.by_transaction.range((wanted, 0)..=(wanted, u64::MAX)) {
-            if let Some(block) = self.block(number)? {
+            if let Some(block) = self.answerable(number)? {
                 found.get_or_insert_with(Vec::new).extend(
                     block
                         .transfers
@@ -424,35 +792,23 @@ impl Log {
         Ok(found)
     }
 
-    /// Appends `block`, unless it is held already. A block that doesn't fit the ones held is not taken.
+    /// Appends `block`, read from the chain, unless it is held already. A block that doesn't fit the ones held is not
+    /// taken.
     pub fn append(&mut self, block: &Logged) -> Result<(), Fault> {
-        let stored = Stored::of(block).ok_or_else(|| {
-            Fault::Io(format!("block {} has a hash that isn't one", block.number))
-        })?;
-        if let Some(at) = self.by_number.get(&block.number) {
+        let n = block.number;
+        let stored = Stored::of(block)
+            .ok_or_else(|| Fault::Io(format!("block {n} has a hash that isn't one")))?;
+        if let Some(at) = self.by_number.get(&n) {
             if at.hash != stored.hash {
-                return Err(Fault::NotOnChain);
+                return Err(Fault::NotOnChain(n));
             }
-            return match self.block(block.number)? {
-                Some(held) if held == *block => Ok(()),
-                _ => Err(Fault::Conflict),
-            };
+            if self.block(n)?.as_ref() != Some(block) {
+                return Err(Fault::Conflict(n));
+            }
+            self.join(n);
+            return Ok(());
         }
-        // Its neighbours, where held, are its parent and its child.
-        let below = block.number.checked_sub(1);
-        if below
-            .and_then(|n| self.by_number.get(&n))
-            .is_some_and(|at| at.hash != stored.parent)
-        {
-            return Err(Fault::NotOnChain);
-        }
-        let above = match block.number.checked_add(1) {
-            Some(n) => self.block(n)?,
-            None => None,
-        };
-        if above.is_some_and(|above| above.parent != block.hash) {
-            return Err(Fault::NotOnChain);
-        }
+        self.fits(&stored)?;
         if self
             .current
             .as_ref()
@@ -462,8 +818,10 @@ impl Log {
         }
         let body = stored.encode();
         let next = digest(&self.tip, &body);
-        let mut bytes = Vec::with_capacity(36 + body.len());
-        bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        let length = body.len() as u32;
+        let mut bytes = Vec::with_capacity(AROUND + body.len());
+        bytes.extend_from_slice(&length.to_le_bytes());
+        bytes.extend_from_slice(&(!length).to_le_bytes());
         bytes.extend_from_slice(&body);
         bytes.extend_from_slice(&next);
         let current = self
@@ -471,7 +829,7 @@ impl Log {
             .as_mut()
             .ok_or_else(|| Fault::Io("the log has no file to append to".to_owned()))?;
         if let Err(e) = current.file.write_all(&bytes) {
-            // A part written record would hide every record after it.
+            // A part written record would be a bad one once more were written after it.
             current.file.set_len(current.length)?;
             current.file.seek(SeekFrom::Start(current.length))?;
             return Err(e.into());
@@ -480,36 +838,77 @@ impl Log {
         current.length += bytes.len() as u64;
         current.records += 1;
         self.tip = next;
+        self.last = Some((n, stored.hash, next));
         self.unsynced = true;
-        self.index(&stored, sequence, offset);
-        Ok(())
+        self.index(&stored, sequence, offset, true);
+        // Its parent is proven with it.
+        if let Some(below) = n.checked_sub(1) {
+            self.join(below);
+        }
+        self.prune()
     }
 
     /// Syncs the file being appended to, and starts the next.
     fn roll(&mut self) -> Result<(), Fault> {
         self.sync()?;
-        let sequence = self.current.as_ref().map_or(0, |c| c.sequence + 1);
+        let sequence = self.next_sequence;
         let path = self.dir.join(file_name(sequence));
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&path)?;
+        let mut file = private().create_new(true).open(path)?;
         let mut head = MAGIC.to_vec();
+        head.push(FORMAT);
         head.extend_from_slice(&self.tip);
         file.write_all(&head)?;
         file.sync_all()?;
-        #[cfg(unix)]
-        File::open(&self.dir)?.sync_all()?;
+        sync_directory(&self.dir)?;
+        self.next_sequence = sequence.saturating_add(1);
+        self.files.push_back((sequence, 0));
         self.current = Some(Current {
             sequence,
             file,
-            length: HEADER,
+            length: HEADER as u64,
             records: 0,
         });
+        Ok(())
+    }
+
+    /// Deletes, oldest first, each file whose every block is more than the retention below the highest held.
+    fn prune(&mut self) -> Result<(), Fault> {
+        let floor = self
+            .highest()
+            .map_or(0, |top| (top.saturating_add(1)).saturating_sub(self.retain));
+        while self.files.len() > 1
+            && let Some(&(sequence, highest)) = self.files.front()
+            && highest < floor
+        {
+            let numbers: Vec<u64> = self
+                .by_number
+                .iter()
+                .filter(|(_, at)| at.file == sequence)
+                .map(|(&n, _)| n)
+                .collect();
+            for &n in &numbers {
+                let Some(&at) = self.by_number.get(&n) else {
+                    continue;
+                };
+                for hash in self.stored(n, at)?.transactions() {
+                    self.by_transaction.remove(&(hash, n));
+                }
+                self.by_number.remove(&n);
+                self.by_hash.remove(&at.hash);
+                self.bottoms.remove(&n);
+                self.unjoined -= u64::from(!at.joined);
+            }
+            // A block left above a deleted one now begins its run.
+            for &n in &numbers {
+                let above = n.saturating_add(1);
+                if let Some(&at) = self.by_number.get(&above) {
+                    let parent = self.stored(above, at)?.parent;
+                    self.bottoms.insert(above, parent);
+                }
+            }
+            fs::remove_file(self.dir.join(file_name(sequence)))?;
+            self.files.pop_front();
+        }
         Ok(())
     }
 
@@ -522,5 +921,41 @@ impl Log {
             self.unsynced = false;
         }
         Ok(())
+    }
+
+    /// The label the directory `dir` is marked as stopped with, if it is.
+    pub fn stopped(dir: &Path) -> Option<&'static str> {
+        let text = fs::read_to_string(dir.join(STOPPED)).ok()?;
+        Some(if text.starts_with("log_not_on_chain") {
+            "log_not_on_chain"
+        } else {
+            "log_conflict"
+        })
+    }
+
+    /// Marks `dir` as stopped for `fault`, if it stops the reader and no mark stands.
+    pub fn stop(dir: &Path, fault: &Fault) -> io::Result<()> {
+        match fault.label() {
+            Some(label) if Self::stopped(dir).is_none() => {
+                write_new(dir, STOPPED, &format!("{label}\n{fault}\n"))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether `dir` has any file of a log.
+    pub fn exists(dir: &Path) -> bool {
+        fs::read_dir(dir).is_ok_and(|entries| {
+            entries.flatten().any(|e| {
+                e.file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("blocks"))
+            })
+        })
+    }
+
+    /// The directory the log is in.
+    pub fn directory(&self) -> &Path {
+        &self.dir
     }
 }

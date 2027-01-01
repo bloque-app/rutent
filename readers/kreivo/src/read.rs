@@ -7,11 +7,11 @@
 //! it after it leaves the window and after a restart. A block in neither is unread, and the reader says so rather
 //! than answering "no movement" about it:
 //! - `movement_status` of a block ahead of all that is held is `block_not_final` (unreadable): the reader reads
-//!   nothing it is not sure of, so it does not say "pending" or "unknown" of a block it has not read; of any other
-//!   block not held it is `history_unavailable`.
-//! - `movement_of` with a reported transaction that no block held has is `history_unavailable` (unreadable), never
-//!   "no movement": the transaction may be in a block not held. With no report, the fallback's contract is itself a
-//!   bounded window, so no match is "no movement", and it searches the window alone.
+//!   nothing it is not sure of, so it does not say "pending" or "unknown" of a block it has not read; of one below all
+//!   that is kept it is `outside_window`, and of one missing above that `history_unavailable`.
+//! - `movement_of` with a reported transaction that no block held has is `history_unavailable` (unreadable) where
+//!   blocks are missing, and `report_not_in_window` where none is; never "no movement". With no report, the fallback's
+//!   contract is itself a bounded window, so no match is "no movement", and it searches the window alone.
 //!
 //! A window is filled [`BUDGET`] blocks at a time, from the head down, and is never holed: a block the client can't
 //! give ends the walk, and what was read down to it is kept. Until it is full, a fallback search that finds nothing is
@@ -29,7 +29,7 @@ use rutent_contracts::reader::{Answered, Asked, Movement, Reason, Standing};
 use rutent_contracts::router_api::Id;
 
 use crate::address;
-use crate::blocklog::{Log, Logged};
+use crate::blocklog::{Fault, Log, Logged, Mark};
 use crate::events::Layout;
 use crate::movement::{Ask, Transfer, movement_of};
 use crate::startup::{Block, Node};
@@ -97,6 +97,10 @@ pub struct Chain {
     head: Option<String>,
     /// The log of the blocks read, on disk.
     blocks: Option<Log>,
+    /// The label the log stopped the reader with, and the line that says so.
+    stopped: Option<(&'static str, String)>,
+    /// The log's top as last sealed, kept for the next save while no log is open.
+    carried: Option<Mark>,
     /// Lines for the log that the last answer left.
     log: Vec<String>,
 }
@@ -120,6 +124,8 @@ impl Chain {
             by_hash: HashMap::new(),
             head: None,
             blocks: None,
+            stopped: None,
+            carried: None,
             log: Vec::new(),
         }
     }
@@ -135,6 +141,52 @@ impl Chain {
     pub fn with_log(mut self, log: Log) -> Self {
         self.blocks = Some(log);
         self
+    }
+
+    /// Keeps `mark` for the next save while no log is open.
+    pub fn carry(&mut self, mark: Option<Mark>) {
+        self.carried = mark;
+    }
+
+    /// The log's top for the host to seal.
+    pub fn mark(&self) -> Option<Mark> {
+        match &self.blocks {
+            Some(log) => log.mark(),
+            None => self.carried.clone(),
+        }
+    }
+
+    /// Stops the reader with `label`: from now every question is answered unreadable with it, and no block is read.
+    pub fn stop(&mut self, label: &'static str, why: &str) {
+        let line = format!(
+            "{label}: {why}; the reader answers nothing until a person has decided what to do"
+        );
+        self.log.push(line.clone());
+        self.stopped = Some((label, line));
+    }
+
+    /// The label the reader is stopped with and the line that says so, if it is.
+    pub fn stopped(&self) -> Option<(&'static str, &str)> {
+        self.stopped
+            .as_ref()
+            .map(|(label, line)| (*label, line.as_str()))
+    }
+
+    /// Takes a fault of the log: one that stops the reader marks its directory too.
+    fn faulted(&mut self, fault: &Fault) {
+        let Some(label) = fault.label() else {
+            self.log.push(format!("block log: {fault}"));
+            return;
+        };
+        if let Some(Err(e)) = self
+            .blocks
+            .as_ref()
+            .map(|log| Log::stop(log.directory(), fault))
+        {
+            self.log
+                .push(format!("block log: the stop was not marked: {e}"));
+        }
+        self.stop(label, &fault.to_string());
     }
 
     /// The lines for the log that answering left, taken.
@@ -167,20 +219,25 @@ impl Chain {
             Some(n) if n != number => Err("the client's blocks are not a chain".to_owned()),
             _ => Ok(()),
         };
-        if let Some(log) = self.blocks.as_ref() {
-            match log.block_by_hash(hash) {
-                Ok(Some(held)) => {
-                    chained(held.number)?;
-                    return Ok(Taken {
-                        number: held.number,
-                        parent: held.parent,
-                        transfers: held.transfers,
-                        fetched: false,
-                    });
+        match self.blocks.as_ref().map(|log| log.block_by_hash(hash)) {
+            Some(Ok(Some(held))) => {
+                chained(held.number)?;
+                // The walk from the head reached it by parent hashes.
+                if let Some(log) = self.blocks.as_mut() {
+                    log.join(held.number);
                 }
-                Ok(None) => {}
-                Err(why) => return Err(format!("the block log: {why}")),
+                return Ok(Taken {
+                    number: held.number,
+                    parent: held.parent,
+                    transfers: held.transfers,
+                    fetched: false,
+                });
             }
+            Some(Err(fault)) => {
+                self.faulted(&fault);
+                return Err(format!("the block log: {fault}"));
+            }
+            _ => {}
         }
         // The layout is the pinned runtime's: a block of another runtime (an upgrade while the reader runs) is not
         // decoded with it, and ends the walk like any block the reader can't read.
@@ -201,15 +258,15 @@ impl Chain {
             number: block.number,
             hash: hash.to_owned(),
             parent: block.parent,
-            spec_version: 0,
+            spec_version: spec,
             signed: decoded.signed,
             transfers: decoded.transfers,
         };
-        if let Some(log) = self.blocks.as_mut()
-            && let Err(why) = log.append(&kept)
-        {
-            self.log
-                .push(format!("block log: block {} not kept: {why}", kept.number));
+        if let Some(Err(fault)) = self.blocks.as_mut().map(|log| log.append(&kept)) {
+            self.faulted(&fault);
+            if fault.label().is_some() {
+                return Err(fault.to_string());
+            }
         }
         Ok(Taken {
             number: kept.number,
@@ -242,6 +299,9 @@ impl Chain {
     /// [`refresh`](Self::refresh) with its own bound on time.
     pub fn refresh_within(&mut self, node: &mut impl Node, time: Duration) -> Result<(), String> {
         let until = Instant::now() + time;
+        if self.stopped.is_some() {
+            return Ok(());
+        }
         node.bound(Some(until));
         let done = self.refresh_until(node, until);
         node.bound(None);
@@ -428,8 +488,11 @@ impl Chain {
             }
             Asked::NetworkRules(_) => return Ok(unreadable("not_a_movement_question")),
         }
-        self.refresh(node)
-            .map_err(|why| format!("the finalised blocks could not be read: {why}"))?;
+        let refreshed = self.refresh(node);
+        if let Some((label, _)) = self.stopped {
+            return Ok(unreadable(label));
+        }
+        refreshed.map_err(|why| format!("the finalised blocks could not be read: {why}"))?;
         Ok(match asked {
             Asked::MovementStatus { movement } => self.status(movement),
             Asked::MovementOf {
@@ -444,8 +507,10 @@ impl Chain {
                     // A report is answered from every block held that has its transaction, however old.
                     Some(r) => match self.of_transaction(&r.hash) {
                         Some(transfers) => transfers,
-                        // In a block not held: nothing can be said of it, neither way.
-                        None => return Ok(unreadable("history_unavailable")),
+                        // No block held has it. Where blocks are missing, it may be in one of them; where none is, it is
+                        // not in what the reader holds.
+                        None if self.has_gap() => return Ok(unreadable("history_unavailable")),
+                        None => return Ok(unreadable("report_not_in_window")),
                     },
                     None => self.transfers(),
                 };
@@ -481,6 +546,13 @@ impl Chain {
         })
     }
 
+    /// Whether a block that should be held is not: the head is not reached, or there is a gap below it.
+    fn has_gap(&self) -> bool {
+        !self.is_current()
+            || self.segments.len() > 1
+            || self.blocks.as_ref().is_some_and(Log::has_gap)
+    }
+
     /// The transfers of the transaction `hash` in the blocks held, in the log or the window; `None` if no block held
     /// has it.
     fn of_transaction(&mut self, hash: &str) -> Option<Vec<Transfer>> {
@@ -500,7 +572,7 @@ impl Chain {
         let Some((number, _, _)) = parse_id(movement.as_str()) else {
             return unreadable("non_canonical_spelling");
         };
-        let logged = match self.blocks.as_ref().map(|log| log.block(number)) {
+        let logged = match self.blocks.as_ref().map(|log| log.answerable(number)) {
             Some(Ok(held)) => held,
             Some(Err(why)) => {
                 self.log.push(format!("block log: not read: {why}"));
@@ -520,8 +592,15 @@ impl Chain {
                 .first()
                 .and_then(Segment::top)
                 .max(self.blocks.as_ref().and_then(Log::highest));
-            return unreadable(match top {
-                Some(top) if number > top => "block_not_final",
+            // Below all that is held, and where no file is held back, is outside what is kept.
+            let bottom = match &self.blocks {
+                Some(log) if log.holds_back() => None,
+                Some(log) => log.floor(),
+                None => self.segments.last().and_then(Segment::bottom),
+            };
+            return unreadable(match (top, bottom) {
+                (Some(top), _) if number > top => "block_not_final",
+                (_, Some(bottom)) if number < bottom => "outside_window",
                 _ => "history_unavailable",
             });
         };

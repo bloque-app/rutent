@@ -23,7 +23,7 @@ use rutent_contracts::reader::{
 };
 use rutent_reader_host::wire::{FromReader, ToReader, read_frame};
 
-use crate::blocklog::Log;
+use crate::blocklog::{Log, Mark};
 use crate::client::DATABASE_TIMEOUT;
 use crate::events::Layout;
 use crate::link::{Link, Queue, spawn_dispatch};
@@ -182,6 +182,8 @@ pub struct Start {
     pub trust: TrustRule,
     /// What the reader saved, as far as it passed the load rule.
     pub saved: Resume,
+    /// The block the host says the log of blocks is to begin at.
+    pub read_from_block: Option<u64>,
 }
 
 fn reason(label: &str) -> Reason {
@@ -334,7 +336,7 @@ fn serve_inner<N: Node>(
             version,
             identity,
             trust,
-            ..
+            light_client,
         } => Start {
             reader,
             network,
@@ -342,6 +344,7 @@ fn serve_inner<N: Node>(
             identity,
             trust,
             saved: Resume::default(),
+            read_from_block: light_client.and_then(|rule| rule.read_from_block),
         },
         _ => {
             return Err(io::Error::new(
@@ -421,7 +424,7 @@ fn serve_inner<N: Node>(
                                 Some(spec_version) => {
                                     let window = Chain::new(layout, spec_version, WINDOW, BUDGET);
                                     // Opened before `Checked`: no question waits on it.
-                                    chain = Some(with_block_log(&link, settings, window));
+                                    chain = Some(with_block_log(&link, settings, &start, window));
                                     node = Some(up);
                                     let genesis = GenesisHash::new(expected.genesis_hash.clone())
                                         .expect("a pinned genesis is canonical");
@@ -447,13 +450,20 @@ fn serve_inner<N: Node>(
 
     let mut next_save = Instant::now() + settings.save_every;
     let mut next_refresh = Instant::now() + settings.refresh_every;
+    let mut next_reminder = Instant::now() + settings.remind_every;
     loop {
         let wait = next_save
             .min(next_refresh)
+            .min(next_reminder)
             .saturating_duration_since(Instant::now());
         match asked.recv_timeout(wait) {
             Ok(question) => {
-                let reply = answer_to(&start, &question, &standing, |asked| {
+                // A reader its log stopped answers every question unreadable, its network's rules among them.
+                let now = match chain.as_ref().and_then(Chain::stopped) {
+                    Some((label, _)) => Err(label),
+                    None => standing.clone(),
+                };
+                let reply = answer_to(&start, &question, &now, |asked| {
                     match (chain.as_mut(), node.as_mut()) {
                         (Some(chain), Some(node)) => {
                             let answered = chain.answer(node, asked);
@@ -476,6 +486,12 @@ fn serve_inner<N: Node>(
                 link.send(&FromReader::Answer { answer: body })?;
             }
             Err(RecvTimeoutError::Timeout) => {
+                if Instant::now() >= next_reminder {
+                    if let Some((_, line)) = chain.as_ref().and_then(Chain::stopped) {
+                        link.log(line.to_owned());
+                    }
+                    next_reminder = Instant::now() + settings.remind_every;
+                }
                 if Instant::now() >= next_refresh {
                     if let (Some(chain), Some(node)) = (chain.as_mut(), node.as_mut()) {
                         if let Err(why) = chain.refresh_within(node, IDLE_READ_TIME) {
@@ -491,7 +507,8 @@ fn serve_inner<N: Node>(
                     if standing.is_ok() {
                         report_root(&link, start.saved.root, anchored);
                     }
-                    save(&link, node.as_mut(), settings, &standing);
+                    let mark = chain.as_ref().and_then(Chain::mark);
+                    save(&link, node.as_mut(), settings, &standing, mark.as_ref());
                     next_save = Instant::now() + settings.save_every;
                 }
             }
@@ -508,28 +525,68 @@ fn serve_inner<N: Node>(
     Ok(())
 }
 
-/// `chain` over the log of blocks in the reader's directory, or without one, said in the log, if it can't be opened.
-fn with_block_log(link: &Arc<Link>, settings: &Settings, chain: Chain) -> Chain {
+/// `chain` over the log of blocks in the reader's directory: stopped where the directory is marked or the log stops it,
+/// and without a log, said in the reader's log, where it can't be opened.
+fn with_block_log(link: &Arc<Link>, settings: &Settings, start: &Start, mut chain: Chain) -> Chain {
     let Some(dir) = settings.state_dir.as_deref() else {
         return chain;
     };
-    match Log::open(dir) {
-        Ok(log) => {
-            let runs = log.runs();
-            link.log(match (runs.first(), runs.last()) {
-                (Some((lowest, _)), Some((_, highest))) => format!(
-                    "block log: holds blocks {lowest} to {highest} in {} runs",
-                    runs.len()
-                ),
-                _ => "block log: empty".to_owned(),
-            });
-            chain.with_log(log)
-        }
-        Err(why) => {
-            link.log(format!("block log: not used: {why}"));
-            chain
+    let mark = Log::exists(dir)
+        .then(|| state::log_mark(dir, &LinkSealer(link.clone())))
+        .flatten();
+    if let Some(label) = Log::stopped(dir) {
+        chain.carry(mark);
+        chain.stop(label, "the log's directory is marked as stopped");
+    } else {
+        match Log::open(dir) {
+            Ok(mut log) => {
+                for line in log.take_notes() {
+                    link.log(line);
+                }
+                if !log.trust(mark.as_ref()) && !log.is_empty() {
+                    link.log(
+                        "block log: found without a seal that holds its top: kept, and answered from only as the \
+                         finalised head's chain reaches it"
+                            .to_owned(),
+                    );
+                }
+                let runs = log.runs();
+                link.log(match (runs.first(), runs.last()) {
+                    (Some((lowest, _)), Some((_, highest))) => format!(
+                        "block log: holds blocks {lowest} to {highest} in {} runs",
+                        runs.len()
+                    ),
+                    _ => "block log: empty".to_owned(),
+                });
+                match start.read_from_block {
+                    Some(number) if log.is_empty() => {
+                        if let Err(why) = log.set_floor(number) {
+                            link.log(format!("block log: read_from_block not kept: {why}"));
+                        }
+                    }
+                    Some(number) if log.floor() != Some(number) => link.log(format!(
+                        "block log: read_from_block {number} is not used: the log holds blocks"
+                    )),
+                    _ => {}
+                }
+                chain = chain.with_log(log);
+            }
+            Err(fault) => match fault.label() {
+                Some(label) => {
+                    if let Err(e) = Log::stop(dir, &fault) {
+                        link.log(format!("block log: the stop was not marked: {e}"));
+                    }
+                    chain.carry(mark);
+                    chain.stop(label, &fault.to_string());
+                }
+                None => link.log(format!("block log: not used: {fault}")),
+            },
         }
     }
+    for line in chain.take_log() {
+        link.log(line);
+    }
+    chain
 }
 
 /// Says which relay root the reader started from, and how old the compiled checkpoint (the anchor) is now.
@@ -552,6 +609,7 @@ fn save<N: Node>(
     node: Option<&mut N>,
     settings: &Settings,
     standing: &Result<GenesisHash, &'static str>,
+    mark: Option<&Mark>,
 ) {
     let (Some(node), Some(dir), Ok(genesis)) = (node, settings.state_dir.as_deref(), standing)
     else {
@@ -573,12 +631,13 @@ fn save<N: Node>(
     let Ok(anchor) = pins::relay_anchor() else {
         return;
     };
-    if let Err(e) = state::save(
+    if let Err(e) = state::save_marked(
         dir,
         &relay,
         &kreivo,
         &anchor.genesis_hash,
         genesis.as_str(),
+        mark,
         &SealBy {
             link: link.clone(),
             until,

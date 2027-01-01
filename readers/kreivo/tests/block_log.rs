@@ -704,7 +704,13 @@ fn a_logged_block_that_is_not_on_the_chain_stops_the_reader_until_a_person_clear
     // A person moves the log and its mark aside.
     for entry in std::fs::read_dir(&dir.0).unwrap() {
         let path = entry.unwrap().path();
-        if path.file_name().unwrap().to_str().unwrap().starts_with("blocks") {
+        if path
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .starts_with("blocks")
+        {
             std::fs::remove_file(path).unwrap();
         }
     }

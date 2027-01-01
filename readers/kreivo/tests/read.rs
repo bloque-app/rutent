@@ -292,10 +292,7 @@ fn a_finalised_block_is_read_once_and_the_window_follows_the_head() {
             )
             .unwrap()
     };
-    assert_eq!(
-        label(&status(107, &mut chain, &mut node)),
-        "history_unavailable"
-    );
+    assert_eq!(label(&status(107, &mut chain, &mut node)), "outside_window");
     assert!(matches!(
         status(108, &mut chain, &mut node),
         Answered::MovementStatus {
@@ -342,7 +339,7 @@ fn a_status_is_final_unknown_or_unreadable_by_where_the_block_stands() {
     ));
     // Not final yet, and not readable: never "pending" nor "unknown" about a block the reader has not read.
     assert_eq!(label(&status("111-0-1")), "block_not_final");
-    assert_eq!(label(&status("60-0-1")), "history_unavailable");
+    assert_eq!(label(&status("60-0-1")), "outside_window");
     // Another spelling of a movement is refused, never "unknown".
     assert_eq!(label(&status("0104-0-1")), "non_canonical_spelling");
     assert_eq!(label(&status("104-0")), "non_canonical_spelling");
@@ -357,7 +354,7 @@ fn a_report_the_window_does_not_hold_is_unreadable_not_false() {
     let answered = chain
         .answer(&mut node, &of(Some(report(100)), "100", None, None))
         .unwrap();
-    assert_eq!(label(&answered), "history_unavailable");
+    assert_eq!(label(&answered), "report_not_in_window");
     // A transaction the window holds, whose transfer is not the one asked, is "no movement".
     let answered = chain
         .answer(&mut node, &of(Some(report(108)), "500", None, None))
@@ -466,7 +463,7 @@ fn a_block_missing_deep_in_the_walk_keeps_what_was_read_above_it_and_never_leave
     assert!(is_final(&status_of(106, &mut chain, &mut node)));
     assert_eq!(
         label(&status_of(104, &mut chain, &mut node)),
-        "history_unavailable"
+        "outside_window"
     );
     // The window is not full, so a fallback search that finds nothing can't say "no movement".
     let ask = of(None, "9999", Some(who(103)), Some(who(1)));
@@ -640,7 +637,7 @@ fn blocks_that_are_not_a_chain_end_the_walk_where_they_break() {
     assert!(is_final(&status_of(108, &mut chain, &mut node)));
     assert_eq!(
         label(&status_of(107, &mut chain, &mut node)),
-        "history_unavailable"
+        "outside_window"
     );
 }
 
@@ -660,7 +657,7 @@ fn a_window_is_filled_a_budget_at_a_time_and_never_more_than_it_holds() {
     assert!(is_final(&status_of(103, &mut chain, &mut node)));
     assert_eq!(
         label(&status_of(102, &mut chain, &mut node)),
-        "history_unavailable"
+        "outside_window"
     );
     // A full window says "no movement" of what it does not hold.
     let ask = of(None, "9999", Some(who(103)), Some(who(1)));

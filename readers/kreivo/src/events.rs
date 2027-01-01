@@ -159,6 +159,31 @@ impl Layout {
             .map(|decoded| decoded.transfers)
     }
 
+    /// The error of a `System.ExtrinsicFailed` event, encoded.
+    fn dispatch_error(&self, event: &Value<u32>) -> Result<Vec<u8>, Error> {
+        let bad = || Error::Events("a failure without its error".to_owned());
+        let ValueDef::Variant(pallet) = &event.value else {
+            return Err(bad());
+        };
+        let Composite::Unnamed(inner) = &pallet.values else {
+            return Err(bad());
+        };
+        let Some(ValueDef::Variant(failed)) = inner.first().map(|v| &v.value) else {
+            return Err(bad());
+        };
+        let Composite::Named(fields) = &failed.values else {
+            return Err(bad());
+        };
+        let (_, error) = fields
+            .iter()
+            .find(|(name, _)| name == "dispatch_error")
+            .ok_or_else(bad)?;
+        let mut out = Vec::new();
+        scale_value::scale::encode_as_type(error, error.context, &self.registry, &mut out)
+            .map_err(|e| Error::Events(format!("{e}")))?;
+        Ok(out)
+    }
+
     /// [`transfers`](Self::transfers), with the block's signed extrinsics and their outcomes.
     pub fn decode(
         &self,
@@ -177,7 +202,8 @@ impl Layout {
             return Err(bad("the events are not a sequence".to_owned()));
         };
         let mut seen_in_extrinsic: Vec<u32> = vec![0; extrinsics.len()];
-        let mut failed: Vec<bool> = vec![false; extrinsics.len()];
+        // The error of each extrinsic that failed, as the runtime encodes it.
+        let mut failed: Vec<Option<Vec<u8>>> = vec![None; extrinsics.len()];
         let mut out: Vec<(u32, Transfer)> = Vec::new();
         for (index, record) in records.iter().enumerate() {
             let index = u32::try_from(index).map_err(|_| bad("too many events".to_owned()))?;
@@ -202,7 +228,7 @@ impl Layout {
             let event = field(record, "event")
                 .ok_or_else(|| bad("a record without its event".to_owned()))?;
             if is_system_event(event, "ExtrinsicFailed") {
-                failed[extrinsic as usize] = true;
+                failed[extrinsic as usize] = Some(self.dispatch_error(event)?);
             }
             let Some((kind, fields)) = asset_event_of(event) else {
                 continue;
@@ -221,7 +247,10 @@ impl Layout {
         }
         // The assumption the reader rests on (see the module's notes): a failed extrinsic leaves no transfer. A
         // transfer beside its own extrinsic's failure means the assumption is wrong, and the block is refused whole.
-        if out.iter().any(|(extrinsic, _)| failed[*extrinsic as usize]) {
+        if out
+            .iter()
+            .any(|(extrinsic, _)| failed[*extrinsic as usize].is_some())
+        {
             return Err(bad(
                 "a transfer in an extrinsic that failed: the reader's reading of failures is wrong"
                     .to_owned(),
@@ -233,10 +262,10 @@ impl Layout {
                 .zip(failed)
                 .zip(0u32..)
                 .filter(|((bytes, _), _)| is_signed(bytes))
-                .map(|((bytes, failed), index)| Signed {
+                .map(|((bytes, error), index)| Signed {
                     index,
                     hash: transaction_hash(bytes),
-                    error: failed.then(Vec::new),
+                    error,
                 })
                 .collect(),
             transfers: out.into_iter().map(|(_, transfer)| transfer).collect(),
