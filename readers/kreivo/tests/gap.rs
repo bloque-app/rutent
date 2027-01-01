@@ -6,6 +6,7 @@ mod synth;
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -833,6 +834,73 @@ fn a_call_that_times_out_counts_as_a_slow_answer() {
 #[test]
 fn a_call_refused_at_once_counts_neither_way() {
     assert_eq!(in_flight_after_no_answer(Duration::from_millis(50)), 8);
+}
+
+// A step that takes up again what another gap has since filled the checked blocks behind.
+
+/// Reads below block 20 with one bad answer for block `bad`, then a second gap above it up to `head` (the filler
+/// takes the higher one first), and then the first again. The number of reads that failed.
+fn failures_coming_back(
+    rig: &mut Rig,
+    chain: &Chain,
+    method: &'static str,
+    bad: u64,
+    head: u64,
+) -> usize {
+    rig.filler = Filler::new(layouts(), 1);
+    let mut archive = Source::new(Chain::new(110));
+    let hash = chain.at(bad).hash.clone();
+    let failed = Arc::new(AtomicBool::new(false));
+    let once = failed.clone();
+    archive.tamper = Some(Box::new(move |call, value| {
+        let about = call.params.as_array().and_then(|p| p.last()).cloned();
+        if call.method == method && about == Some(json!(hash)) && !once.swap(true, Ordering::SeqCst)
+        {
+            *value = Value::Null;
+        }
+    }));
+    while !failed.load(Ordering::SeqCst) {
+        assert!(matches!(rig.step(&mut archive), Step::Progress));
+    }
+    rig.hold(chain, [head]);
+    assert!(rig.run(&mut archive, 500), "head {head}");
+    assert_eq!(rig.joined(1..=head).len() as u64, head, "head {head}");
+    let notes = rig.filler.take_notes();
+    notes.iter().filter(|n| n.contains("not read")).count()
+}
+
+// verifies: DEC-28
+#[test]
+fn a_gap_taken_up_again_reads_its_proofs_past_the_ones_that_gave_way() {
+    let chain = Chain::new(110);
+    let failed: Vec<(u64, usize)> = (70..=90)
+        .map(|head| {
+            let mut rig = Rig::new();
+            rig.hold(&chain, [1, 20]);
+            let n = failures_coming_back(&mut rig, &chain, "state_getReadProof", 3, head);
+            (head, n)
+        })
+        .filter(|(_, n)| *n != 1)
+        .collect();
+    assert_eq!(failed, [], "(head, reads failed): only the bad answer's");
+}
+
+// verifies: DEC-28
+#[test]
+fn held_blocks_taken_up_again_are_proven_past_the_ones_that_gave_way() {
+    let chain = Chain::new(110);
+    let failed: Vec<(u64, usize)> = (70..=90)
+        .map(|head| {
+            let mut rig = Rig::new();
+            rig.hold(&chain, 1..=20);
+            rig.restart();
+            rig.hold(&chain, [20]);
+            let n = failures_coming_back(&mut rig, &chain, "chain_getHeader", 18, head);
+            (head, n)
+        })
+        .filter(|(_, n)| *n != 1)
+        .collect();
+    assert_eq!(failed, [], "(head, reads failed): only the bad answer's");
 }
 
 // verifies: DEC-28
