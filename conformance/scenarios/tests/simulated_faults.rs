@@ -5993,3 +5993,86 @@ fn a_statement_a_confirmation_verified_holds_a_failed_after_its_key_is_retired()
     confirm.core.clock.advance(10);
     failed_stays_unconfirmed(&mut confirm, &by_in);
 }
+
+// ---- A statement arriving again once the move has ended ------------------------------------------------------------------
+
+/// `settled`, signed with a key the log never takes, arrives; the catalogue changes; it arrives again. The entries the
+/// log holds under that key, before the second arrival and after it.
+fn arrives_again_after_a_change(
+    core: &mut Core,
+    order: &Id,
+    segment: &Id,
+    settled: &[u8],
+) -> (usize, usize) {
+    let key = core.other_statements_key(0);
+    core.late_delivery(order, segment, settled).expect("kept");
+    let before = entries_signed_with(core, &key);
+    core.clock.advance(10);
+    core.take_statements_key(QUICK, 1).expect("listed");
+    core.clock.advance(10);
+    core.late_delivery(order, segment, settled).expect("kept");
+    (before, entries_signed_with(core, &key))
+}
+
+/// A `done` reported on a statement the log took verified: Core, the order, the deposit and the report.
+fn reported_done_on_a_verified_entry() -> (Core, Id, Id, rutent_core_orch::schedule::Reported) {
+    let (mut core, order, deposit) = left_unknown_by_its_word();
+    settled_arrives(&mut core, &order, &deposit);
+    core.set_status_cadence(OUT_UNTRACKED, u64::MAX);
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, 1);
+    let report = reported_once(&mut core, &deposit);
+    (core, order, deposit, report)
+}
+
+/// A move confirmed `done` waits for nothing: a statement Core verifies and the log doesn't, arriving again after the
+/// catalogue changed, adds no entry.
+// verifies: REQ-AUD-2, NFR-6
+#[test]
+fn a_statement_arriving_again_for_a_move_that_waits_for_nothing_adds_no_entry() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_done_on_a_verified_entry();
+    floor_on(
+        &mut core,
+        OUT_UNTRACKED,
+        rutent_contracts::provider_role::EvidenceGrade::Statement,
+    );
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Done);
+    confirm.confirm_as(&bob).expect("confirmed");
+    let mut core = confirm.core;
+    assert!(!core.is_unknown(&order, &deposit), "ended");
+    let key = core.other_statements_key(0);
+    core.catalogue_takes_statements_key(OUT_UNTRACKED, 0)
+        .expect("listed");
+    let settled = settled_signed(&mut core, &order, &deposit, &key);
+    let (before, after) = arrives_again_after_a_change(&mut core, &order, &deposit, &settled);
+    assert_eq!(before, 1, "kept");
+    assert_eq!(after, before, "nothing waits for another entry");
+}
+
+/// A guard: a move ended `failed` whose part owes a reversal hasn't ended for this. Its statement arriving again after
+/// the catalogue changed is stated again.
+// verifies: REQ-AUD-2, NFR-6
+#[test]
+fn a_statement_arriving_again_while_a_reversal_is_open_is_stated_again() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, segment, provider) = unknown_at(1);
+    let failed = signed_failed(&mut core, &order, &segment, (provider, 1));
+    core.late_delivery(&order, &segment, &failed).expect("kept");
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, 1);
+    let report = reported_once(&mut core, &segment);
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &segment, &report, Resolved::Failed);
+    confirm.confirm_as(&bob).expect("confirmed");
+    let mut core = confirm.core;
+    assert!(!core.is_unknown(&order, &segment), "ended");
+    let key = core.other_statements_key(0);
+    core.catalogue_takes_statements_key(provider, 0)
+        .expect("listed");
+    let settled = signed_result(&mut core, &order, &segment, (provider, 1), |_| {});
+    let settled = signed_now(&core, &settled, &key);
+    let (before, after) = arrives_again_after_a_change(&mut core, &order, &segment, &settled);
+    assert_eq!(after, before + 1, "the reversal is still open");
+}
