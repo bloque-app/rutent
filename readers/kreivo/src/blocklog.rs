@@ -50,8 +50,15 @@ pub const RETAIN: u64 = 30 * 86_400 * 100 / 209 + 1;
 /// A file's first bytes, before the number of its format.
 const MAGIC: &[u8; 4] = b"RKBL";
 
-/// The format this version writes and reads.
+/// The format of a file of ordinary records: one block each, as the walk and the filler read it.
 const FORMAT: u8 = 1;
+
+/// The format of a file of replacement records, each the block that applied a runtime upgrade read again with the
+/// runtime that ran it ([`Log::replace_upgrade`]). It begins with [`UPGRADE_BLOCK`].
+const FORMAT_REPLACING: u8 = 2;
+
+/// The kind of a replacement record, the only one there is.
+const UPGRADE_BLOCK: u8 = 1;
 
 /// The bytes of a file's header: [`MAGIC`], [`FORMAT`] and a digest.
 const HEADER: usize = 37;
@@ -233,7 +240,52 @@ fn hex(hash: &Hash) -> String {
     text
 }
 
+/// Whether the record `held` and the block `read` again, with its body, are the same. A record made from events alone
+/// holds no extrinsic of the mandatory class: such a one of a version byte the reader doesn't know is found only in the
+/// body, so its absence from the record is no difference.
+fn same(held: &Logged, read: &Logged) -> bool {
+    if held == read {
+        return true;
+    }
+    let only_in_the_body = |e: &Extrinsic| {
+        e.class == Class::Mandatory
+            && e.kind == ExtrinsicKind::Other
+            && !read.transfers.iter().any(|t| t.transaction == e.hash)
+    };
+    held.extrinsics.iter().all(|e| read.extrinsics.contains(e))
+        && read
+            .extrinsics
+            .iter()
+            .filter(|e| !held.extrinsics.contains(e))
+            .all(only_in_the_body)
+        && (
+            &held.number,
+            &held.hash,
+            &held.parent,
+            &held.spec_version,
+            &held.transfers,
+        ) == (
+            &read.number,
+            &read.hash,
+            &read.parent,
+            &read.spec_version,
+            &read.transfers,
+        )
+}
+
 impl Stored {
+    /// The block a record of a file of `format` holds.
+    fn read(format: u8, mut body: &[u8]) -> Option<Self> {
+        if format == FORMAT_REPLACING {
+            let (&kind, rest) = body.split_first()?;
+            if kind != UPGRADE_BLOCK {
+                return None;
+            }
+            body = rest;
+        }
+        Stored::decode(&mut body).ok()
+    }
+
     fn of(block: &Logged) -> Option<Self> {
         let transfers = block
             .transfers
@@ -499,6 +551,8 @@ pub struct Log {
     held_back: bool,
     floor: Option<u64>,
     notes: Vec<String>,
+    /// A fault found while the log was filled, which stops the reader.
+    failed: Option<Fault>,
 }
 
 impl Log {
@@ -529,6 +583,7 @@ impl Log {
                 .ok()
                 .and_then(|text| text.trim().parse().ok()),
             notes: Vec::new(),
+            failed: None,
         };
         let mut sequences = Vec::new();
         for entry in fs::read_dir(dir)? {
@@ -569,7 +624,8 @@ impl Log {
             }
             return self.set_aside(&name, BAD_RECORD);
         };
-        if head[..4] != MAGIC[..] || head[4] != FORMAT {
+        let format = head[4];
+        if head[..4] != MAGIC[..] || !(format == FORMAT || format == FORMAT_REPLACING) {
             return self.set_aside(&name, "is of another format");
         }
         let mut tip: Hash = [0; 32];
@@ -581,7 +637,7 @@ impl Log {
         while !rest.is_empty() {
             match record(rest, &tip) {
                 Found::Record(body, stated, length) => {
-                    let Ok(stored) = Stored::decode(&mut &body[..]) else {
+                    let Some(stored) = Stored::read(format, body) else {
                         return self.set_aside(&name, BAD_RECORD);
                     };
                     records.push((stored, offset as u32, stated));
@@ -614,6 +670,10 @@ impl Log {
         let count = records.len() as u64;
         for (stored, at, stated) in records {
             match self.by_number.get(stored.number) {
+                Some(held) if format == FORMAT_REPLACING && held.hash == stored.hash => {
+                    self.last = Some((stored.number, stored.hash, stated));
+                    self.replace_entry(&stored, held, sequence, at, false)?;
+                }
                 Some(held) if held.hash != stored.hash => {
                     return Err(Fault::Conflict(stored.number));
                 }
@@ -631,7 +691,7 @@ impl Log {
             }
         }
         self.tip = tip;
-        if newest {
+        if newest && format == FORMAT {
             self.current = Some(Current {
                 sequence,
                 file,
@@ -777,9 +837,107 @@ impl Log {
         std::mem::take(&mut self.notes)
     }
 
-    /// Keeps `block`, a re-read of the block that ran under the runtime before its upgrade, in place of its record.
-    pub fn replace_upgrade(&mut self, _block: &Logged) -> Result<(), Fault> {
+    /// Keeps `block`, the block that applied a runtime upgrade read again with the runtime that ran it, in place of its
+    /// record, in a file of the second format: the record it replaces is not touched.
+    pub fn replace_upgrade(&mut self, block: &Logged) -> Result<(), Fault> {
+        let n = block.number;
+        let stored = Stored::of(block)
+            .ok_or_else(|| Fault::Io(format!("block {n} has a hash that isn't one")))?;
+        let Some(held) = self.by_number.get(n).filter(|at| at.hash == stored.hash) else {
+            return Err(Fault::Conflict(n));
+        };
+        self.roll_as(FORMAT_REPLACING)?;
+        let mut body = vec![UPGRADE_BLOCK];
+        body.extend(stored.encode());
+        let (sequence, offset) = self.write(&body)?;
+        self.last = Some((n, stored.hash, self.tip));
+        // Appends go on in a file of the first format.
+        self.sync()?;
+        self.current = None;
+        self.replace_entry(&stored, held, sequence, offset, true)?;
         Ok(())
+    }
+
+    /// Points the entry of `stored`'s block, held at `was`, to another record of it.
+    fn replace_entry(
+        &mut self,
+        stored: &Stored,
+        was: At,
+        file: u32,
+        offset: u32,
+        joined: bool,
+    ) -> Result<(), Fault> {
+        let n = stored.number;
+        for hash in self.stored(n, was)?.transactions() {
+            self.by_transaction.remove(&(start(&hash), n));
+        }
+        for hash in stored.transactions() {
+            self.by_transaction.insert((start(&hash), n));
+        }
+        if let Some(at) = self.by_number.get_mut(n) {
+            *at = At {
+                hash: stored.hash,
+                file,
+                offset,
+                joined,
+            };
+        }
+        self.unjoined = self.unjoined + u64::from(!joined) - u64::from(!was.joined);
+        if let Some(held) = self.files.back_mut() {
+            held.highest = held.highest.max(n);
+        }
+        Ok(())
+    }
+
+    /// The hash of block `number`, if held.
+    pub fn hash_of(&self, number: u64) -> Option<String> {
+        self.by_number.get(number).map(|at| hex(&at.hash))
+    }
+
+    /// The blocks that are joined and whose block below, at or above the floor, is not: lowest first. Each is where
+    /// there is work to do below.
+    pub fn frontiers(&self) -> Vec<u64> {
+        let Some(floor) = self.floor() else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        let mut before: Option<(u64, bool)> = None;
+        for (n, at) in self.by_number.iter() {
+            if at.joined && n > floor && before != Some((n - 1, true)) {
+                out.push(n);
+            }
+            before = Some((n, at.joined));
+        }
+        out
+    }
+
+    /// The lowest and highest blocks from the floor up that are missing or not joined.
+    pub fn lacking(&self) -> Option<(u64, u64)> {
+        if !self.has_gap() {
+            return None;
+        }
+        let floor = self.floor()?;
+        let mut next = floor;
+        let mut found: Option<(u64, u64)> = None;
+        for (n, at) in self.by_number.iter().filter(|(n, _)| *n >= floor) {
+            let first = (n > next).then_some((next, n - 1));
+            let second = (!at.joined).then_some((n, n));
+            for (low, high) in first.into_iter().chain(second) {
+                found = Some(found.map_or((low, high), |(a, b)| (a.min(low), b.max(high))));
+            }
+            next = n.saturating_add(1);
+        }
+        found
+    }
+
+    /// Records a fault met while filling the log, which stops the reader.
+    pub fn fail(&mut self, fault: Fault) {
+        self.failed.get_or_insert(fault);
+    }
+
+    /// The fault met while filling the log, if there was one.
+    pub fn failed(&self) -> Option<&Fault> {
+        self.failed.as_ref()
     }
 
     /// The highest block held.
@@ -854,14 +1012,19 @@ impl Log {
         Ok((body, digest))
     }
 
+    fn format_of(&self, sequence: u32) -> Result<u8, Fault> {
+        let mut head = [0; 5];
+        File::open(self.dir.join(file_name(sequence)))?.read_exact(&mut head)?;
+        Ok(head[4])
+    }
+
     fn digest_of(&self, at: At) -> io::Result<Hash> {
         self.body_and_digest(at).map(|(_, digest)| digest)
     }
 
     fn stored(&self, number: u64, at: At) -> Result<Stored, Fault> {
         let (body, _) = self.body_and_digest(at)?;
-        Stored::decode(&mut &body[..])
-            .ok()
+        Stored::read(self.format_of(at.file)?, &body)
             .filter(|stored| stored.number == number && stored.hash == at.hash)
             .ok_or(Fault::Conflict(number))
     }
@@ -944,7 +1107,7 @@ impl Log {
             if at.hash != stored.hash {
                 return Err(Fault::NotOnChain(n));
             }
-            if self.block(n)?.as_ref() != Some(block) {
+            if !self.block(n)?.is_some_and(|held| same(&held, block)) {
                 return Err(Fault::Conflict(n));
             }
             self.join(n);
@@ -958,13 +1121,28 @@ impl Log {
         {
             self.roll()?;
         }
-        let body = stored.encode();
-        let next = digest(&self.tip, &body);
+        let (sequence, offset) = self.write(&stored.encode())?;
+        self.last = Some((n, stored.hash, self.tip));
+        self.index(&stored, sequence, offset, true);
+        // The block is written: only a fault that stops the reader is this append's.
+        match self.prune() {
+            Err(fault) if fault.label().is_some() => Err(fault),
+            Err(fault) => {
+                self.notes.push(format!("block log: not pruned: {fault}"));
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
+    }
+
+    /// Writes a record of `body` at the end of the current file, and gives where it went.
+    fn write(&mut self, body: &[u8]) -> Result<(u32, u32), Fault> {
+        let next = digest(&self.tip, body);
         let length = body.len() as u32;
         let mut bytes = Vec::with_capacity(AROUND + body.len());
         bytes.extend_from_slice(&length.to_le_bytes());
         bytes.extend_from_slice(&(!length).to_le_bytes());
-        bytes.extend_from_slice(&body);
+        bytes.extend_from_slice(body);
         bytes.extend_from_slice(&next);
         let current = self
             .current
@@ -981,35 +1159,30 @@ impl Log {
             }
             return Err(e.into());
         }
-        let (sequence, offset) = (current.sequence, current.length as u32);
+        let at = (current.sequence, current.length as u32);
         current.length += bytes.len() as u64;
         current.records += 1;
         self.tip = next;
-        self.last = Some((n, stored.hash, next));
         self.unsynced = true;
         if let Some(held) = self.files.back_mut() {
             held.ends = next;
         }
-        self.index(&stored, sequence, offset, true);
-        // The block is written: only a fault that stops the reader is this append's.
-        match self.prune() {
-            Err(fault) if fault.label().is_some() => Err(fault),
-            Err(fault) => {
-                self.notes.push(format!("block log: not pruned: {fault}"));
-                Ok(())
-            }
-            Ok(()) => Ok(()),
-        }
+        Ok(at)
     }
 
     /// Syncs the file being appended to, and starts the next.
     fn roll(&mut self) -> Result<(), Fault> {
+        self.roll_as(FORMAT)
+    }
+
+    /// [`roll`](Self::roll) with a file of `format`.
+    fn roll_as(&mut self, format: u8) -> Result<(), Fault> {
         self.sync()?;
         let sequence = self.next_sequence;
         let path = self.dir.join(file_name(sequence));
         let mut file = private().create_new(true).open(&path)?;
         let mut head = MAGIC.to_vec();
-        head.push(FORMAT);
+        head.push(format);
         head.extend_from_slice(&self.tip);
         let written = file
             .write_all(&head)

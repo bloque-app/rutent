@@ -251,13 +251,7 @@ impl Rig {
         std::fs::read_dir(&self.dir.0)
             .unwrap()
             .map(|e| e.unwrap().path())
-            .filter(|p| {
-                p.file_name()
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .starts_with("gap-")
-            })
+            .filter(|p| p.file_name().unwrap().to_str().unwrap().starts_with("gap-"))
             .collect()
     }
 }
@@ -331,7 +325,10 @@ fn refused_then_filled(method: &'static str, mut tamper: impl FnMut(&mut Value) 
     }));
     assert!(rig.run(&mut archive, 200), "{method}");
     assert_eq!(rig.block(4), Some(logged(&archive.chain, 4)), "{method}");
-    assert!(archive.source == 1, "{method}: the first source is not trusted");
+    assert!(
+        archive.source == 1,
+        "{method}: the first source is not trusted"
+    );
 }
 
 // verifies: DEC-28
@@ -396,7 +393,8 @@ fn a_proof_without_the_events_leaves_the_block_unread_proven_absent_or_missing_a
             }
         }));
         rig.run(&mut archive, 20);
-        assert_eq!(rig.joined(1..=6), [1, 2, 3, 6], "{proof_of}: block 4 unread");
+        // Block 3's record holds the runtime its child ran, so it waits on block 4's proof too.
+        assert_eq!(rig.joined(1..=6), [1, 2, 6], "{proof_of}: block 4 unread");
         archive.tamper = None;
         rig.now += Duration::from_secs(700);
         assert!(rig.run(&mut archive, 100));
@@ -414,9 +412,7 @@ fn a_gap_across_an_upgrade_is_decoded_with_both_layouts() {
     rig.hold(&chain, [1, 8]);
     let mut archive = Source::new(chain);
     assert!(rig.run(&mut archive, 100));
-    let spec: Vec<_> = (2..8)
-        .map(|n| rig.block(n).unwrap().spec_version)
-        .collect();
+    let spec: Vec<_> = (2..8).map(|n| rig.block(n).unwrap().spec_version).collect();
     // Each record holds the runtime of the code after its block, which the child's `LastRuntimeUpgrade` names.
     assert_eq!(spec, [PREVIOUS, PREVIOUS, SPEC, SPEC, SPEC, SPEC]);
 }
@@ -455,17 +451,21 @@ fn pass_two_refuses_a_body_or_a_proof_that_does_not_match_the_roots_pass_one_kep
             if call.method == method && about == Some(json!(bad)) {
                 // Another block's, true of that block.
                 if method == "chain_getBlock" {
-                    value["block"]["extrinsics"] = json!(
-                        other.extrinsics.iter().map(|e| hex(e)).collect::<Vec<_>>()
-                    );
+                    value["block"]["extrinsics"] =
+                        json!(other.extrinsics.iter().map(|e| hex(e)).collect::<Vec<_>>());
                 } else {
-                    value["proof"] =
-                        json!(other.proof.iter().map(|n| hex(n)).collect::<Vec<_>>());
+                    value["proof"] = json!(other.proof.iter().map(|n| hex(n)).collect::<Vec<_>>());
                 }
             }
         }));
         rig.run(&mut archive, 30);
-        assert_eq!(rig.joined(1..=6), [1, 2, 3, 6], "{method}");
+        // Block 3's record holds the runtime its child ran: it waits on block 4's proof, not on its body.
+        let read: &[u64] = if method == "chain_getBlock" {
+            &[1, 2, 3, 6]
+        } else {
+            &[1, 2, 6]
+        };
+        assert_eq!(rig.joined(1..=6), read, "{method}");
     }
 }
 
@@ -518,7 +518,10 @@ fn a_fork_under_the_gap_stops_the_reader() {
         Step::Stopped(fault) => Some(fault),
         _ => None,
     });
-    assert_eq!(stopped.as_ref().and_then(Fault::label), Some("log_not_on_chain"));
+    assert_eq!(
+        stopped.as_ref().and_then(Fault::label),
+        Some("log_not_on_chain")
+    );
 }
 
 // verifies: DEC-28
@@ -595,7 +598,10 @@ fn a_held_block_beyond_a_break_with_other_contents_is_read_again_and_stops_the_r
         Step::Stopped(fault) => Some(fault),
         _ => None,
     });
-    assert_eq!(stopped.as_ref().and_then(Fault::label), Some("log_conflict"));
+    assert_eq!(
+        stopped.as_ref().and_then(Fault::label),
+        Some("log_conflict")
+    );
     assert!(!rig.log.lock().unwrap().is_joined(4), "never joined");
 }
 
@@ -614,7 +620,10 @@ fn a_sealed_block_is_not_read_again() {
     assert_eq!(rig.joined(1..=12).len(), 12);
     for n in 1..=7 {
         let hash = Value::String(archive.chain.at(n).hash.clone()).to_string();
-        assert!(!archive.asked.contains_key(&("chain_getHeader", hash)), "{n}");
+        assert!(
+            !archive.asked.contains_key(&("chain_getHeader", hash)),
+            "{n}"
+        );
     }
 }
 
@@ -760,13 +769,18 @@ fn a_difference_at_an_upgrade_block_is_a_replacement_record_and_the_reader_goes_
     assert!(rig.run(&mut archive, 100), "no stop");
     let notes = rig.filler.take_notes();
     assert!(
-        notes.iter().any(|n| n.contains("block 4") && n.contains("upgrade")),
+        notes
+            .iter()
+            .any(|n| n.contains("block 4") && n.contains("upgrade")),
         "{notes:?}"
     );
     assert_eq!(rig.joined(1..=6).len(), 6);
     assert_eq!(rig.block(4), Some(logged(&archive.chain, 4)));
     // Only a new file of the second format holds the replacement.
-    assert_eq!(std::fs::read(rig.dir.0.join("blocks-00000000.log")).unwrap(), first);
+    assert_eq!(
+        std::fs::read(rig.dir.0.join("blocks-00000000.log")).unwrap(),
+        first
+    );
     let second = std::fs::read(rig.dir.0.join("blocks-00000001.log")).unwrap();
     assert_eq!(&second[..5], b"RKBL\x02");
     // It is the one taken on load, and appends go on in the first format.
@@ -790,7 +804,10 @@ fn the_same_difference_at_any_other_block_stops_the_reader() {
         Step::Stopped(fault) => Some(fault),
         _ => None,
     });
-    assert_eq!(stopped.as_ref().and_then(Fault::label), Some("log_conflict"));
+    assert_eq!(
+        stopped.as_ref().and_then(Fault::label),
+        Some("log_conflict")
+    );
 }
 
 // The walk.
@@ -852,7 +869,7 @@ fn the_block_that_applies_an_upgrade_is_decoded_with_the_runtime_that_ran_it() {
     window.refresh(&mut Walk(chain, 6)).unwrap();
     drop(window);
     let log = Log::open(&dir.0).unwrap();
-    assert_eq!(log.runs(), [(1, 6)]);
+    assert_eq!(log.runs(), [(0, 6)]);
     assert_eq!(log.block(4).unwrap().unwrap().spec_version, SPEC);
     assert_eq!(log.block(3).unwrap().unwrap().spec_version, PREVIOUS);
 }

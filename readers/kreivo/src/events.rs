@@ -28,6 +28,8 @@
 
 use blake2_rfc::blake2b::blake2b;
 use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
+use std::collections::BTreeSet;
+
 use parity_scale_codec::{Compact, Decode};
 use rutent_contracts::router_api::{Amount, Id};
 use scale_info::{PortableRegistry, TypeDef, TypeDefPrimitive};
@@ -277,6 +279,45 @@ impl Layout {
         scale_value::scale::encode_as_type(error, error.context, &self.registry, &mut out)
             .map_err(|e| Error::Events(format!("{e}")))?;
         Ok(out)
+    }
+
+    /// Whether the events alone say the block's record holds nothing of its body: every extrinsic up to the last with
+    /// an outcome succeeded and is of the mandatory class, and none moved an asset. Where they don't say so, or don't
+    /// read, the body is needed.
+    pub fn needs_no_body(&self, events: &[u8]) -> bool {
+        let mut cursor = events;
+        let Ok(records) =
+            scale_value::scale::decode_as_type(&mut cursor, self.events, &self.registry)
+        else {
+            return false;
+        };
+        let ValueDef::Composite(Composite::Unnamed(records)) = records.value else {
+            return false;
+        };
+        let mut named = BTreeSet::new();
+        let mut done = BTreeSet::new();
+        for record in &records {
+            let Some(ValueDef::Variant(phase)) = field(record, "phase").map(|p| &p.value) else {
+                return false;
+            };
+            if phase.name != "ApplyExtrinsic" {
+                continue;
+            }
+            let (Some(extrinsic), Some(event)) =
+                (first_u128(&phase.values), field(record, "event"))
+            else {
+                return false;
+            };
+            named.insert(extrinsic);
+            if is_system_event(event, "ExtrinsicSuccess") && class_of(event) == Class::Mandatory {
+                done.insert(extrinsic);
+            }
+            if is_system_event(event, "ExtrinsicFailed") || asset_event_of(event).is_some() {
+                return false;
+            }
+        }
+        let count = named.len() as u128;
+        count > 0 && named.last() == Some(&(count - 1)) && done == named
     }
 
     /// [`transfers`](Self::transfers), with the block's kept extrinsics and their outcomes.

@@ -45,30 +45,74 @@ pub trait Archive {
     fn distrust(&mut self) {}
 }
 
-/// How many requests are in flight, slowed by slow answers.
+/// An answer slower than this counts towards dropping to one request at a time.
+const SLOW: Duration = Duration::from_secs(1);
+/// An answer faster than this counts towards allowing one more.
+const FAST: Duration = Duration::from_millis(500);
+/// Slow answers in a row that drop the requests in flight to one.
+const SLOW_IN_A_ROW: u32 = 5;
+/// Fast answers for each request more in flight.
+const FAST_PER_STEP: u32 = 20;
+/// How long the source is left alone once it is slow.
+const PAUSE: Duration = Duration::from_secs(30);
+
+/// How many requests are in flight. Other readers share an archive source, so slow answers drop it to one at a time,
+/// with a pause, and it climbs back one step at a time.
 #[derive(Debug, Clone)]
 pub struct Pacer {
     max: usize,
+    limit: usize,
+    slow: u32,
+    fast: u32,
+    paused_until: Option<Instant>,
 }
 
 impl Pacer {
-    /// At most `max` in flight.
+    /// At most `max` in flight, [`MAX_IN_FLIGHT`] at most.
     pub fn new(max: usize) -> Self {
+        let max = max.clamp(1, MAX_IN_FLIGHT);
         Pacer {
-            max: max.clamp(1, MAX_IN_FLIGHT),
+            max,
+            limit: max,
+            slow: 0,
+            fast: 0,
+            paused_until: None,
         }
     }
 
     /// The requests that may be in flight now.
     pub fn limit(&self) -> usize {
-        self.max
+        self.limit
     }
 
-    /// Takes the time one answer took.
-    pub fn record(&mut self, _took: Duration, _now: Instant) {}
+    /// Takes the time one answer took, the answer having come at `now`.
+    pub fn record(&mut self, took: Duration, now: Instant) {
+        if took > SLOW {
+            self.fast = 0;
+            self.slow += 1;
+            if self.slow >= SLOW_IN_A_ROW {
+                self.slow = 0;
+                self.limit = 1;
+                self.paused_until = Some(now + PAUSE);
+            }
+            return;
+        }
+        self.slow = 0;
+        if took >= FAST {
+            self.fast = 0;
+            return;
+        }
+        self.fast += 1;
+        if self.fast >= FAST_PER_STEP {
+            self.fast = 0;
+            self.limit = (self.limit + 1).min(self.max);
+        }
+    }
 
     /// How much longer the source is left alone.
-    pub fn paused(&self, _now: Instant) -> Option<Duration> {
-        None
+    pub fn paused(&self, now: Instant) -> Option<Duration> {
+        self.paused_until
+            .map(|until| until.saturating_duration_since(now))
+            .filter(|left| !left.is_zero())
     }
 }

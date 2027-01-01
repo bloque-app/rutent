@@ -212,7 +212,10 @@ impl Chain {
                 Content::Inherent => {}
                 Content::Signed => {
                     extrinsics.push(extrinsic(0x84, number));
-                    events.push(record(1, transferred(1, 2, 1000 + u128::from(number + u64::from(b)))));
+                    events.push(record(
+                        1,
+                        transferred(1, 2, 1000 + u128::from(number + u64::from(b))),
+                    ));
                     events.push(record(1, success(NORMAL)));
                 }
                 Content::MandatoryTransfer => {

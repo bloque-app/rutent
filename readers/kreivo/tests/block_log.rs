@@ -1412,5 +1412,8 @@ fn a_clean_stop_saves_the_logs_top_and_the_reader_exits() {
     }
     assert!(reader.served.is_finished(), "the reader exits");
     let state = std::fs::read_to_string(dir.0.join(STATE_FILE)).unwrap_or_default();
-    assert!(state.contains("log_top"), "the log's top is saved: {state:?}");
+    assert!(
+        state.contains("log_top"),
+        "the log's top is saved: {state:?}"
+    );
 }

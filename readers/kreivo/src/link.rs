@@ -10,7 +10,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
@@ -111,6 +111,8 @@ pub struct Link {
     output: Mutex<Output>,
     next_call: AtomicU64,
     shared: Mutex<Shared>,
+    /// Set once the host asks the reader to stop.
+    stopping: AtomicBool,
 }
 
 #[derive(Default)]
@@ -128,7 +130,13 @@ impl Link {
             output: Mutex::new(Box::new(output)),
             next_call: AtomicU64::new(1),
             shared: Mutex::new(Shared::default()),
+            stopping: AtomicBool::new(false),
         })
+    }
+
+    /// Whether the host has asked the reader to stop: it saves and exits, with the wire still open.
+    pub fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
     }
 
     /// Writes one frame. An error is the host's end of the wire gone: the reader has nothing left to serve.
@@ -302,9 +310,9 @@ impl Link {
             },
             // A second Start is not on this wire: ignore it.
             ToReader::Start { .. } | ToReader::Rpc { .. } => {}
-            // The host's clean shutdown (`T-031-02`): this reader doesn't act on it yet, so the host waits out its bound
-            // and kills it, as it always did. Saving the state on it is the reader's own next step.
-            ToReader::Stop => {}
+            // The host's clean shutdown (`T-031-02`): the serving loop saves the state and exits, while the host holds
+            // the wire open.
+            ToReader::Stop => self.stopping.store(true, Ordering::Release),
         }
     }
 

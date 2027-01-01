@@ -45,6 +45,9 @@ pub const SAVE_EVERY: Duration = Duration::from_secs(3600);
 /// 1 s an idle refresh may run, so what it reads outpaces the chain at a light client's pace of a few blocks a second.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(8);
 
+/// The longest the serving loop waits before it looks for the host's stop.
+const STOP_POLL: Duration = Duration::from_millis(100);
+
 /// How often a reader stopped by its log of blocks says so again.
 pub const REMIND_EVERY: Duration = Duration::from_secs(600);
 
@@ -461,7 +464,11 @@ fn serve_inner<N: Node>(
         let wait = next_save
             .min(next_refresh)
             .min(next_reminder)
-            .saturating_duration_since(Instant::now());
+            .saturating_duration_since(Instant::now())
+            .min(STOP_POLL);
+        if link.stopping() {
+            break;
+        }
         match asked.recv_timeout(wait) {
             Ok(question) => {
                 // A reader its log stopped answers every question unreadable, its network's rules among them.
@@ -496,6 +503,9 @@ fn serve_inner<N: Node>(
                     if let Some((_, line)) = chain.as_ref().and_then(Chain::stopped) {
                         link.log(line.to_owned());
                     }
+                    if let Some(line) = chain.as_ref().and_then(Chain::gap_line) {
+                        link.log(line);
+                    }
                     next_reminder = Instant::now() + settings.remind_every;
                 }
                 if Instant::now() >= next_refresh {
@@ -521,12 +531,18 @@ fn serve_inner<N: Node>(
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    // No save here: the host's end of the wire is closed, and only the host can seal a state. A save on a clean
-    // shutdown needs a stop frame from the host that leaves the wire open until the reader exits; until the host has
-    // one, the peers lost are those of at most the last interval.
+    // On the host's stop the wire is still open, so the state, the log's top with it, is saved and sealed; where the
+    // host's end is closed instead, nothing can be sealed, and what is lost is at most the last interval.
+    if link.stopping() {
+        let mark = chain.as_ref().and_then(Chain::mark);
+        save(&link, node.as_mut(), settings, &standing, mark.as_ref());
+    }
     drop(node);
-    for thread in reading {
-        let _ = thread.join();
+    // After a stop the host ends the wire only once the reader has exited, so there is nothing to wait for.
+    if !link.stopping() {
+        for thread in reading {
+            let _ = thread.join();
+        }
     }
     Ok(())
 }
