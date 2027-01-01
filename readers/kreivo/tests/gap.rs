@@ -191,7 +191,8 @@ impl Archive for Source {
             tamper(call, value);
         }
         if let Some((from, many, why)) = self.refused
-            && (from..from + many).contains(&self.sent)
+            && self.sent >= from
+            && self.sent - from < many
         {
             result = Err(why.to_owned());
         }
@@ -772,6 +773,66 @@ fn a_call_the_host_refuses_for_now_skips_no_block_and_changes_no_source() {
         assert_eq!(archive.source, 0, "{why}");
         assert_eq!(rig.joined(1..=100).len(), 100, "{why}");
     }
+}
+
+/// A chain of `head` blocks that all need their body, and a source that takes over a second for every answer.
+fn slow_bodies(head: u64) -> (Chain, Source) {
+    let chain = || Chain::with(head, |_| Content::Signed, |_| SPEC, |_| 0);
+    let mut archive = Source::new(chain());
+    archive.took = Duration::from_millis(1100);
+    (chain(), archive)
+}
+
+/// Runs `rig` with one request in flight to the end, and checks blocks 1 to `head` are joined and no proof was asked
+/// twice.
+fn filled_under_the_pause(rig: &mut Rig, archive: &mut Source, head: u64) {
+    rig.filler = Filler::new(layouts(), 1);
+    let done = rig.run(archive, 300);
+    let joined = rig.joined(1..=head);
+    assert!(done && joined.len() as u64 == head, "joined {joined:?}");
+    assert_eq!(archive.repeated("state_getReadProof"), Vec::<String>::new());
+}
+
+// verifies: DEC-28
+#[test]
+fn a_source_slow_at_every_answer_still_fills_a_gap_of_blocks_that_need_bodies() {
+    let (chain, mut archive) = slow_bodies(32);
+    let mut rig = Rig::new();
+    rig.hold(&chain, [1, 32]);
+    filled_under_the_pause(&mut rig, &mut archive, 32);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_source_slow_at_every_answer_still_proves_held_blocks_that_need_bodies() {
+    let (chain, mut archive) = slow_bodies(31);
+    let mut rig = Rig::new();
+    rig.hold(&chain, 1..=31);
+    rig.restart();
+    rig.hold(&chain, [31]);
+    filled_under_the_pause(&mut rig, &mut archive, 31);
+}
+
+/// The requests in flight after a source that gives every call `no_answer`, each after `took`.
+fn in_flight_after_no_answer(took: Duration) -> usize {
+    let (mut rig, mut archive) = gap(200);
+    archive.took = took;
+    archive.refused = Some((0, usize::MAX, "no_answer"));
+    rig.run(&mut archive, 20);
+    assert!(archive.events.len() >= 10, "five calls at least");
+    rig.filler.in_flight()
+}
+
+// verifies: DEC-28
+#[test]
+fn a_call_that_times_out_counts_as_a_slow_answer() {
+    assert_eq!(in_flight_after_no_answer(Duration::from_millis(1100)), 1);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_call_refused_at_once_counts_neither_way() {
+    assert_eq!(in_flight_after_no_answer(Duration::from_millis(50)), 8);
 }
 
 // verifies: DEC-28
