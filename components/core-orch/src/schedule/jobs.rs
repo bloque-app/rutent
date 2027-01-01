@@ -419,6 +419,14 @@ impl<'p> Jobs<'p> {
         }
     }
 
+    /// [`Jobs::tell_overdue`] for each segment Core follows of `order`: for a part declared stuck on a route Core can't
+    /// name, whose segments it can't single out. A grading holding nothing of one raises nothing for it.
+    pub(super) fn tell_overdue_of(&mut self, order: &Id, core: &Actor) {
+        for segment in segments_of(&*self.ports, order) {
+            self.tell_overdue(order, &segment, core);
+        }
+    }
+
     /// Tells the grading that `segment` of `order` is past its time, and has it raise what it held for that
     /// (`REQ-ORD-29`, `REQ-ORD-33`). A raise whose record the log can't take is recorded on a later raise.
     fn tell_overdue(&mut self, order: &Id, segment: &Id, core: &Actor) {

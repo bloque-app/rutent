@@ -2507,7 +2507,7 @@ pub enum Difference {
     /// `REQ-ORD-39`): the source node has no holding account in force, or no transfer of the asset and exact amount from
     /// it is read in the reported transaction. Advisory: it moves nothing, takes no input and never fails the segment, which
     /// waits (ADR-0009). A missing holding account is raised at once; no matching transfer only once the stuck watch
-    /// declares the segment past its time, since a transaction not read yet looks the same. Raised once per segment and
+    /// declares the segment past its time, since a reader may answer a transaction not read yet the same way. Raised once per segment and
     /// reason, including across a restart; it cites the segment's result. Several matching transfers are an
     /// [`Difference::AmbiguousMovement`].
     RailDepositNotTied {

@@ -43,8 +43,8 @@
 //!   node the value leaves has a holding account in force, which the question names as the sender, and the reported
 //!   transaction holds exactly one transfer of the asset and amount from it; otherwise the deposit waits. The operator is
 //!   told at once of a missing holding account or of several transfers, and of none once the stuck watch finds the
-//!   segment past its time, since a transaction not read yet answers as one holding none. It rests on the transaction
-//!   the provider reported.
+//!   segment past its time, since an EVM reader answers a transaction it has not read yet as one holding none. A read
+//!   that fails holds and releases nothing. It rests on the transaction the provider reported.
 //! - **One movement, one segment** (`REQ-ORD-38`). Each public record names its movement, so the log refuses a second
 //!   segment relying on one (`movement-evidences-one-segment`), and [`Closing`], which keeps across orders which
 //!   segment each movement evidences, is rebuilt from the log after a restart ([`Closing::recorded`]). The movement a
@@ -1156,6 +1156,10 @@ impl Evidenced<'_> {
             // A final deposit into a private rail closes only on a transfer from the source node's holding account:
             // with none in force Core knows no sender, asks no question and closes on nothing.
             if into_private_rail && matching.from.is_none() {
+                // What an earlier read held is for a transfer from an account no longer in force: one reason is told.
+                self.closing
+                    .unraised
+                    .release(settled.order, settled.segment);
                 self.closing.unraised.rail(
                     (settled.order.clone(), settled.segment.clone()),
                     id(&network)?,
@@ -1248,10 +1252,10 @@ impl Evidenced<'_> {
             movement = None;
             tied_to = None;
         }
-        // No transfer of the asset and exact amount from the source account read in the reported transaction. A reader
-        // answers the same of a transaction it has not read yet, so nothing is raised now: it is held, and the operator
-        // is told once the stuck watch finds the segment past its time. Several are the reader's ambiguous answer,
-        // raised above.
+        // No transfer of the asset and exact amount from the source account read in the reported transaction. An EVM
+        // reader answers the same of a transaction it has not read yet, so nothing is raised now: it is held, and the
+        // operator is told once the stuck watch finds the segment past its time. Several are the reader's ambiguous
+        // answer, raised above.
         if into_private_rail && let Some(side) = side {
             let unmatched = movement.is_none()
                 && !shared
