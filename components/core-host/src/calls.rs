@@ -48,10 +48,10 @@ use rutent_core_audit::measures::trail::{Handed, TrailRequest, hand_trail};
 use rutent_core_orch::erasure::{Erasure, erase_statement};
 use rutent_core_orch::restored::{Release, release_held};
 use rutent_core_orch::rounds::Fresh as _;
-use rutent_core_orch::schedule::{ReportNamed, confirm_reported_outcome};
-use rutent_core_orch::segments::Promotion;
+use rutent_core_orch::schedule::{Ports as _, ReportNamed, confirm_reported_outcome};
 use rutent_core_orch::segments::lifecycle::{Judged, ReleaseAsked, ReleaseChange};
 use rutent_core_orch::segments::roll_back::RollBackAsked;
+use rutent_core_orch::segments::{Promotion, REFUSED_REPEAT};
 use rutent_core_orch::settings::{SettingAsked, Targets};
 use rutent_core_orch::snapshot::Clock as _;
 use rutent_core_orch::stuck::{
@@ -347,10 +347,11 @@ fn confirmation_line(
     segment: &Id,
     version: u64,
     came_to: &Value,
-    _warning: Option<&str>,
+    warning: Option<&str>,
 ) -> String {
+    let warning = warning.map_or_else(String::new, |w| format!(" (warning: {w})"));
     format!(
-        "rutent-core-host: confirm_segment_outcome by {login}: report version {version} of segment {} of order {}: {came_to}",
+        "rutent-core-host: confirm_segment_outcome by {login}: report version {version} of segment {} of order {}: {came_to}{warning}",
         segment.as_str(),
         order.as_str()
     )
@@ -788,6 +789,11 @@ impl CoreHost {
             version: report.version,
             evidence: &report.evidence,
         };
+        // Read before the confirmation, which ends what is held of the segment where it is taken.
+        let warning = Due(self)
+            .segments()
+            .rests_on_a_refusal(&order, &segment, &report.evidence)
+            .then_some(REFUSED_REPEAT);
         let confirmed =
             confirm_reported_outcome(&mut Due(self), &order, &segment, caller, named, &statement);
         let answered = match &confirmed {
@@ -796,7 +802,7 @@ impl CoreHost {
         };
         eprintln!(
             "{}",
-            confirmation_line(login, &order, &segment, report.version, &answered, None)
+            confirmation_line(login, &order, &segment, report.version, &answered, warning)
         );
         Ok(confirmed.map_or_else(|e| not_done(&e), |m| done(&moved_json(&m))))
     }

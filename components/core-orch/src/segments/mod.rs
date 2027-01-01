@@ -447,6 +447,10 @@ pub struct Late {
     pub receipt: Receipt,
     /// What it says of the move.
     pub says: Says,
+    /// Whether it is the move's own provider's refusal, final or lifting at a known time. It says nothing of what
+    /// became of the move ([`Says::Unknown`]), yet a report of the move as failed may rest on it, so that a move that
+    /// was really refused can still be closed by a second actor ([`REFUSED_REPEAT`]).
+    pub refused: bool,
 }
 
 /// What a late statement says of the move it is about.
@@ -454,10 +458,10 @@ pub struct Late {
 pub enum Says {
     /// The move's own provider's result, which counts and says settled.
     Settled,
-    /// The move's own provider's result, which counts and says failed or refused finally.
+    /// The move's own provider's result, which counts and says failed.
     Failed,
-    /// The move's own provider's result, which counts and says it doesn't know, waits on the person or refuses for
-    /// now.
+    /// The move's own provider's result, which counts and says it doesn't know, or refuses: an answer doesn't say
+    /// which run of the operation made it, and a refusal of a repeat says nothing of the original.
     Unknown,
     /// Another maker's: it bears out nothing of the move itself, and backs a confirmation only as another maker's.
     Nothing,
@@ -649,6 +653,18 @@ impl GradingOutcome {
     }
 }
 
+/// A later statement judged ([`Segments::judged_late`]).
+struct Judged {
+    /// What it says of the move.
+    says: Says,
+    /// [`Late::refused`].
+    refused: bool,
+    /// What it counted for, where it says settled.
+    counted: Option<Counted>,
+    /// Whether it is the reserve's own word about the part's withdrawal.
+    withdrawal: bool,
+}
+
 /// Why a late result didn't grade ([`Segments::grade_late`]).
 enum Ungraded {
     /// Core took no such result of the segment's own provider, or it doesn't say settled.
@@ -694,6 +710,8 @@ struct LateKept {
     receipt: Option<Receipt>,
     bytes: Vec<u8>,
     says: Says,
+    /// [`Late::refused`].
+    refused: bool,
     counted: Option<Counted>,
 }
 
@@ -3933,23 +3951,27 @@ impl Segments {
     ) -> bool {
         let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
         match self.judged_late(parts, live, segment, bytes) {
-            Ok((says, _, true)) => {
-                self.take_payer_instruction(live, &at, bytes, says != Says::Unknown);
+            Ok(Judged {
+                says,
+                refused,
+                withdrawal: true,
+                ..
+            }) => {
+                self.take_payer_instruction(live, &at, bytes, refused || says != Says::Unknown);
                 true
             }
             _ => false,
         }
     }
 
-    /// A later statement about `segment` of `live`'s order, judged ([`Segments::late_statement`]): what it says, what it
-    /// counted for, and whether it is the reserve's own word about the part's withdrawal. Nothing is recorded.
+    /// A later statement about `segment` of `live`'s order, judged ([`Segments::late_statement`]). Nothing is recorded.
     fn judged_late(
         &self,
         parts: &Parts<'_>,
         live: &Live<'_>,
         segment: &Id,
         bytes: &[u8],
-    ) -> Result<(Says, Option<Counted>, bool), LateRefused> {
+    ) -> Result<Judged, LateRefused> {
         if self.unknown_move(live.order, segment).is_none() {
             return Err(LateRefused::NotUnknown);
         }
@@ -3980,14 +4002,19 @@ impl Segments {
             None => return Err(LateRefused::Unreadable),
         }
         if body["maker"] != provider.as_str() {
-            return Ok((Says::Nothing, None, false));
+            return Ok(Judged {
+                says: Says::Nothing,
+                refused: false,
+                counted: None,
+                withdrawal: false,
+            });
         }
         let chosen = live.record.chosen().ok_or(LateRefused::NotCounted)?;
         let operation = &chosen.parts[live.at].operations[place];
         let cited = sign::cited(live.record, operation).ok_or(LateRefused::NotCounted)?;
         let withdrawal =
             place == 0 && operation.kind == rutent_contracts::router_api::OperationKind::Withdrawal;
-        let (says, counted) = match judge(
+        let (says, refused, counted) = match judge(
             parts.catalogue,
             (at_instant, &began),
             &provider,
@@ -4000,15 +4027,34 @@ impl Segments {
             },
             bytes,
         ) {
-            Ok(counted @ Counted::Succeeded { .. }) => (Says::Settled, Some(counted)),
-            Ok(Counted::Failed)
-            | Ok(Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_))) => {
-                (Says::Failed, None)
+            Ok(counted @ Counted::Succeeded { .. }) => (Says::Settled, false, Some(counted)),
+            Ok(Counted::Failed) => (Says::Failed, false, None),
+            // The provider may refuse only the repeat (a rate limit, a maintenance window), and its answer doesn't
+            // say which run made it: the original may have moved the value.
+            Ok(Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_))) => {
+                (Says::Unknown, true, None)
             }
-            Ok(_) => (Says::Unknown, None),
+            Ok(_) => (Says::Unknown, false, None),
             Err(_) => return Err(LateRefused::NotCounted),
         };
-        Ok((says, counted, withdrawal))
+        Ok(Judged {
+            says,
+            refused,
+            counted,
+            withdrawal,
+        })
+    }
+
+    /// Whether the statement kept at `receipt`, about the move of `segment` of `order` left unknown, is its provider's
+    /// refusal ([`Late::refused`]): what a confirmer of a report resting on it is told ([`REFUSED_REPEAT`]).
+    pub fn rests_on_a_refusal(&self, order: &Id, segment: &Id, receipt: &Receipt) -> bool {
+        let at = (order.as_str().to_owned(), segment.as_str().to_owned());
+        self.flights.get(&at).is_some_and(|flight| {
+            flight
+                .late
+                .values()
+                .any(|kept| kept.refused && kept.receipt.as_ref() == Some(receipt))
+        })
     }
 
     fn late_taken(
@@ -4019,7 +4065,12 @@ impl Segments {
         bytes: &[u8],
         kept: Option<&Receipt>,
     ) -> Result<Late, LateRefused> {
-        let (says, counted, withdrawal) = self.judged_late(parts, live, segment, bytes)?;
+        let Judged {
+            says,
+            refused,
+            counted,
+            withdrawal,
+        } = self.judged_late(parts, live, segment, bytes)?;
         let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
         let (provider, transaction) = {
             let flight = self.flights.get(&at).ok_or(LateRefused::NotUnknown)?;
@@ -4029,7 +4080,9 @@ impl Segments {
         // signature verified): it hands the payer the instruction it carries, or says the withdrawal ended and retires
         // the one held (provider-role 5.0.0).
         if withdrawal {
-            self.take_payer_instruction(live, &at, bytes, says != Says::Unknown);
+            // A final or lifting refusal retires the instruction held, whatever it says of the move: the payer is
+            // asked for nothing more.
+            self.take_payer_instruction(live, &at, bytes, refused || says != Says::Unknown);
         }
         let flight = self.flights.get_mut(&at).ok_or(LateRefused::NotUnknown)?;
         if !flight.late.contains_key(bytes)
@@ -4042,6 +4095,7 @@ impl Segments {
                     receipt: Some(kept.clone()),
                     bytes: bytes.to_vec(),
                     says,
+                    refused,
                     counted: counted.clone(),
                 },
             );
@@ -4075,6 +4129,7 @@ impl Segments {
                     receipt: None,
                     bytes: bytes.to_vec(),
                     says,
+                    refused,
                     counted,
                 },
             );
@@ -4090,7 +4145,11 @@ impl Segments {
             }
             (None, None) => return Err(LateRefused::NotUnknown),
         };
-        Ok(Late { receipt, says })
+        Ok(Late {
+            receipt,
+            says,
+            refused,
+        })
     }
 
     /// The late result the report named, as Core took it and judged it settled, and what grading it comes to
