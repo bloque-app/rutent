@@ -4877,3 +4877,247 @@ fn a_movement_another_order_took_backs_no_holder_for_the_second() {
     );
     assert_eq!(held[1], None, "the second order's segment keeps no holder");
 }
+
+/// The real reader adapter's rule on a stand-in's records (`closing::readers`, `T-031-09`): a question no reader
+/// can match by, with no reported transaction and not both addresses, is never asked. As a reader does with a reported
+/// transaction, it looks in that one only: the stand-in's movement is the one `HASH` made, and no other report finds
+/// it. Everything else is the stand-in's. It keeps each question Core put to it.
+struct AsTheAdapter<'a>(&'a Networks, RefCell<Vec<Matching>>);
+
+impl PublicRecords for AsTheAdapter<'_> {
+    fn rules(&self, network: &str) -> Result<Option<NetworkRules>, Unreadable> {
+        self.0.rules(network)
+    }
+
+    fn status(&self, network: &str, id: &MovementId) -> Result<Status, Unreadable> {
+        self.0.status(network, id)
+    }
+
+    fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable> {
+        self.1.borrow_mut().push(matching.clone());
+        if matching.asked().is_none() || matching.reported != Some(transaction_of(HASH)) {
+            return Ok(None);
+        }
+        self.0.movement(network, matching)
+    }
+
+    fn spelling(&self, network: &str, asset: &str) -> Result<Option<Id>, Unreadable> {
+        self.0.spelling(network, asset)
+    }
+}
+
+/// The public transaction a result made by [`naming_its_public_transaction`] reports under `hash`.
+fn transaction_of(hash: &str) -> rutent_contracts::provider_role::PublicTransaction {
+    rutent_contracts::provider_role::PublicTransaction {
+        hash: hash.to_owned(),
+        log_position: Some(0),
+    }
+}
+
+/// A route from `co-ach` through `polygon`, whose holding account the operator registered, to the private rail
+/// `bank-rail`: a withdrawal at `reserve-x`, then the part's final deposit at `reserve-wallet`, which declares the rail
+/// private and evidence of `grade`, takes 1000 from `polygon` and delivers 990, its charge 10.
+fn into_a_private_rail(grade: u8) -> (Vec<Operation>, Catalogue) {
+    let usdc = json!({ "id": "USDC", "decimals": 6 });
+    let route = route(Some(json!([
+        { "kind": "withdrawal", "provider": "reserve-x", "from": { "node": { "network": "co-ach" }, "asset": usdc },
+          "to": { "node": "polygon", "asset": usdc }, "amount_in": "1000", "fee": { "asset": "USDC", "amount": "0" },
+          "amount_out": "1000", "figures": ["f-1"] },
+        { "kind": "deposit", "provider": "reserve-wallet", "from": { "node": "polygon", "asset": usdc },
+          "to": { "node": { "network": "bank-rail" }, "asset": usdc }, "amount_in": "1000",
+          "fee": { "asset": "USDC", "amount": "10" }, "amount_out": "990", "figures": ["f-2"] },
+    ])));
+    let mut catalogue = catalogue(&[
+        ("reserve-x", "x-co", 3, &[]),
+        ("reserve-wallet", "wallet-co", grade, &["bank-rail"]),
+    ]);
+    catalogue.publish_operator_module("wallet-module").unwrap();
+    catalogue
+        .register_public_holding("polygon", "wallet-module", HOLDING)
+        .unwrap();
+    (route, catalogue)
+}
+
+/// The operator's grade 1 floor on `deposit`'s tuple.
+fn set_a_grade_one_floor(catalogue: &mut Catalogue, deposit: &Operation) {
+    catalogue.set_evidence_floor(
+        rutent_prov::catalogue::TupleKey {
+            category: Category::Reserve,
+            origin: rutent_prov::catalogue::Endpoint::from(&deposit.from.node),
+            destination: rutent_prov::catalogue::Endpoint::from(&deposit.to.node),
+            asset: deposit.from.asset.id.clone(),
+            to_asset: None,
+        },
+        EvidenceGrade::PublicRecord,
+    );
+}
+
+/// Grades `route`'s two segments through [`AsTheAdapter`], the deposit's result reporting `reported` as its public
+/// transaction, with its movement on `polygon` made by `HASH`: what the deposit's grading answers, and the question
+/// Core asked for its movement.
+fn grade_into_the_rail(
+    route: &[Operation],
+    catalogue: &Catalogue,
+    reported: Option<&str>,
+) -> (Graded, Matching) {
+    let mut nets = Networks::default();
+    nets.moved("co-ach", "tx-w", "ach-9", "polygon-holding", "USDC", "1000");
+    nets.moved("polygon", "tx-d", "poly-9", "bank-rail-in", "USDC", "1000");
+    let books = Kept::default();
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        route,
+        end("bank-rail", "acct-9", ("USDC", 6), "990"),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let bytes = |kind, provider, tx, amount_out, fee| {
+        result(
+            kind,
+            provider,
+            tx,
+            ("1000", amount_out),
+            ("USDC", fee),
+            json!([piece(3, "book", provider)]),
+        )
+    };
+    // The withdrawal before it settles on the stand-in's records: only the deposit is the case.
+    settles(part.grade(
+        &mut grading(catalogue, &nets, &books, &mut closing),
+        0,
+        "reserve-x",
+        "tx-w",
+        &bytes("withdrawal", "reserve-x", "tx-w", "1000", "0"),
+        "1000",
+    ));
+    let deposit = bytes("deposit", "reserve-wallet", "tx-d", "990", "10");
+    let deposit = match reported {
+        Some(hash) => naming_its_public_transaction("reserve-wallet", &deposit, hash),
+        None => deposit,
+    };
+    let adapter = AsTheAdapter(&nets, RefCell::default());
+    let graded = part.grade(
+        &mut Evidenced {
+            catalogue,
+            records: rutent_core_orch::closing::Public::stand_in(&adapter),
+            books: &books,
+            closing: &mut closing,
+        },
+        1,
+        "reserve-wallet",
+        "tx-d",
+        &deposit,
+        "990",
+    );
+    let matching = adapter
+        .1
+        .borrow()
+        .iter()
+        .find(|m| m.transaction.as_str() == "tx-d")
+        .cloned()
+        .expect("the deposit's movement looked for");
+    (graded, matching)
+}
+
+/// A part's final deposit into a rail declared private closes only on the public movement into the rail, and the
+/// reader adapter asks for that movement only by the transaction the reserve reported. The deposit names no
+/// destination address: it is matched at its public source side, by the holding account it leaves and the reported
+/// transaction, for what entered there, its charge included. A result that reports no transaction leaves one address
+/// alone, no question a reader can match by, and one that reports another transaction finds no movement: either way its
+/// part waits, with no public record, whatever the network shows. The same deposit reporting the movement's transaction
+/// closes on the movement into the rail.
+// verifies: REQ-ORD-33, REQ-ORD-41
+#[test]
+fn final_deposit_into_a_private_rail_closes_only_on_the_transaction_it_reported() {
+    const OTHER: &str = "0x9999999999999999999999999999999999999999999999999999999999999999";
+    for reported in [None, Some(OTHER), Some(HASH)] {
+        let (route, catalogue) = into_a_private_rail(3);
+        let (graded, matching) = grade_into_the_rail(&route, &catalogue, reported);
+        assert_eq!(matching.to, None, "no destination into a private rail");
+        assert_eq!(
+            matching.from,
+            Some(id(HOLDING)),
+            "the holding account it leaves"
+        );
+        assert_eq!(matching.asset, id("USDC"));
+        assert_eq!(
+            matching.amount,
+            Amount::new("1000").unwrap(),
+            "what entered, not the 990 that arrives"
+        );
+        assert_eq!(matching.reported, reported.map(transaction_of));
+        assert_eq!(
+            matching.asked().is_some(),
+            reported.is_some(),
+            "a question only with a reported transaction"
+        );
+        if reported == Some(HASH) {
+            let (_, d) = settles(graded);
+            assert_eq!(
+                named(&d)[0],
+                (
+                    "ev-ord-1-1".into(),
+                    "p1-s2".into(),
+                    EvidenceGrade::PublicRecord,
+                    "polygon".into(),
+                    moved("polygon", "poly-9", Some("bank-rail"))
+                )
+            );
+        } else {
+            assert!(
+                matches!(graded, Graded::Waits(Short::NoPublicRecord(_))),
+                "{reported:?}: {graded:?}"
+            );
+        }
+    }
+}
+
+/// The evidence floor for a deposit into a private rail: with a floor of grade 1 on its tuple, only a reserve that
+/// declares grade 1 is routed through, and one that declares its own statement (grade 2, 3 or 4) is below it and
+/// refused. The admitted deposit, under that floor, closes on the public movement into the rail, a grade 1 record, with
+/// its own statement recorded beside it at the grade its pieces earn; with its statement alone it closes nothing.
+// verifies: REQ-ORD-39, REQ-ORD-41
+#[test]
+fn a_deposit_into_a_private_rail_meets_a_grade_one_floor_only_on_its_public_movement() {
+    for (declared, admitted) in [
+        (1, Ok(())),
+        (2, Err(Unadmitted::BelowEvidenceFloor)),
+        (3, Err(Unadmitted::BelowEvidenceFloor)),
+        (4, Err(Unadmitted::BelowEvidenceFloor)),
+    ] {
+        let (route, mut catalogue) = into_a_private_rail(declared);
+        // No floor on its tuple: never routed through, whatever it declares.
+        assert_eq!(
+            admits(&catalogue, &route[1], true),
+            Err(Unadmitted::BelowEvidenceFloor),
+            "declared {declared}, no floor"
+        );
+        set_a_grade_one_floor(&mut catalogue, &route[1]);
+        assert_eq!(
+            admits(&catalogue, &route[1], true),
+            admitted,
+            "declared {declared}"
+        );
+    }
+
+    // The admitted one, closed under the floor it was admitted by.
+    let (route, mut catalogue) = into_a_private_rail(1);
+    set_a_grade_one_floor(&mut catalogue, &route[1]);
+    assert_eq!(admits(&catalogue, &route[1], true), Ok(()));
+
+    let (graded, _) = grade_into_the_rail(&route, &catalogue, Some(HASH));
+    let (_, d) = settles(graded);
+    let grades: Vec<EvidenceGrade> = named(&d).into_iter().map(|(_, _, g, _, _)| g).collect();
+    assert_eq!(
+        grades,
+        [EvidenceGrade::PublicRecord, EvidenceGrade::SignedByProvider]
+    );
+
+    // The same deposit with its own statement alone, below the floor: it closes nothing.
+    let (graded, _) = grade_into_the_rail(&route, &catalogue, None);
+    assert!(
+        matches!(graded, Graded::Waits(Short::NoPublicRecord(_))),
+        "{graded:?}"
+    );
+}

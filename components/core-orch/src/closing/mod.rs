@@ -162,7 +162,8 @@ pub struct Matching {
     /// The amount the segment moved there.
     pub amount: Amount,
     /// The address the movement reaches, where Core knows it: the route's destination at a part's final deposit, or
-    /// the holding account's where the segment leaves value at a public node.
+    /// the holding account's where the segment leaves value at a public node. A final deposit into a private rail
+    /// names none: it is matched at its public source side.
     pub to: Option<Id>,
     /// The address it leaves, where Core knows it: the holding account's where the segment takes value from one.
     pub from: Option<Id>,
