@@ -112,9 +112,12 @@ concern one is answered `history_unavailable`, and Core waits.
 
 ## What the reader does not read
 
-- Transfers recorded outside any extrinsic, in a block's initialization or finalization phases.
+- Transfers recorded outside any extrinsic: in a block's initialization or finalization phases, or at the index just
+  past its last extrinsic.
 - So local assets arriving in block initialization (by a cross-chain message, a scheduled call or a governance call)
   are not read. The segment waits, nothing is credited falsely, and the stuck-order alert tells.
+- A transfer a runtime hook makes after the inherents carries the index of the first ordinary extrinsic, and is read as
+  that extrinsic's.
 
 ## The simulated reader, for a run against a local fork (TEST only)
 

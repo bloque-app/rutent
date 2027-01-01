@@ -9,7 +9,9 @@
 //! read, so they never match a question about a local asset. A transfer's transaction is its extrinsic's hash,
 //! `blake2b-256` of the extrinsic's bytes as the block body carries them, length prefix included.
 //!
-//! Events outside any extrinsic, in a block's initialization or finalization, are not read.
+//! Events outside any extrinsic, in a block's initialization or finalization or at the index just past its last
+//! extrinsic, are not read. A transfer a runtime hook makes after the inherents carries the index of the first ordinary
+//! extrinsic, and is read as that extrinsic's.
 //!
 //! **An extrinsic's outcome does not decide a transfer.** It is kept beside the extrinsic; a `Transferred` event is taken as a transfer that happened. In FRAME a
 //! call's storage writes, its events among them, are made in a transaction layer that a dispatch error rolls back,
@@ -236,6 +238,10 @@ impl Layout {
             let extrinsic = first_u128(&phase.values)
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or_else(|| bad("an extrinsic phase without its index".to_owned()))?;
+            // The index equal to the number of extrinsics is what comes after them all: no extrinsic's.
+            if extrinsic as usize == extrinsics.len() {
+                continue;
+            }
             let slot = seen_in_extrinsic
                 .get_mut(extrinsic as usize)
                 .ok_or_else(
