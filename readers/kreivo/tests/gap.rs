@@ -1367,6 +1367,59 @@ fn the_same_difference_at_any_other_block_stops_the_reader() {
     );
 }
 
+// A record's time.
+
+// verifies: DEC-28
+#[test]
+fn a_held_block_with_another_time_stops_the_reader_and_is_not_joined() {
+    let chain = Chain::new(6);
+    let mut rig = Rig::new();
+    rig.hold(&chain, [1, 2]);
+    let mut wrong = logged(&chain, 3);
+    wrong.time_ms += 1;
+    rig.log.lock().unwrap().append(&wrong).unwrap();
+    rig.hold(&chain, 4..=6);
+    rig.restart();
+    rig.hold(&chain, [6]);
+    let mut archive = Source::new(chain);
+    let stopped = (0..50).find_map(|_| match rig.step(&mut archive) {
+        Step::Stopped(fault) => Some(fault),
+        _ => None,
+    });
+    assert_eq!(
+        stopped.as_ref().and_then(Fault::label),
+        Some("log_conflict")
+    );
+    assert!(!rig.log.lock().unwrap().is_joined(3), "never joined");
+}
+
+// verifies: DEC-28
+#[test]
+fn a_record_made_from_events_alone_conflicts_on_its_time_alone() {
+    let content = |n| {
+        if n == 3 {
+            Content::UnknownMandatory
+        } else {
+            usual(n)
+        }
+    };
+    let chain = Chain::with(4, content, |_| SPEC, |_| 0);
+    let with_body = logged(&chain, 3);
+    assert_eq!(with_body.extrinsics.len(), 1);
+    // What the events alone give: no extrinsic of the mandatory class the body alone shows.
+    let mut from_events = with_body.clone();
+    from_events.extrinsics.clear();
+    let read_again = |held: &Logged| {
+        let dir = Dir::new();
+        let mut log = Log::open(&dir.0).unwrap();
+        log.append(held).unwrap();
+        log.append(&with_body).map_err(|fault| fault.label())
+    };
+    assert_eq!(read_again(&from_events), Ok(()), "the same time");
+    from_events.time_ms += 1;
+    assert_eq!(read_again(&from_events), Err(Some("log_conflict")));
+}
+
 // The runtime a record names.
 
 /// The chain of blocks 1 to 6 whose block 4 applied an upgrade, and whose block 2 installed a runtime the next block

@@ -271,12 +271,14 @@ fn same(held: &Logged, read: &Logged) -> bool {
             &held.parent,
             &held.spec_version,
             &held.transfers,
+            held.time_ms,
         ) == (
             &read.number,
             &read.hash,
             &read.parent,
             &read.spec_version,
             &read.transfers,
+            read.time_ms,
         )
 }
 
