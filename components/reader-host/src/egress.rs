@@ -39,15 +39,18 @@ use rutent_contracts::module_interface::{
 use rutent_contracts::reader::{TrustRule, VERSION};
 use rutent_prov::egress::{
     Call, Connector, Dialer, DirectDialer, Egress, Endpoint, Header, InvalidRoots, Lookup,
-    LookupRefused, Method, NameResolver, Outcome, Refusal, Request, SystemResolver,
-    ThreadedResolver, TlsConnector,
+    LookupRefused, MAX_RESPONSE_BYTES, Method, NameResolver, Outcome, Refusal, Request,
+    SystemResolver, ThreadedResolver, TlsConnector,
 };
 
 use crate::agreement::{Compared, compared};
-use crate::config::{Protocol, ReaderConfig};
+use crate::config::{MAX_HISTORY_IN_FLIGHT, Protocol, ReaderConfig};
 use crate::records::{CallRecord, CallRecords, ConnectionOutcome, ConnectionRecord, ToRecords};
 use crate::time::now_rfc3339;
-use crate::wire::{OpenResult, ReceiveResult, RpcResult};
+use crate::wire::{HistoryResult, OpenResult, ReceiveResult, RpcResult};
+
+/// The transaction a history call is recorded under: it serves no question.
+const HISTORY: &str = "history";
 
 /// The one outside operation of a reader's running declaration: reading its network.
 const READ: &str = "read";
@@ -209,6 +212,8 @@ pub(crate) struct ReaderEgress {
     /// Set when the process the openings on the pool were asked by is gone: they that haven't begun are given up, none
     /// is dialled for a reader that has moved on.
     cancelled: Arc<AtomicBool>,
+    /// History calls handed to a thread and not yet answered.
+    history: usize,
 }
 
 /// An endpoint of a pool as the egress layer reaches it, or `None` if the text names none.
@@ -230,12 +235,21 @@ fn endpoint_of(text: &str) -> Option<Endpoint> {
     })
 }
 
-/// The running declaration the egress layer holds a reader's requests to: its pool's endpoints, each a destination
-/// by its name in the trust rule, reaching only public addresses, under one operation; none for a light client.
+/// The running declaration the egress layer holds a reader's requests to: its pool's endpoints, or a light client's
+/// history sources, each a destination by its name in the trust rule, reaching only public addresses, under one
+/// operation.
 fn declaration(config: &ReaderConfig) -> Option<Declaration> {
-    let endpoints: Vec<&str> = match &config.trust {
-        TrustRule::RpcPool { endpoints, .. } => endpoints.iter().map(|e| e.as_str()).collect(),
-        TrustRule::LightClient(_) => Vec::new(),
+    // A pool's answer is relayed as a stream, never as a response body handed over whole, so its cap is the relay
+    // window the connection already holds; a history source's body is handed over whole, up to the egress layer's bound.
+    let (endpoints, cap): (Vec<&str>, u64) = match &config.trust {
+        TrustRule::RpcPool { endpoints, .. } => (
+            endpoints.iter().map(|e| e.as_str()).collect(),
+            RELAY_WINDOW as u64,
+        ),
+        TrustRule::LightClient(sources) => (
+            sources.history.iter().map(|e| e.as_str()).collect(),
+            MAX_RESPONSE_BYTES,
+        ),
     };
     let mut destinations = Vec::new();
     for text in &endpoints {
@@ -246,9 +260,7 @@ fn declaration(config: &ReaderConfig) -> Option<Declaration> {
             host: Host::new(endpoint.host)?,
             port: NonZeroU16::new(endpoint.port)?,
             addresses: Addresses::Public(PublicAddresses::Public),
-            // A reader's connection is relayed as a stream, never as a response body handed over whole: the cap a
-            // declaration now carries is the relay window the connection already holds.
-            response_cap_bytes: NonZeroU32::new(u32::try_from(RELAY_WINDOW).ok()?)?,
+            response_cap_bytes: NonZeroU32::new(u32::try_from(cap).ok()?)?,
         });
     }
     Some(Declaration {
@@ -317,6 +329,7 @@ impl ReaderEgress {
             pending: 0,
             pool: None,
             cancelled: Arc::new(AtomicBool::new(false)),
+            history: 0,
         })
     }
 
@@ -333,6 +346,7 @@ impl ReaderEgress {
         self.cancelled = Arc::new(AtomicBool::new(false));
         self.pool = None;
         self.pending = 0;
+        self.history = 0;
     }
 
     /// When a call for `serving` is given up: its own bound, or the end of the phase it serves, whichever is first.
@@ -444,6 +458,98 @@ impl ReaderEgress {
             _ => unreadable("rpc_answers_disagree"),
         };
         (result, false)
+    }
+
+    /// Starts a light client's call to one of its history sources: `body` posted to `endpoint`, on a thread of its
+    /// own, whose `done` gets the body as it came. Nothing here reads it: the reader proves what it says. A refusal
+    /// (more in flight than the rule allows) is given back at once. A pool's reader has no history source.
+    pub(crate) fn history_begin(
+        &mut self,
+        endpoint: &str,
+        body: &str,
+        done: Box<dyn FnOnce(HistoryResult) + Send>,
+    ) -> Option<HistoryResult> {
+        let refuse = |why: &str| {
+            Some(HistoryResult::Unreadable {
+                why: why.to_owned(),
+            })
+        };
+        let (TrustRule::LightClient(_), Some(rule)) =
+            (&self.config.trust, &self.config.light_client)
+        else {
+            return refuse("undeclared_destination");
+        };
+        let most = rule
+            .history_in_flight
+            .unwrap_or(1)
+            .clamp(1, MAX_HISTORY_IN_FLIGHT);
+        if self.history >= most as usize {
+            return refuse("limit_reached");
+        }
+        let target = endpoint_of(endpoint).unwrap_or(Endpoint {
+            scheme: Scheme::Https,
+            host: endpoint.to_owned(),
+            port: 443,
+        });
+        let Ok(request) = Request::new(
+            Method::Post,
+            "/",
+            vec![Header::plain("content-type", "application/json")],
+            body.as_bytes().to_vec(),
+        ) else {
+            return refuse("malformed_request");
+        };
+        let (Some(started_at), Some(transaction)) =
+            (Time::new(now_rfc3339()), Identifier::new(HISTORY))
+        else {
+            return refuse("no_time");
+        };
+        let egress = self.egress.clone();
+        let declaration = self.declaration.clone();
+        let (read, records) = (self.read.clone(), self.records.clone());
+        let due = Some(Instant::now() + self.config.limits.egress_give_up_after());
+        let spawned = std::thread::Builder::new()
+            .name("reader-history".to_owned())
+            .spawn(move || {
+                let call = Call {
+                    declaration: &declaration,
+                    in_flight: &read,
+                    asked: READ,
+                    transaction: &transaction,
+                    secrets: &[],
+                    started_at: &started_at,
+                    due,
+                    // A reader names no program: no operator-named private destination opens here.
+                    program: None,
+                };
+                let mut log = ToRecords(&*records);
+                let unreadable = |why: &str| HistoryResult::Unreadable {
+                    why: why.to_owned(),
+                };
+                done(match egress.send(&call, target, request, &mut log) {
+                    Outcome::Completed(response) if response.status == 200 => {
+                        match String::from_utf8(response.body) {
+                            Ok(body) => HistoryResult::Answered { body },
+                            Err(_) => unreadable("answer_not_text"),
+                        }
+                    }
+                    Outcome::Completed(_) => unreadable("bad_status"),
+                    Outcome::Refused(
+                        Refusal::UndeclaredDestination | Refusal::UndeclaredOperation,
+                    ) => unreadable("undeclared_destination"),
+                    _ => unreadable("no_answer"),
+                });
+            });
+        if spawned.is_err() {
+            return refuse("no_thread");
+        }
+        self.history += 1;
+        None
+    }
+
+    /// Counts one history call out.
+    pub(crate) fn history_ended(&mut self) {
+        self.history = self.history.saturating_sub(1);
     }
 
     fn record(
