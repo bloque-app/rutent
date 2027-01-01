@@ -1,5 +1,5 @@
 //! Decoding a block's transfers with the pinned metadata (`T-031-02` part 8): the events are built by hand in the
-//! SCALE encoding the metadata describes, since no real block is committed.
+//! SCALE encoding the metadata describes, but for one real block of the network.
 
 use parity_scale_codec::{Compact, Encode};
 use rutent_reader_kreivo::address;
@@ -7,6 +7,9 @@ use rutent_reader_kreivo::events::{Error, Layout, transaction_hash};
 use rutent_reader_kreivo::pins::{self, sha256_hex};
 
 const METADATA: &[u8] = include_bytes!("fixtures/kreivo-metadata-41816076.scale");
+
+/// Kreivo block 40163714: its `System.Events` and its body's extrinsics, as the network has them.
+const BLOCK_40163714: &str = include_str!("fixtures/kreivo-block-40163714.json");
 
 const ASSETS: u8 = 13;
 const ISSUED: u8 = 1;
@@ -292,4 +295,55 @@ fn a_mint_has_no_sender_and_a_burn_no_destination() {
     // A burn's answer names the burned account as where it went; a mint's, the account minted to.
     assert_eq!(burn.destination(), burn.from.as_ref());
     assert_eq!(mint.destination(), mint.to.as_ref());
+}
+
+fn bytes(text: &serde_json::Value) -> Vec<u8> {
+    let digits = text.as_str().unwrap().strip_prefix("0x").unwrap();
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_with_an_event_after_its_extrinsics_is_read() {
+    let block: serde_json::Value = serde_json::from_str(BLOCK_40163714).unwrap();
+    let body: Vec<Vec<u8>> = block["extrinsics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(bytes)
+        .collect();
+    assert_eq!(body.len(), 2);
+    let number = block["number"].as_u64().unwrap();
+    // The last of its events is a migration's step, at the index after the second extrinsic.
+    assert_eq!(
+        layout().transfers(number, &bytes(&block["events"]), &body),
+        Ok(Vec::new())
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn an_event_past_the_index_after_the_extrinsics_refuses_the_block() {
+    let block = events(&[record(Some(3), transferred(100, 1, 2, 7))]);
+    assert!(matches!(
+        layout().transfers(1, &block, &extrinsics(2)),
+        Err(Error::Events(_))
+    ));
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transfer_at_the_index_after_the_extrinsics_belongs_to_none_of_them() {
+    let block = events(&[
+        record(Some(1), transferred(100, 1, 2, 7)),
+        record(Some(2), transferred(100, 3, 4, 8)),
+    ]);
+    let body = extrinsics(2);
+    let got = layout().transfers(1, &block, &body).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].transaction, transaction_hash(&body[1]));
+    assert_eq!(got[0].amount.as_str(), "7");
 }

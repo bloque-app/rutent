@@ -47,6 +47,8 @@ struct World {
     failing: HashSet<u64>,
     /// The version byte of a block's second extrinsic, where it is not the signed one of version 4.
     versions: HashMap<u64, u8>,
+    /// Blocks whose transfer comes after their two extrinsics, which move nothing.
+    after: HashSet<u64>,
     /// Blocks whose second extrinsic is of the mandatory class.
     mandatory: HashSet<u64>,
     /// Every block given, in order.
@@ -177,7 +179,7 @@ impl Node for Chain {
         if world.failing.contains(&number) {
             records.push(record(1, extrinsic_failed()));
         } else {
-            if !world.quiet.contains(&number) {
+            if !world.quiet.contains(&number) && !world.after.contains(&number) {
                 let to = (number % 200) as u8;
                 records.push(record(1, transferred(101, 1, to, u128::from(number))));
             }
@@ -190,6 +192,10 @@ impl Node for Chain {
         }
         // The inherent's, after, so that the ids of the events above don't move.
         records.push(record(0, extrinsic_success(MANDATORY)));
+        if world.after.contains(&number) {
+            let to = (number % 200) as u8;
+            records.push(record(2, transferred(101, 1, to, u128::from(number))));
+        }
         let mut events = Compact(records.len() as u32).encode();
         events.extend(records.concat());
         let branch = world.branch(number);
@@ -1326,5 +1332,21 @@ fn a_block_written_after_the_seal_is_not_joined_by_the_run_that_touches_it() {
         label(&reader.ask(report_of(signed(505)))),
         "history_unavailable"
     );
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transfer_after_the_extrinsics_is_no_reports() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    chain.0.lock().unwrap().after.insert(500);
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    // Neither extrinsic of block 500 is answered with it.
+    assert!(none(&reader.ask(report_of(signed(500)))));
+    assert!(matches!(
+        reader.ask(report_of(inherent(500))),
+        Answered::Unreadable { .. }
+    ));
     reader.stop();
 }
