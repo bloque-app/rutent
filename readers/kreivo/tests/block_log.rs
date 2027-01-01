@@ -1229,3 +1229,27 @@ fn the_floor_follows_what_is_deleted_for_age() {
         assert!(!log.has_gap(), "reopened: {reopened}");
     }
 }
+
+// verifies: DEC-28
+#[test]
+fn a_floor_moved_for_age_does_not_hide_blocks_not_read_within_retention() {
+    for set in [false, true] {
+        let dir = Dir::new();
+        let mut log = Log::open_with(&dir.0, 10, 100).unwrap();
+        if set {
+            log.set_floor(1).unwrap();
+        }
+        // Blocks 1 to 10, then the head at 111 and down to 51: 11 to 50 are never read.
+        for number in (1..=10).chain((51..=111).rev()) {
+            log.append(&logged(number)).unwrap();
+        }
+        log.sync().unwrap();
+        for reopened in [false, true] {
+            assert_eq!(log.runs(), [(51, 111)], "the first file was deleted");
+            assert!(log.has_gap(), "set: {set}, reopened: {reopened}");
+            assert_eq!(log.floor(), Some(12), "set: {set}, reopened: {reopened}");
+            log = Log::open_with(&dir.0, 10, 100).unwrap();
+            log.join(111);
+        }
+    }
+}
