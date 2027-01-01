@@ -5,8 +5,12 @@ on:
   push:
     branches:
       - main
-      - develop
-      - 'm*'
+      - m4
+
+# A newer push to the same pull request cancels the older run; a push run is never cancelled once started.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

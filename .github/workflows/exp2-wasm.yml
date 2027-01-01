@@ -2,14 +2,11 @@ name: EXP-2 wasm
 
 # EXP-2's Wasm binding on the scoring platform, x86_64-unknown-linux-gnu (item exp2-run-platform): run.sh, the
 # binding's own tests with its isolation probes, and the module-boundary suite. The PolkaVM binding has its own
-# workflow, exp2-pvm.yml, on exp2/pvm-** branches.
+# workflow, exp2-pvm.yml. Both run only by a dispatch.
 #
-# A run's id: the `run_id` input of a manual run; else a line `Run-Id: EXP-2-wasm-<yyyymmdd>-<n>` in the pushed head
+# A run's id: the `run_id` input of a manual run; else a line `Run-Id: EXP-2-wasm-<yyyymmdd>-<n>` in the run's head
 # commit's message, for a scored run; else `EXP-2-wasm-ci-<run number>`, which is no run of the record's.
 on:
-  push:
-    branches:
-      - "exp2/wasm-**"
   workflow_dispatch:
     inputs:
       run_id:
