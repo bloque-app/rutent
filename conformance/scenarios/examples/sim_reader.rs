@@ -29,7 +29,9 @@
 //! A hostile act makes it misbehave, for the host and Core to hold: `crash` (on a question), `malformed` (answers
 //! something that is no answer), `other-movement` (answers about another movement or transaction than the one asked)
 //! `other-identity` (answers its rules naming another network's identity than the one it checked, a start-up liar),
-//! `unread-movements` (answers its rules, but no movement: every movement question is unreadable), `hang` (answers its
+//! `unread-movements` (answers its rules, but no movement: every movement question is unreadable), `stopped`
+//! (answers every question, its rules among them, unreadable as a reader whose log of blocks stopped it does:
+//! `log_not_on_chain`), `hang` (answers its
 //! rules, then never answers a movement question: the host's timeout path, `reader_hung`), `pending` (answers every
 //! final movement as still pending, as a network that hasn't finalised it would), `upper-case` (ties a movement by
 //! its id in upper case, another spelling of the same movement, which Core refuses on a network listed by chain id),
@@ -233,6 +235,9 @@ impl Reader {
         let unreadable = |why: &str| Answered::Unreadable {
             why: Reason::new(why).unwrap_or_else(|| Reason::new("unreadable").expect("a reason")),
         };
+        if self.hostile("stopped") {
+            return unreadable("log_not_on_chain");
+        }
         // A reader planted to lose track of the movements answers its rules but can't stand behind any movement.
         if self.hostile("unread-movements") && !matches!(asked, Asked::NetworkRules(_)) {
             return unreadable("movements_unread");

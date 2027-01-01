@@ -70,7 +70,7 @@ groups:
         labels:
           route: incident
         annotations:
-          summary: "A network's reader never started, or its last three questions in a row came back unreadable. With each RPC pool's quorum equal to its size, one endpoint down stops that network: check every endpoint of its pool first."
+          summary: "A network's reader never started, or its last three questions in a row came back unreadable. With each RPC pool's quorum equal to its size, one endpoint down stops that network: check every endpoint of its pool first. If the reader's reason is log_not_on_chain or log_conflict, do not restart it or delete its log: escalate for a person's decision."
 
       - alert: StateJournalLong
         expr: rutent_alert_firing{alert="StateJournalLong"} == 1

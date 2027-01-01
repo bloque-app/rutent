@@ -9,7 +9,9 @@
 //! read, so they never match a question about a local asset. A transfer's transaction is its extrinsic's hash,
 //! `blake2b-256` of the extrinsic's bytes as the block body carries them, length prefix included.
 //!
-//! **An extrinsic's outcome is not read.** A `Transferred` event is taken as a transfer that happened. In FRAME a
+//! Events outside any extrinsic, in a block's initialization or finalization, are not read.
+//!
+//! **An extrinsic's outcome does not decide a transfer.** It is kept beside the extrinsic; a `Transferred` event is taken as a transfer that happened. In FRAME a
 //! call's storage writes, its events among them, are made in a transaction layer that a dispatch error rolls back,
 //! so an extrinsic that failed leaves no `Transferred`; this is the reading the reader rests on, and it is to be
 //! confirmed with the Kreivo runtime developers (the question is on the alerts) before `T-031-02` closes. It is a

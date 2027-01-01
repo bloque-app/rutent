@@ -83,6 +83,31 @@ Before going back, do step 0, then check the rest:
 If the previous binary's checkpoint is seven days old or more and it has no usable state of its own, going back does not
 work: release the previous code with a new checkpoint instead.
 
+## The log of blocks
+
+The reader keeps, in its state directory, the finalised blocks it read (`blocks-*.log`, 30 days of them), and answers
+from them after they leave its window and after a restart. A block it never read is not held: a question that may
+concern one is answered `history_unavailable`, and Core waits.
+
+- **`log_not_on_chain`, `log_conflict`.** A logged block is not on the chain, or two records of one block differ. The
+  reader answers every question with that label, says so every ten minutes, and `ReaderUnreadable` fires. Nobody
+  restarts it or deletes its log: it is escalated for a person's decision. The mark that keeps it stopped is
+  `blocks.stopped`; after that decision, the person moves it and the `blocks-*` files out of the directory.
+- **A file set aside.** A record that fails its check, other than a last one cut short, moves its file to a name ending
+  in `.aside<n>`, whole. Its blocks are answered as unread. Keep the file.
+- **The top and the seal.** The log's top is written into `state.json` with the hourly seal, not at a stop. After a
+  restart, blocks above the last sealed top are answered from only once the finalised head's chain reaches them.
+- **`read_from_block`** (the host's `light_client` setting) names the block an empty log begins at; with a log that
+  holds blocks it is not used. It does not make the reader read older blocks.
+- **Going back to an earlier reader version.** It starts from the same `state.json` and leaves the log files alone.
+  Remove `read_from_block` from the host's settings first: an earlier version refuses a setting it doesn't know.
+
+## What the reader does not read
+
+- Transfers recorded outside any extrinsic, in a block's initialization or finalization phases.
+- So local assets arriving in block initialization (by a cross-chain message, a scheduled call or a governance call)
+  are not read. The segment waits, nothing is credited falsely, and the stuck-order alert tells.
+
 ## The simulated reader, for a run against a local fork (TEST only)
 
 `examples/sim-kreivo-reader.rs` is **simulated: trusts one local node, checks no proofs**. It exists because a light

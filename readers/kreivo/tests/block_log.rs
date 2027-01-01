@@ -22,7 +22,7 @@ use rutent_contracts::reader::{
 use rutent_contracts::router_api::{Amount, Id, Timestamp, Version};
 use rutent_reader_host::config::LightClientRule;
 use rutent_reader_host::wire::{FromReader, ToReader, read_frame, write_frame};
-use rutent_reader_kreivo::blocklog::{Class, Extrinsic, ExtrinsicKind, Log, Logged};
+use rutent_reader_kreivo::blocklog::{Class, Extrinsic, ExtrinsicKind, Log, Logged, RETAIN};
 use rutent_reader_kreivo::events::transaction_hash;
 use rutent_reader_kreivo::pins;
 use rutent_reader_kreivo::serve::{Settings, serve};
@@ -1032,4 +1032,34 @@ fn a_version_byte_this_reader_does_not_know_is_kept_as_other_and_its_block_is_re
     );
     assert_eq!(log.runs().len(), 1);
     assert_eq!(log.highest(), Some(500));
+}
+
+/// The host gives a reader 60 seconds to start; the log of 30 days must open in a small part of them. Run with
+/// `--release`: it writes the log's 1.24 million blocks first.
+// verifies: DEC-28
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "writes 30 days of blocks; run with --release"
+)]
+fn a_log_of_thirty_days_opens_within_the_start_limit() {
+    let dir = Dir::new();
+    let started = std::time::Instant::now();
+    let mut log = Log::open(&dir.0).unwrap();
+    for number in 1..=RETAIN {
+        log.append(&logged(number)).unwrap();
+    }
+    log.sync().unwrap();
+    drop(log);
+    let wrote = started.elapsed();
+    let bytes: u64 = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|e| e.unwrap().metadata().unwrap().len())
+        .sum();
+    let started = std::time::Instant::now();
+    let log = Log::open(&dir.0).unwrap();
+    let opened = started.elapsed();
+    println!("{RETAIN} blocks, {bytes} bytes: written in {wrote:?}, opened in {opened:?}");
+    assert_eq!(log.runs(), [(1, RETAIN)]);
+    assert!(opened < std::time::Duration::from_secs(15), "{opened:?}");
 }
