@@ -69,6 +69,15 @@ fn success(class: u8) -> Vec<u8> {
     out
 }
 
+/// `System.ExtrinsicFailed`, with `DispatchError::Other`, the normal class, paying its fee.
+fn failed() -> Vec<u8> {
+    let mut out = vec![0, 1, 0];
+    out.extend(Compact(1u64).encode());
+    out.extend(Compact(1u64).encode());
+    out.extend([0, 0]);
+    out
+}
+
 fn transferred(from: u8, to: u8, amount: u128) -> Vec<u8> {
     let mut out = vec![13, 2, 0];
     out.extend(101u32.encode());
@@ -91,6 +100,8 @@ pub enum Content {
     UnknownMandatory,
     /// A general (v5) extrinsic that moves nothing.
     General,
+    /// A signed extrinsic that failed and left a transfer: what the decoding refuses.
+    FailedTransfer,
 }
 
 /// The content of block `number`, unless a test says otherwise.
@@ -226,6 +237,11 @@ impl Chain {
                 Content::UnknownMandatory => {
                     extrinsics.push(extrinsic(0xC7, number));
                     events.push(record(1, success(MANDATORY)));
+                }
+                Content::FailedTransfer => {
+                    extrinsics.push(extrinsic(0x84, number));
+                    events.push(record(1, transferred(1, 2, u128::from(number))));
+                    events.push(record(1, failed()));
                 }
                 Content::General => {
                     extrinsics.push(extrinsic(0x45, number));

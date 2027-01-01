@@ -523,6 +523,30 @@ fn a_call_is_sent_for_each_one_answered_and_replies_are_taken_as_they_come() {
 
 // verifies: DEC-28
 #[test]
+fn a_block_the_failed_extrinsic_rule_refuses_does_not_hold_back_the_ones_below_it() {
+    for in_flight in [1, 8] {
+        let content = |n| match n {
+            4 => Content::FailedTransfer,
+            n => usual(n),
+        };
+        let chain = Chain::with(9, content, |_| SPEC, |_| 0);
+        let mut rig = Rig::new();
+        rig.hold(&chain, [1, 9]);
+        rig.filler = Filler::new(layouts(), in_flight);
+        let mut archive = Source::new(chain);
+        rig.run(&mut archive, 60);
+        assert_eq!(rig.joined(1..=9), [1, 2, 3, 5, 6, 7, 8, 9], "{in_flight}");
+        assert_eq!(rig.block(4), None);
+        let notes = rig.filler.take_notes();
+        assert!(
+            notes.iter().any(|n| n.contains("block 4 not filled")),
+            "{notes:?}"
+        );
+    }
+}
+
+// verifies: DEC-28
+#[test]
 fn a_restart_midway_resumes_pass_one_from_its_file_and_asks_no_header_twice() {
     let (mut rig, mut archive) = gap(200);
     for _ in 0..3 {
