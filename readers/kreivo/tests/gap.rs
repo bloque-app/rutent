@@ -443,6 +443,50 @@ fn a_gap_across_the_next_upgrade_is_filled_on_both_sides_of_it() {
     assert_eq!(spec, [SPEC, SPEC, NEXT, NEXT, NEXT, NEXT]);
 }
 
+/// Gives no body of block `number`, as for one too large for the host to pass on.
+fn no_body_of(archive: &mut Source, number: u64) {
+    let hash = json!([archive.chain.at(number).hash]);
+    archive.tamper = Some(Box::new(move |call, result| {
+        if call.method == "chain_getBlock" && call.params == hash {
+            *result = Value::Null;
+        }
+    }));
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_whose_body_is_not_given_does_not_hold_back_the_ones_around_it() {
+    for in_flight in [1, 8] {
+        let (mut rig, mut archive) = gap(9);
+        rig.filler = Filler::new(layouts(), in_flight);
+        no_body_of(&mut archive, 4);
+        rig.run(&mut archive, 60);
+        assert_eq!(rig.joined(1..=9), [1, 2, 3, 5, 6, 7, 8, 9], "{in_flight}");
+        assert_eq!(rig.block(4), None);
+        // It is asked again later, and filled once it is given.
+        archive.tamper = None;
+        assert!(rig.run(&mut archive, 60), "{in_flight}");
+        assert_eq!(rig.block(4), Some(logged(&archive.chain, 4)), "{in_flight}");
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_held_block_whose_body_is_not_given_does_not_hold_back_the_re_reading_below_it() {
+    for in_flight in [1, 8] {
+        let chain = Chain::new(9);
+        let mut rig = Rig::new();
+        rig.hold(&chain, 1..=9);
+        rig.restart();
+        rig.hold(&chain, [9]);
+        rig.filler = Filler::new(layouts(), in_flight);
+        let mut archive = Source::new(chain);
+        no_body_of(&mut archive, 4);
+        rig.run(&mut archive, 60);
+        assert_eq!(rig.joined(1..=9), [1, 2, 3, 5, 6, 7, 8, 9], "{in_flight}");
+    }
+}
+
 // verifies: DEC-28
 #[test]
 fn a_restart_midway_resumes_pass_one_from_its_file_and_asks_no_header_twice() {
