@@ -202,3 +202,37 @@ fn confirm_segment_outcome_is_refused_to_a_login_the_register_does_not_list() {
     );
     assert_eq!(status, 403, "{}", String::from_utf8_lossy(&bytes));
 }
+
+/// `decline_segment_outcome` takes the body the confirmation takes, reaches Core's entry point, and refuses a body it
+/// does not take and a login the register does not list.
+// verifies: REQ-AUZ-4
+#[test]
+fn decline_segment_outcome_reaches_core_and_refuses_what_the_confirmation_refuses() {
+    let deployment = Deployment::new("decline-segment");
+    let mut host = CoreHost::start(&deployment.settings()).expect("the host starts");
+    let before = host.log().entries().len();
+    let call = "decline_segment_outcome";
+    let (status, answered) = answer(&mut host, call, &segment_body());
+    assert_eq!(status, 200, "{answered}");
+    assert!(
+        answered["not_done"]
+            .as_str()
+            .is_some_and(|w| w.contains("NotStarted")),
+        "{answered}"
+    );
+    let mut move_step = segment_body();
+    move_step["carries_out"] = carries_out();
+    assert_eq!(answer(&mut host, call, &move_step).0, 400, "carries_out");
+    for field in ["order", "segment", "report", "statement"] {
+        let mut missing = segment_body();
+        missing.as_object_mut().unwrap().remove(field);
+        assert_eq!(answer(&mut host, call, &missing).0, 400, "missing {field}");
+    }
+    let (status, bytes) = host.answer(
+        "stranger-login",
+        call,
+        segment_body().to_string().as_bytes(),
+    );
+    assert_eq!(status, 403, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(host.log().entries().len(), before, "nothing is recorded");
+}

@@ -312,6 +312,35 @@ impl Core {
         Ok(confirmed)
     }
 
+    /// The decline of the report of a segment's move, by Core's entry point
+    /// ([`rutent_core_orch::schedule::decline_reported_outcome`]).
+    ///
+    /// # Errors
+    ///
+    /// Where what Core recorded isn't fed to the engine.
+    pub fn decline_reported_outcome(
+        &mut self,
+        order: &Id,
+        segment: &Id,
+        decliner: &Actor,
+        report: rutent_core_orch::schedule::ReportNamed<'_>,
+        other: &[u8],
+    ) -> Result<
+        Result<rutent_core_orch::stuck::Moved, rutent_core_orch::schedule::NotConfirmed>,
+        super::StepError,
+    > {
+        let declined = rutent_core_orch::schedule::decline_reported_outcome(
+            &mut Due(self),
+            order,
+            segment,
+            decliner,
+            report,
+            other,
+        );
+        self.feed()?;
+        Ok(declined)
+    }
+
     /// Reads the records of the private node `node` about the transactions `about`, of each provider of its publisher that
     /// declares it, by Core's own read ([`rutent_core_orch::segments::Segments::read_node_record`]): decided by policy,
     /// recorded as an effect, put through the platform, and each answer taken as a record only as

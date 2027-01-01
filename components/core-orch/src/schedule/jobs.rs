@@ -1281,6 +1281,22 @@ pub fn confirm_reported_outcome(
         .map_err(NotConfirmed::Refused)
 }
 
+/// Declines the outcome reported for the unknown `segment` of `order`.
+///
+/// # Errors
+///
+/// Nothing is lent to decline it yet.
+pub fn decline_reported_outcome(
+    _ports: &mut dyn Ports,
+    _order: &Id,
+    _segment: &Id,
+    _decliner: &Actor,
+    _report: ReportNamed<'_>,
+    _other: &[u8],
+) -> Result<Moved, NotConfirmed> {
+    Err(NotConfirmed::NotLent)
+}
+
 /// Confirms the failed outcome a mover reported for the unknown `segment` of `order` (`Stuck::confirm_segment_outcome`,
 /// `AC-6`, the review's `L4`): `confirmer` is another actor than the reporter, `report` the report's version and the
 /// statement it rests on (what the schedule's round told), and `other` another maker's statement about the move's

@@ -3848,8 +3848,7 @@ fn a_settled_answer_is_reported_before_a_refusal_kept_ahead_of_it() {
 // verifies: REQ-AUZ-4, INV-4
 #[test]
 fn a_refusals_report_is_not_confirmed_once_the_provider_has_answered() {
-    use rutent_core_orch::schedule::Ports as _;
-    use rutent_core_orch::stuck::{DecliningSegment, Resolved, Stated};
+    use rutent_core_orch::stuck::Resolved;
     let (mut core, order, deposit) =
         carried_out_again(ran_unanswered(), Behaviour::act(Act::Refuse));
     let report = reported_once(&mut core, &deposit);
@@ -3865,36 +3864,30 @@ fn a_refusals_report_is_not_confirmed_once_the_provider_has_answered() {
     );
     let mut core = confirm.core;
     assert!(core.is_unknown(&order, &deposit), "nothing closes it");
-    // Declined, on another maker's statement.
+    // Declined, on another maker's statement, through Core's entry point.
     core.registers()
         .permit(&bob, rutent_core_authz::roles::Permission::DeclineOutcome);
     let other = by_maker(&mut core, &order, &deposit, IN);
-    let other = core.late_delivery(&order, &deposit, &other).expect("kept");
-    let evidence = Stated::for_tests(other, None);
-    let part = id(core.followed(&order).expect("followed").parts[0]
-        .part_id
-        .as_str());
-    let mut ports = core.ports();
-    let history = ports.history().to_vec();
-    let mut declined = None;
-    ports.with_mover(&mut |stuck, parts, policy, _| {
-        declined = Some(stuck.decline_segment_outcome(
-            parts,
-            policy,
-            DecliningSegment {
-                order: &order,
-                part: &part,
-                segment: &deposit,
-                decliner: &bob,
+    let declined = core
+        .decline_reported_outcome(
+            &order,
+            &deposit,
+            &bob,
+            rutent_core_orch::schedule::ReportNamed {
                 outcome: Resolved::Failed,
-                report: confirm.version,
-                reported_with: &report.statement,
-                evidence: &evidence,
+                version: confirm.version,
+                evidence: &report.statement,
             },
-            &history,
-        ));
-    });
-    assert!(matches!(declined, Some(Ok(_))), "declined: {declined:?}");
+            &other,
+        )
+        .expect("fed");
+    assert!(
+        matches!(
+            declined,
+            Ok(rutent_core_orch::stuck::Moved::Declined { .. })
+        ),
+        "declined: {declined:?}"
+    );
     core.clock.advance(10);
     let mut reported = core.tick().reported;
     assert_eq!(reported.len(), 1, "{reported:?}");
@@ -4212,4 +4205,62 @@ fn a_final_refusal_is_not_asked_again() {
         sent > 1,
         "Core still tries, and the platform runs nothing: {sent}"
     );
+}
+
+/// A report of a segment's move is declined only by another actor than the one that reported it and than the
+/// segment's provider, permitted `DeclineOutcome`, naming the exact report.
+// verifies: REQ-AUZ-1, REQ-AUZ-4
+#[test]
+fn a_segments_report_is_declined_by_another_permitted_actor_naming_it() {
+    use rutent_core_orch::schedule::NotConfirmed;
+    use rutent_core_orch::stuck::{Moved, ResolveError, Resolved};
+    let (mut core, order, deposit) =
+        carried_out_again(ran_unanswered(), Behaviour::act(Act::Refuse));
+    let report = reported_once(&mut core, &deposit);
+    let version = report.taken.clone().expect("taken");
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let other = by_maker(&mut core, &order, &deposit, IN);
+    let decline = |core: &mut Core, who: &rutent_contracts::core_internal::Actor, version| {
+        core.decline_reported_outcome(
+            &order,
+            &deposit,
+            who,
+            rutent_core_orch::schedule::ReportNamed {
+                outcome: Resolved::Failed,
+                version,
+                evidence: &report.statement,
+            },
+            &other,
+        )
+        .expect("fed")
+    };
+    let unpermitted = decline(&mut core, &bob, version);
+    assert!(
+        matches!(unpermitted, Ok(Moved::NotPermitted(_))),
+        "{unpermitted:?}"
+    );
+    core.registers()
+        .permit(&bob, rutent_core_authz::roles::Permission::DeclineOutcome);
+    let provider = desk("desk-b", OUT_UNTRACKED);
+    let own = decline(&mut core, &provider, version);
+    assert!(
+        matches!(own, Err(NotConfirmed::ConfirmerIsProvider)),
+        "{own:?}"
+    );
+    let stale = decline(&mut core, &bob, version + 1);
+    assert!(
+        matches!(
+            stale,
+            Err(NotConfirmed::Refused(ResolveError::NotTheReport))
+        ),
+        "{stale:?}"
+    );
+    let declined = decline(&mut core, &bob, version);
+    assert!(
+        matches!(declined, Ok(Moved::Declined { .. })),
+        "{declined:?}"
+    );
+    assert!(core.is_unknown(&order, &deposit), "nothing is settled");
+    admitted(&core);
 }
