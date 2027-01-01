@@ -10,6 +10,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -398,6 +399,14 @@ pub struct LinkArchive {
     link: Arc<Link>,
     endpoints: Vec<String>,
     current: usize,
+    flying: Vec<Flying>,
+}
+
+/// A history call the host has not answered.
+struct Flying {
+    id: usize,
+    begun: Instant,
+    answer: Pin<Box<dyn Future<Output = Result<String, String>> + Send>>,
 }
 
 impl LinkArchive {
@@ -407,6 +416,7 @@ impl LinkArchive {
             link,
             endpoints,
             current: 0,
+            flying: Vec::new(),
         }
     }
 }
@@ -422,39 +432,48 @@ fn result_of(body: &str) -> Result<Value, String> {
 }
 
 impl Archive for LinkArchive {
-    fn request(&mut self, calls: &[Call]) -> Vec<Reply> {
-        let Some(endpoint) = self.endpoints.get(self.current).cloned() else {
-            return Vec::new();
+    fn send(&mut self, id: usize, call: &Call) {
+        let Some(endpoint) = self.endpoints.get(self.current) else {
+            return;
         };
-        let begun = Instant::now();
-        let waiting: Vec<_> = calls
-            .iter()
-            .map(|call| {
-                let body = serde_json::json!({
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": call.method,
-                    "params": call.params,
-                });
-                self.link.history(&endpoint, body.to_string())
-            })
-            .collect();
-        waiting
-            .into_iter()
-            .map(|answer| {
-                let left = HISTORY_ANSWER.saturating_sub(begun.elapsed());
-                let answer =
-                    futures_lite::future::block_on(futures_lite::future::or(answer, async {
-                        smol::Timer::after(left).await;
-                        Err("no answer in time".to_owned())
-                    }));
-                // Each answer's own time, as near as a batch can tell it: the calls were made together.
-                Reply {
-                    result: answer.and_then(|body| result_of(&body)),
-                    took: begun.elapsed(),
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": call.method,
+            "params": call.params,
+        });
+        self.flying.push(Flying {
+            id,
+            begun: Instant::now(),
+            answer: Box::pin(self.link.history(endpoint, body.to_string())),
+        });
+    }
+
+    fn next(&mut self) -> Option<(usize, Reply)> {
+        // The first is the one sent longest ago: its time runs out first.
+        let left = HISTORY_ANSWER.saturating_sub(self.flying.first()?.begun.elapsed());
+        let flying = &mut self.flying;
+        let answered = futures_lite::future::poll_fn(|context| {
+            for (at, call) in flying.iter_mut().enumerate() {
+                if let Poll::Ready(answer) = call.answer.as_mut().poll(context) {
+                    return Poll::Ready((at, answer));
                 }
-            })
-            .collect()
+            }
+            Poll::Pending
+        });
+        let (at, answer) =
+            futures_lite::future::block_on(futures_lite::future::or(answered, async {
+                smol::Timer::after(left).await;
+                (0, Err("no answer in time".to_owned()))
+            }));
+        let call = self.flying.remove(at);
+        Some((
+            call.id,
+            Reply {
+                result: answer.and_then(|body| result_of(&body)),
+                took: call.begun.elapsed(),
+            },
+        ))
     }
 
     fn sources(&self) -> usize {

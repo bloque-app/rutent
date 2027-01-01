@@ -4,7 +4,7 @@
 mod common;
 mod synth;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -72,8 +72,14 @@ struct Source {
     sources: usize,
     /// Whether it answers at all.
     down: bool,
-    /// How long each set of calls made at once takes to come back.
+    /// How long each call takes to be answered.
     latency: Duration,
+    /// The calls in flight: when each is answered, and with what.
+    flying: VecDeque<(Instant, usize, Reply)>,
+    /// How many times the last call in flight was answered.
+    drains: u32,
+    /// Answers the call sent last first.
+    last_first: bool,
 }
 
 impl Source {
@@ -88,6 +94,9 @@ impl Source {
             sources: 1,
             down: false,
             latency: Duration::ZERO,
+            flying: VecDeque::new(),
+            drains: 0,
+            last_first: false,
         }
     }
 
@@ -152,35 +161,42 @@ impl Source {
 }
 
 impl Archive for Source {
-    fn request(&mut self, calls: &[Call]) -> Vec<Reply> {
-        self.widest = self.widest.max(calls.len());
-        std::thread::sleep(self.latency);
-        calls
-            .iter()
-            .map(|call| {
-                let key = call
-                    .params
-                    .as_array()
-                    .and_then(|p| p.last())
-                    .map(|v| v.to_string())
-                    .unwrap_or_default();
-                *self.asked.entry((call.method, key)).or_insert(0) += 1;
-                let mut result = if self.down {
-                    Err("unreachable".to_owned())
-                } else {
-                    self.answer(call)
-                };
-                if self.source == 0
-                    && let (Some(tamper), Ok(value)) = (&mut self.tamper, &mut result)
-                {
-                    tamper(call, value);
-                }
-                Reply {
-                    result,
-                    took: self.took,
-                }
-            })
-            .collect()
+    fn send(&mut self, id: usize, call: &Call) {
+        let key = call
+            .params
+            .as_array()
+            .and_then(|p| p.last())
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        *self.asked.entry((call.method, key)).or_insert(0) += 1;
+        let mut result = if self.down {
+            Err("unreachable".to_owned())
+        } else {
+            self.answer(call)
+        };
+        if self.source == 0
+            && let (Some(tamper), Ok(value)) = (&mut self.tamper, &mut result)
+        {
+            tamper(call, value);
+        }
+        let reply = Reply {
+            result,
+            took: self.took,
+        };
+        self.flying
+            .push_back((Instant::now() + self.latency, id, reply));
+        self.widest = self.widest.max(self.flying.len());
+    }
+
+    fn next(&mut self) -> Option<(usize, Reply)> {
+        let (due, id, reply) = if self.last_first {
+            self.flying.pop_back()?
+        } else {
+            self.flying.pop_front()?
+        };
+        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        self.drains += u32::from(self.flying.is_empty());
+        Some((id, reply))
     }
 
     fn sources(&self) -> usize {
@@ -484,6 +500,24 @@ fn a_held_block_whose_body_is_not_given_does_not_hold_back_the_re_reading_below_
         no_body_of(&mut archive, 4);
         rig.run(&mut archive, 60);
         assert_eq!(rig.joined(1..=9), [1, 2, 3, 5, 6, 7, 8, 9], "{in_flight}");
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_call_is_sent_for_each_one_answered_and_replies_are_taken_as_they_come() {
+    for last_first in [false, true] {
+        let (mut rig, mut archive) = gap(65);
+        archive.last_first = last_first;
+        assert!(rig.run(&mut archive, 100));
+        assert_eq!(rig.joined(1..=65).len(), 65);
+        for n in 2..65 {
+            assert_eq!(rig.block(n), Some(logged(&archive.chain, n)), "block {n}");
+        }
+        assert_eq!(archive.widest, 8);
+        // The head's header, the hashes, the headers, the proofs and the bodies each run dry once, not once every
+        // eight calls.
+        assert!(archive.drains <= 6, "ran dry {} times", archive.drains);
     }
 }
 
@@ -1243,6 +1277,32 @@ fn the_archive_over_the_link_gives_each_call_its_own_result_and_turns_to_another
     let replies = archive.request(&calls[..1]);
     assert_eq!(answering.join().unwrap()[2].1, "https://b");
     assert_eq!(replies[0].result, Err("no_answer".to_owned()));
+    // Of two calls in flight, the one answered first is given first.
+    let (questions, _asked) = std::sync::mpsc::channel();
+    archive.send(7, &calls[0]);
+    archive.send(8, &calls[1]);
+    let sent = wire.calls(5);
+    link.handle(
+        ToReader::History {
+            call: sent[4].0,
+            result: HistoryResult::Unreadable {
+                why: "no_answer".into(),
+            },
+        },
+        &questions,
+    );
+    assert_eq!(archive.next().map(|(id, _)| id), Some(8));
+    link.handle(
+        ToReader::History {
+            call: sent[3].0,
+            result: HistoryResult::Unreadable {
+                why: "no_answer".into(),
+            },
+        },
+        &questions,
+    );
+    assert_eq!(archive.next().map(|(id, _)| id), Some(7));
+    assert!(archive.next().is_none());
     link.shut();
     assert!(
         archive.request(&calls[..1])[0].result.is_err(),
@@ -1251,7 +1311,7 @@ fn the_archive_over_the_link_gives_each_call_its_own_result_and_turns_to_another
 }
 
 /// Blocks a second the filler fills, with the real checks of each header, body and proof: against an archive that
-/// answers at once (the cost of the checks and the log) and one that takes 250 ms for the calls made at once. The
+/// answers at once (the cost of the checks and the log) and one that takes 250 ms for each call. The
 /// synthetic blocks are small, so a real chain's bodies and proofs cost more to fetch and hash. Run with
 /// `cargo test --release --test gap -- --ignored --nocapture`.
 #[test]
@@ -1265,7 +1325,7 @@ fn measure_the_filling_rate() {
         let took = began.elapsed().as_secs_f64();
         assert_eq!(rig.joined(1..=blocks).len() as u64, blocks);
         println!(
-            "{blocks} blocks, {latency} ms a round: {took:.1} s, {:.1} blocks/s, {} header, {} proof, {} body calls",
+            "{blocks} blocks, {latency} ms a call: {took:.1} s, {:.1} blocks/s, {} header, {} proof, {} body calls",
             (blocks - 2) as f64 / took,
             archive.of("chain_getHeader"),
             archive.of("state_getReadProof"),

@@ -35,8 +35,23 @@ pub struct Reply {
 
 /// A source of old blocks.
 pub trait Archive {
-    /// Makes the calls, at once, and gives their replies in order.
-    fn request(&mut self, calls: &[Call]) -> Vec<Reply>;
+    /// Starts a call, whose reply [`Archive::next`] gives under `id`.
+    fn send(&mut self, id: usize, call: &Call);
+    /// The next reply of the calls in flight, whichever comes first, waiting for it. `None` with none in flight.
+    fn next(&mut self) -> Option<(usize, Reply)>;
+    /// Makes the calls, all at once, and gives the replies there are, in the calls' order.
+    fn request(&mut self, calls: &[Call]) -> Vec<Reply> {
+        for (id, call) in calls.iter().enumerate() {
+            self.send(id, call);
+        }
+        let mut replies = vec![None; calls.len()];
+        while let Some((id, reply)) = self.next() {
+            if let Some(slot) = replies.get_mut(id) {
+                *slot = Some(reply);
+            }
+        }
+        replies.into_iter().flatten().collect()
+    }
     /// How many sources there are to turn to.
     fn sources(&self) -> usize {
         1
