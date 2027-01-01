@@ -302,6 +302,8 @@ impl Reader {
                     ambiguous: Some(ambiguous),
                 },
             }),
+            // The simulator's networks keep no extrinsics to read.
+            Asked::TransactionRead { .. } => Err("question_not_supported".to_owned()),
         };
         answered.unwrap_or_else(|why| unreadable(&why))
     }
@@ -430,6 +432,10 @@ fn another(asked: &Asked) -> Asked {
             }
             asked
         }
+        Asked::TransactionRead { hash, .. } => Asked::TransactionRead {
+            transaction: Id::new("another-transaction").expect("an id"),
+            hash: hash.clone(),
+        },
         Asked::NetworkRules(_) => Asked::MovementStatus {
             movement: Id::new("another-movement").expect("an id"),
         },

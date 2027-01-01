@@ -680,6 +680,7 @@ impl Chain {
                 }
             }
             Asked::NetworkRules(_) => return Ok(unreadable("not_a_movement_question")),
+            Asked::TransactionRead { .. } => return Ok(unreadable("question_not_supported")),
         }
         let refreshed = self.refresh(node);
         if let Some((label, _)) = self.stopped {
@@ -739,6 +740,7 @@ impl Chain {
                 }
             }
             Asked::NetworkRules(_) => unreadable("not_a_movement_question"),
+            Asked::TransactionRead { .. } => unreadable("question_not_supported"),
         })
     }
 

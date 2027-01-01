@@ -311,6 +311,7 @@ impl Reader {
                 },
                 Err(why) => unreadable(why),
             },
+            Asked::TransactionRead { .. } => unreadable(unread("question_not_supported")),
         }
     }
 

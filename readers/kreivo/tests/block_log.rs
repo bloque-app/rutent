@@ -16,8 +16,9 @@ use common::*;
 use parity_scale_codec::{Compact, Decode, Encode};
 use rutent_contracts::provider_role::{NoDetail, PublicTransaction};
 use rutent_contracts::reader::{
-    Answered, Asked, GenesisHash, LightClientSources, NetworkIdentity, ReaderAnswer,
-    ReaderQuestion, RequestId, RpcEndpoint, Standing, TrustRule,
+    Answered, Asked, ChainHash, DispatchErrorBytes, GenesisHash, LightClientSources,
+    NetworkIdentity, Outcome, ReadTransfer, ReaderAnswer, ReaderQuestion, Reading, RequestId,
+    RpcEndpoint, Standing, TrustRule,
 };
 use rutent_contracts::router_api::{Amount, Id, Timestamp, Version};
 use rutent_reader_host::config::LightClientRule;
@@ -67,6 +68,10 @@ struct World {
     mandatory: HashSet<u64>,
     /// Blocks whose `Timestamp.Now` is not what their body sets.
     clocks: HashMap<u64, Vec<u8>>,
+    /// Blocks whose second extrinsic moves twice.
+    twice: HashSet<u64>,
+    /// Blocks whose second extrinsic is another block's, byte for byte.
+    repeats: HashMap<u64, u64>,
     /// Every block given, in order.
     fetched: Vec<u64>,
     /// The block that applied a runtime upgrade: it and the ones below ran the previous runtime.
@@ -241,6 +246,9 @@ impl Node for Chain {
                 let to = (number % 200) as u8;
                 records.push(record(1, transferred(101, 1, to, u128::from(number))));
             }
+            if world.twice.contains(&number) {
+                records.push(record(1, transferred(101, 1, 7, 1)));
+            }
             let class = if world.mandatory.contains(&number) {
                 MANDATORY
             } else {
@@ -264,7 +272,7 @@ impl Node for Chain {
                 inherent(number),
                 extrinsic(
                     world.versions.get(&number).copied().unwrap_or(0x84),
-                    number,
+                    world.repeats.get(&number).copied().unwrap_or(number),
                     branch,
                 ),
             ],
@@ -1843,4 +1851,240 @@ fn a_previous_layout_that_is_not_the_pinned_bytes_keeps_the_reader_refusing() {
         "layout_failed"
     );
     reader.stop();
+}
+
+// What a transaction did.
+
+/// The question about the transaction of `extrinsic`.
+fn read_of(extrinsic: Vec<u8>) -> Asked {
+    Asked::TransactionRead {
+        transaction: Id::new("core-tx").unwrap(),
+        hash: ChainHash::new(transaction_hash(&extrinsic)).unwrap(),
+    }
+}
+
+/// The block, index, outcome and transfers of a final reading.
+fn finally(answered: &Answered) -> (u64, String, u32, Outcome, Vec<ReadTransfer>) {
+    match answered {
+        Answered::TransactionRead {
+            read:
+                Reading::Final {
+                    block,
+                    block_hash,
+                    index,
+                    outcome,
+                    transfers,
+                },
+        } => (
+            *block,
+            block_hash.to_string(),
+            *index,
+            outcome.clone(),
+            transfers.clone(),
+        ),
+        other => panic!("not final: {other:?}"),
+    }
+}
+
+fn succeeded() -> Outcome {
+    Outcome::Succeeded(NoDetail {})
+}
+
+fn not_seen(from: u64, to: u64) -> Answered {
+    Answered::TransactionRead {
+        read: Reading::NotSeen { from, to },
+    }
+}
+
+/// The transfer block `n`'s second extrinsic makes, which is its event `position`, the block's event `event`.
+fn moved(n: u64, event: u32, position: u32, to: u8, amount: u64) -> ReadTransfer {
+    ReadTransfer {
+        id: Id::new(format!("{n}-1-{event}")).unwrap(),
+        position,
+        asset: Id::new("101").unwrap(),
+        amount: Amount::new(amount.to_string()).unwrap(),
+        from: Some(who(1)),
+        to: Some(who(to)),
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transaction_is_read_with_its_outcome_and_the_transfers_that_happened() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    {
+        let mut world = chain.0.lock().unwrap();
+        world.quiet.insert(499);
+        world.failing.insert(498);
+        world.twice.insert(497);
+    }
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    let hash = |n: u64| format!("0x00{n:062x}");
+    assert_eq!(
+        finally(&reader.ask(read_of(signed(500)))),
+        (
+            500,
+            hash(500),
+            1,
+            succeeded(),
+            vec![moved(500, 1, 1, 100, 500)]
+        )
+    );
+    // It succeeded and moved nothing.
+    assert_eq!(
+        finally(&reader.ask(read_of(signed(499)))),
+        (499, hash(499), 1, succeeded(), Vec::new())
+    );
+    let failed = Outcome::Failed {
+        error: DispatchErrorBytes::new("0x00").unwrap(),
+    };
+    assert_eq!(
+        finally(&reader.ask(read_of(signed(498)))),
+        (498, hash(498), 1, failed, Vec::new())
+    );
+    // Only what happened is listed: nothing for a call that moved nothing.
+    assert_eq!(
+        finally(&reader.ask(read_of(signed(497)))).4,
+        [moved(497, 1, 1, 97, 497), moved(497, 2, 2, 7, 1)]
+    );
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn a_general_extrinsic_and_a_mandatory_one_that_moves_are_read() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    {
+        let mut world = chain.0.lock().unwrap();
+        world.versions.insert(500, 0x45);
+        world.versions.insert(499, 0x05);
+        world.mandatory.insert(499);
+    }
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    assert_eq!(
+        finally(&reader.ask(read_of(extrinsic(0x45, 500, 0)))).4,
+        [moved(500, 1, 1, 100, 500)]
+    );
+    assert_eq!(
+        finally(&reader.ask(read_of(extrinsic(0x05, 499, 0)))).4,
+        [moved(499, 1, 1, 99, 499)]
+    );
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transaction_not_in_the_blocks_read_and_an_inherent_are_not_seen() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    assert_eq!(reader.ask(read_of(signed(900))), not_seen(301, 500));
+    assert_eq!(reader.ask(read_of(inherent(400))), not_seen(301, 500));
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transaction_is_read_the_same_after_a_restart() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    let mut reader = Reader::start_with(&dir, &chain, saves_often);
+    reader.read(4);
+    let first = reader.ask(read_of(signed(305)));
+    reader.sealed();
+    reader.stop();
+    chain.0.lock().unwrap().head = 560;
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(3);
+    assert_eq!(reader.ask(read_of(signed(305))), first);
+    assert_eq!(finally(&first).0, 305);
+    reader.stop();
+    no_block_twice(&chain);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_hash_in_two_blocks_is_not_unique() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    chain.0.lock().unwrap().repeats.insert(499, 498);
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    assert_eq!(label(&reader.ask(read_of(signed(498)))), "hash_not_unique");
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transaction_not_found_where_blocks_are_missing_is_history_unavailable() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    chain.0.lock().unwrap().head = 1000;
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(4);
+    assert_eq!(
+        label(&reader.ask(read_of(signed(600)))),
+        "history_unavailable"
+    );
+    // What is held on either side is still read.
+    assert_eq!(finally(&reader.ask(read_of(signed(301)))).0, 301);
+    reader.stop();
+}
+
+/// A window over a log of blocks 1 to `head`, each with one extrinsic, that of [`signed`], as `adjust` leaves it.
+fn window_over(dir: &Dir, head: u64, adjust: impl Fn(&mut Logged)) -> Window {
+    let pin = pins::parse_metadata(pins::METADATA).unwrap();
+    let layout = Layout::from_metadata(METADATA, &pin.sha256).unwrap();
+    let mut log = Log::open(&dir.0).unwrap();
+    let world = World::default();
+    for number in 1..=head {
+        let mut block = Logged {
+            number,
+            hash: world.hash(number),
+            parent: world.hash(number - 1),
+            spec_version: pin.spec_version,
+            extrinsics: vec![Extrinsic {
+                index: 1,
+                hash: transaction_hash(&signed(number)),
+                kind: ExtrinsicKind::Signed,
+                class: Class::Normal,
+                error: None,
+            }],
+            transfers: Vec::new(),
+        };
+        adjust(&mut block);
+        log.append(&block).unwrap();
+    }
+    Window::new(layout, pin.spec_version, 200, 50).with_log(log)
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transaction_is_read_from_the_log_hundreds_and_thousands_of_blocks_back() {
+    let (dir, mut chain) = (Dir::new(), chain_at(10_201));
+    let mut window = window_over(&dir, 10_201, |_| {});
+    for number in [10_000, 1] {
+        let answered = window.answer(&mut chain, &read_of(signed(number))).unwrap();
+        assert_eq!(finally(&answered).0, number);
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn an_extrinsic_with_no_outcome_event_is_not_said_to_have_succeeded() {
+    let (dir, mut chain) = (Dir::new(), chain_at(10));
+    let mut window = window_over(&dir, 10, |block| block.extrinsics[0].class = Class::Unseen);
+    let answered = window.answer(&mut chain, &read_of(signed(4))).unwrap();
+    assert_eq!(label(&answered), "outcome_unseen");
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transaction_not_found_in_a_gap_open_past_its_limit_is_history_gap_long() {
+    let (dir, mut chain) = (Dir::new(), chain_at(500));
+    // Blocks 1 to 10 are held; those from there to the window below the head are not.
+    let mut window = window_over(&dir, 10, |_| {}).with_gap_long(Duration::ZERO);
+    let answered = window.answer(&mut chain, &read_of(signed(100))).unwrap();
+    assert_eq!(label(&answered), "history_gap_long");
 }
