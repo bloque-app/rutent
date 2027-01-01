@@ -56,8 +56,8 @@ saved root, so it needs a compiled checkpoint under seven days old.
 
 To wipe is to move the whole directory aside and keep it, never to delete it: after a suspicion it is also the evidence.
 The directory holds the log of blocks too (below), which is no more trusted than the saved root, so it goes aside with
-it; the reader starts with an empty directory, and questions about older blocks are then answered `history_unavailable`,
-and Core waits. If `blocks.stopped` is in the directory, nothing in it is moved before the person's decision (below).
+it; the reader starts with an empty directory, and questions about older blocks are then not answered, and Core waits.
+If `blocks.stopped` is in the directory, nothing in it is moved before the person's decision (below).
 
 ## Going back to the previous release
 
@@ -79,9 +79,10 @@ Before going back, do step 0, then check the rest:
 2. Which checkpoint the saved state records: `checkpoint.generated` in the state directory's `state.json`, in seconds
    since the Unix epoch.
 3. Whether to wipe the state directory:
-   - After any suspicion about either reader, wipe it (above): move it aside, with its log of blocks, and keep it; never
-     delete it. If `blocks.stopped` is in it, nothing is moved before the person's decision (below). The previous
-     binary's checkpoint must then be under seven days old.
+   - After any suspicion about either reader, wipe it (above): move it aside, with its log of blocks, and keep it;
+     never delete it. Questions about older blocks are then not answered, and Core waits. If `blocks.stopped` is in
+     it, nothing is moved before the person's decision (below). The previous binary's checkpoint must then be under
+     seven days old.
    - If the state is the previous release's own (the new one has not saved), keep it: with a checkpoint seven days old
      or more, it is what can still let that binary start, within the age bounds above.
    - If the new release has saved, wiping changes nothing for the start: the previous binary does not use that state.
@@ -92,8 +93,13 @@ work: release the previous code with a new checkpoint instead.
 ## The log of blocks
 
 The reader keeps, in its state directory, the finalised blocks it read (`blocks-*.log`, 30 days of them), and answers
-from them after they leave its window and after a restart. A block it never read is not held: a question that may
-concern one is answered `history_unavailable`, and Core waits.
+from them after they leave its window and after a restart. A block it never read is not held, and a question that may
+concern one is answered as unreadable, so Core waits. With no gap, a report no held block has is
+`report_not_in_window`, and a `movement_status` below what is held is `outside_window`. There is a gap where blocks
+are missing between held ones, where blocks held are not yet read again after a restart, where a file is set aside,
+while the finalised head is not yet read, and, where `read_from_block` names an older block, from it to the lowest
+block held. Then a report no held block has is `history_unavailable`, and so is a `movement_status` of a block in the
+gap; one below the floor stays `outside_window`, unless a file is set aside.
 
 - **`log_not_on_chain`, `log_conflict`.** A logged block is not on the chain, or two records of one block differ. The
   reader answers every question with that label, says so every ten minutes, and `ReaderUnreadable` fires. Nobody
@@ -115,6 +121,10 @@ concern one is answered `history_unavailable`, and Core waits.
   holds blocks it is not used. It does not make the reader read older blocks.
 - **Going back to an earlier reader version.** It starts from the same `state.json` and leaves the log files alone.
   Remove `read_from_block` from the host's settings first: an earlier version refuses a setting it doesn't know.
+  Once the earlier version has saved, `state.json` holds no top for the log, so on coming forward again no logged
+  block is taken on trust. The way out is the same as after any restart: what is not joined is answered again only
+  once it has been read from the network, which for now reaches the 200 blocks below the finalised head; until then a
+  question about it is `history_unavailable`.
 
 ## What the reader does not read
 
