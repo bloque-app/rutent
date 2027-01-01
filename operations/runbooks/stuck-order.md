@@ -236,6 +236,10 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
 - **Done after a key was retired.** The statement a `done` report names is judged at the confirmation as it was for the
   report: with the key as it was, where the log verified it as the provider's when it took it. A key the provider has
   retired since holds no confirmation back. A statement the confirmer hands in is judged with today's keys.
+- **Done on the provider's own statement, after a key was retired.** Here the handed-in statement is the report's own,
+  so once the provider has retired the key it signed with, it is refused (`NotEvidence(Unattributable)`). Ask the
+  provider for its answer again, so it signs with the key it lists today, and hand that one in. Without it, or another
+  maker's statement, the move stays open: nothing else closes it.
 - **Done on the provider's own statement.** The confirmer's `statement` may be the report's own evidence, the moving
   provider's settled answer, for a done only (`REQ-AUZ-4`). It settles the segment only where the provider declares a
   public record, the answer grades at grade 1 on the network's record, and the movement went to the registered holding
