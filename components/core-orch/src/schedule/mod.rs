@@ -65,7 +65,7 @@ pub use jobs::{
     Actors, Jobs, MoverLent, NotConfirmed, Placed, Ports, PublicAccount, PublisherAccount,
     RecalculationsLent, ReportNamed, ReserveAccount, ReversalDesk, ReversalPlatform, ReversalsLent,
     SettlingLent, Started, StuckLent, StuckPolicy, confirm_reported_failure,
-    confirm_reported_outcome, refusal_warning,
+    confirm_reported_outcome, decline_reported_outcome, refusal_warning,
 };
 pub use run::{HandedOnRan, PartRan, ReversalRan, Runs, resume};
 
