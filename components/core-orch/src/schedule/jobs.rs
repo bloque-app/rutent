@@ -1139,7 +1139,7 @@ fn rests_on_a_refusal(judged: &[Answer], evidence: &Receipt) -> bool {
 
 /// What is shown of the report of `segment` of `order` resting on the statement kept at `evidence`: the warning where
 /// that statement is its provider's refusal ([`REFUSED_REPEAT`]).
-pub fn refusal_warning(
+pub fn report_warning(
     ports: &mut dyn Ports,
     order: &Id,
     segment: &Id,

@@ -65,7 +65,7 @@ pub use jobs::{
     Actors, Jobs, MoverLent, NotConfirmed, Placed, Ports, PublicAccount, PublisherAccount,
     RecalculationsLent, ReportNamed, ReserveAccount, ReversalDesk, ReversalPlatform, ReversalsLent,
     SettlingLent, Started, StuckLent, StuckPolicy, confirm_reported_failure,
-    confirm_reported_outcome, decline_reported_outcome, refusal_warning,
+    confirm_reported_outcome, decline_reported_outcome, report_warning,
 };
 pub use run::{HandedOnRan, PartRan, ReversalRan, Runs, resume};
 
@@ -390,6 +390,9 @@ pub struct Round {
     pub watched: Vec<Watched>,
     /// The stuck moves a provider's answer was reported for.
     pub reported: Vec<Reported>,
+    /// The moves left unknown of which the provider's `failed` and `settled` are both kept, as this round's report job
+    /// found them.
+    pub contradicted: Vec<Unknown>,
     /// The orders whose wait for a customer ended.
     pub ended: Vec<Id>,
     /// The pairs a restart dropped, that no earlier round told the operator of.
