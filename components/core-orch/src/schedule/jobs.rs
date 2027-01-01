@@ -64,8 +64,8 @@ use crate::segments::{
 use crate::snapshot::Clock;
 use crate::snapshot::Price;
 use crate::stuck::{
-    ConfirmingSegment, Moved, Parts as StuckParts, Reporting, ResolveError, Resolved, Settling,
-    Stated, Stuck, Watch, Watching,
+    ConfirmingSegment, DecliningSegment, Moved, Parts as StuckParts, Reporting, ResolveError,
+    Resolved, Settling, Stated, Stuck, Watch, Watching,
 };
 use crate::stuck::{Delivering, Mover};
 
@@ -1200,28 +1200,8 @@ pub fn confirm_reported_outcome(
         .ok_or(NotConfirmed::NotStarted)?;
     let placed = started.placed(segment).ok_or(NotConfirmed::NotStarted)?;
     let actors = ports.actors();
-    // A provider doesn't confirm its own word: not the module, nor an actor of the party that publishes it.
-    let unknown = ports
-        .segments()
-        .unknown_move(order, segment)
-        .ok_or(NotConfirmed::Refused(ResolveError::NotUnknown))?;
-    if confirmer.acts.as_str() == unknown.provider.as_str() {
-        return Err(NotConfirmed::ConfirmerIsProvider);
-    }
-    let publisher = match ports
-        .catalogue()
-        .publishers()
-        .publisher(unknown.provider.as_str())
-    {
-        Some(rutent_prov::catalogue::Publisher::Party(party)) => Some(party),
-        Some(rutent_prov::catalogue::Publisher::Operator) => {
-            Some(actors.operator.party.as_str().to_owned())
-        }
-        None => None,
-    };
-    if publisher.is_some_and(|party| party == confirmer.party.as_str()) {
-        return Err(NotConfirmed::ConfirmerIsProvider);
-    }
+    // A provider doesn't confirm its own word.
+    not_the_provider(ports, order, segment, confirmer, &actors)?;
     // A failed resting on a refusal is confirmed only while the provider has said nothing since.
     if report.outcome == Resolved::Failed {
         let judged = judged_kept(ports, order, segment);
@@ -1237,14 +1217,7 @@ pub fn confirm_reported_outcome(
         record_entry(&history, &started.record)
     };
     let live = started.live(order, &placed, &actors, entry.as_ref());
-    let mut late = None;
-    ports.with_segments(&mut |segments, parts| {
-        late = Some(segments.late_statement(parts, &live, segment, other));
-    });
-    let late = late
-        .ok_or(NotConfirmed::NotLent)?
-        .map_err(NotConfirmed::NotEvidence)?;
-    let stated = Stated::from(&late);
+    let stated = taken_as_stated(ports, &live, segment, other)?;
     let history = ports.history();
     let confirming = ConfirmingSegment {
         order,
@@ -1281,20 +1254,110 @@ pub fn confirm_reported_outcome(
         .map_err(NotConfirmed::Refused)
 }
 
-/// Declines the outcome reported for the unknown `segment` of `order`.
+/// Declines the outcome reported for the unknown `segment` of `order` ([`Stuck::decline_segment_outcome`],
+/// `REQ-AUZ-1`): `decliner` is another actor than the reporter and than the segment's provider, permitted
+/// `DeclineOutcome`, `report` what it read in the report and `other` another maker's statement about the move, taken as
+/// evidence once. It settles and frees nothing; a new report of the move is admitted in its place.
 ///
 /// # Errors
 ///
-/// Nothing is lent to decline it yet.
+/// As [`confirm_reported_outcome`].
 pub fn decline_reported_outcome(
-    _ports: &mut dyn Ports,
-    _order: &Id,
-    _segment: &Id,
-    _decliner: &Actor,
-    _report: ReportNamed<'_>,
-    _other: &[u8],
+    ports: &mut dyn Ports,
+    order: &Id,
+    segment: &Id,
+    decliner: &Actor,
+    report: ReportNamed<'_>,
+    other: &[u8],
 ) -> Result<Moved, NotConfirmed> {
-    Err(NotConfirmed::NotLent)
+    let started = ports
+        .intake()
+        .started(order)
+        .cloned()
+        .ok_or(NotConfirmed::NotStarted)?;
+    let placed = started.placed(segment).ok_or(NotConfirmed::NotStarted)?;
+    let actors = ports.actors();
+    not_the_provider(ports, order, segment, decliner, &actors)?;
+    // The first view ends with this block, before the second `history()` below (see `report_kept_for`).
+    let entry = {
+        let history = ports.history();
+        record_entry(&history, &started.record)
+    };
+    let live = started.live(order, &placed, &actors, entry.as_ref());
+    let stated = taken_as_stated(ports, &live, segment, other)?;
+    let history = ports.history();
+    let mut declined = None;
+    ports.with_mover(&mut |stuck, parts, policy, _| {
+        declined = Some(stuck.decline_segment_outcome(
+            parts,
+            policy,
+            DecliningSegment {
+                order,
+                part: &placed.part,
+                segment,
+                decliner,
+                outcome: report.outcome,
+                report: report.version,
+                reported_with: report.evidence,
+                evidence: &stated,
+            },
+            &history,
+        ));
+    });
+    ports.fed();
+    declined
+        .ok_or(NotConfirmed::NotLent)?
+        .map_err(NotConfirmed::Refused)
+}
+
+/// That `actor` may answer the report of `segment`'s unknown move: a provider doesn't answer for its own word, not the
+/// module, nor an actor of the party that publishes it.
+fn not_the_provider(
+    ports: &mut dyn Ports,
+    order: &Id,
+    segment: &Id,
+    actor: &Actor,
+    actors: &Actors,
+) -> Result<(), NotConfirmed> {
+    let unknown = ports
+        .segments()
+        .unknown_move(order, segment)
+        .ok_or(NotConfirmed::Refused(ResolveError::NotUnknown))?;
+    if actor.acts.as_str() == unknown.provider.as_str() {
+        return Err(NotConfirmed::ConfirmerIsProvider);
+    }
+    let publisher = match ports
+        .catalogue()
+        .publishers()
+        .publisher(unknown.provider.as_str())
+    {
+        Some(rutent_prov::catalogue::Publisher::Party(party)) => Some(party),
+        Some(rutent_prov::catalogue::Publisher::Operator) => {
+            Some(actors.operator.party.as_str().to_owned())
+        }
+        None => None,
+    };
+    if publisher.is_some_and(|party| party == actor.party.as_str()) {
+        return Err(NotConfirmed::ConfirmerIsProvider);
+    }
+    Ok(())
+}
+
+/// `other`, a signed statement about `segment`'s move, taken as evidence, as a confirmation or a decline names it.
+fn taken_as_stated(
+    ports: &mut dyn Ports,
+    live: &Live<'_>,
+    segment: &Id,
+    other: &[u8],
+) -> Result<Stated, NotConfirmed> {
+    let mut late = None;
+    ports.with_segments(&mut |segments, parts| {
+        late = Some(segments.late_statement(parts, live, segment, other));
+    });
+    let late = late
+        .ok_or(NotConfirmed::NotLent)?
+        .map_err(NotConfirmed::NotEvidence)?;
+    Ok(Stated::from(&late))
 }
 
 /// Confirms the failed outcome a mover reported for the unknown `segment` of `order` (`Stuck::confirm_segment_outcome`,

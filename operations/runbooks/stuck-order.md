@@ -196,7 +196,7 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
     original; where the value may have moved, **stop and escalate**.
   - If the provider has answered settled since, confirming the failed report answers `not_done`:
     `its provider has since answered: decline this report`. After the report is declined, the `done` is reported by
-    itself. The transport has no call yet that declines a segment's report: **stop and escalate**.
+    itself. Decline it with `decline_segment_outcome`: the body of `confirm_segment_outcome`, naming the same report, on another maker's statement, by a login permitted `DeclineOutcome` that is neither the mover nor the segment's provider.
 - **Who may call it.** An operator login, listed in the register of actors, that holds `ConfirmOutcome` for that login.
   The confirmer is another actor than the mover (another party and another login) and than the segment's provider (not
   the provider's module, and not an actor of the party that publishes it).
