@@ -15,7 +15,7 @@ use rutent_contracts::reader::{
     Asked, GenesisHash, NetworkIdentity, ReaderQuestion, RequestId, TrustRule,
 };
 use rutent_contracts::router_api::{Id, Timestamp, Version};
-use rutent_reader_host::wire::{FromReader, ToReader, read_frame, write_frame};
+use rutent_reader_host::wire::{FromReader, SealResult, ToReader, read_frame, write_frame};
 use rutent_reader_kreivo::pins::MAX_ANCHOR_AGE_SECONDS;
 use rutent_reader_kreivo::serve::{Resume, Root, Settings, serve};
 use rutent_reader_kreivo::startup::Node;
@@ -824,6 +824,71 @@ fn a_save_the_host_does_not_seal_holds_a_question_no_longer_than_the_saves_bound
     );
     drop(s.feed);
     s.served.join().unwrap().unwrap();
+}
+
+/// Runs one save whose two exports take `cost` each and whose host seals it `delay` after being asked. Gives the
+/// reader's log and whether a state was written.
+fn sealed_late(cost: Duration, delay: Duration) -> (Vec<String>, bool) {
+    let s = saving(cost, Duration::from_secs(1));
+    let (call, digest) = wait_for(&s.sink, "a Seal call", |f| match f {
+        FromReader::Seal { call, digest } => Some((*call, digest.clone())),
+        _ => None,
+    });
+    std::thread::sleep(delay);
+    s.feed
+        .send(frame(&ToReader::Sealed {
+            call,
+            result: SealResult::Sealed {
+                seal: Host("key").seal(&digest).unwrap(),
+            },
+        }))
+        .unwrap();
+    // The serving loop answers a question only once the save is over.
+    s.feed
+        .send(frame(&ToReader::Question {
+            question: ReaderQuestion {
+                request: RequestId::from_random([3; 16]).unwrap(),
+                reader: Id::new("kreivo-reader").unwrap(),
+                network: Id::new("kreivo").unwrap(),
+                deadline: Timestamp::new("2026-12-06T12:00:00Z").unwrap(),
+                asked: Asked::NetworkRules(NoDetail {}),
+            },
+        }))
+        .unwrap();
+    wait_for(&s.sink, "an answer", |f| match f {
+        FromReader::Answer { .. } => Some(()),
+        _ => None,
+    });
+    let written = s.dir.0.join(STATE_FILE).exists();
+    let log = s
+        .sink
+        .frames()
+        .into_iter()
+        .filter_map(|f| match f {
+            FromReader::Log { line } => Some(line),
+            _ => None,
+        })
+        .collect();
+    drop(s.feed);
+    s.served.join().unwrap().unwrap();
+    (log, written)
+}
+
+// verifies: DEC-28
+#[test]
+fn a_saves_seal_gets_only_what_its_exports_left_of_the_bound() {
+    let delay = Duration::from_millis(1_500);
+    // With exports that cost nothing, a seal this late is within the 3 s bound, and the state is written.
+    let (log, written) = sealed_late(Duration::ZERO, delay);
+    assert!(written, "{log:?}");
+    // The exports take 2.5 s of the bound: the same seal would fit in 3 s of its own, not in what is left.
+    let (log, written) = sealed_late(Duration::from_millis(1_250), delay);
+    assert!(!written, "{log:?}");
+    assert!(
+        log.iter()
+            .any(|l| l.starts_with("the state was not saved: ") && l.contains("no seal in time")),
+        "{log:?}"
+    );
 }
 
 // verifies: DEC-28
