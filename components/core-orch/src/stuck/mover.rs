@@ -263,7 +263,7 @@ impl Mover {
 /// ```compile_fail
 /// use rutent_core_orch::stuck::{Resolved, Stated};
 /// fn forged(receipt: rutent_contracts::core_internal::Receipt) -> Stated {
-///     Stated { receipt, outcome: Some(Resolved::Failed) }
+///     Stated { receipt, outcome: Some(Resolved::Failed), refused: false }
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -274,6 +274,10 @@ pub struct Stated {
     /// `Unknown` for one that says it doesn't know. `None` of another provider's statement, which bears out
     /// nothing of the move itself, and only backs a confirmation as another maker's.
     outcome: Option<Resolved>,
+    /// Whether it is that provider's refusal of a segment's move left unknown
+    /// ([`crate::segments::Late::refused`]): its outcome stays [`Resolved::Unknown`], and a report of the move as
+    /// failed may still rest on it.
+    refused: bool,
 }
 
 impl Stated {
@@ -287,10 +291,19 @@ impl Stated {
         self.outcome
     }
 
+    /// Whether it is the provider's refusal of a move left unknown.
+    pub(crate) fn refused(&self) -> bool {
+        self.refused
+    }
+
     /// A statement as a test states it, for the test kit's own evidence: with the `test-support` feature only.
     #[cfg(feature = "test-support")]
     pub fn for_tests(receipt: Receipt, outcome: Option<Resolved>) -> Self {
-        Stated { receipt, outcome }
+        Stated {
+            receipt,
+            outcome,
+            refused: false,
+        }
     }
 }
 
@@ -305,6 +318,7 @@ impl From<&crate::segments::Late> for Stated {
                 Says::Unknown => Some(Resolved::Unknown),
                 Says::Nothing => None,
             },
+            refused: late.refused,
         }
     }
 }
@@ -604,7 +618,11 @@ impl Delivering<'_> {
         if is_receipt_of(&receipt, &step.entry) {
             return Err(NotTaken::Unattributable);
         }
-        Ok(Stated { receipt, outcome })
+        Ok(Stated {
+            receipt,
+            outcome,
+            refused: false,
+        })
     }
 
     /// Writes the move's flight: its operation signed and its question built, once. `None` where nothing can be
@@ -1600,7 +1618,11 @@ impl Delivering<'_> {
                 receipt.clone(),
             ));
         }
-        Ok(Stated { receipt, outcome })
+        Ok(Stated {
+            receipt,
+            outcome,
+            refused: false,
+        })
     }
 }
 

@@ -58,7 +58,7 @@ use crate::recalc::{Parts as RecalcParts, Recalculations};
 use crate::reversal::{At, Moving, Parts as ReversalParts, ReversalError, Reversals};
 use crate::segments::{
     Balance, BalanceRead, ConfirmedDone, GradingOutcome, Landings, Live, Parts as SegmentParts,
-    RaiseDesk, RepeatOf, Repeated, Says, Segments, UnbuiltPair,
+    REFUSED_REPEAT, RaiseDesk, RepeatOf, Repeated, Says, Segments, UnbuiltPair,
 };
 use crate::snapshot::Clock;
 use crate::snapshot::Price;
@@ -1063,6 +1063,9 @@ impl Jobs<'_> {
             let outcome = match late.says {
                 Says::Failed => Resolved::Failed,
                 Says::Settled => Resolved::Done,
+                // A refusal says nothing of the move, and nothing settles on it: it is still put before a second
+                // actor, with its warning, as the only way a move that was really refused is closed.
+                Says::Unknown if late.refused => Resolved::Failed,
                 Says::Unknown | Says::Nothing => continue,
             };
             let history = self.ports.history();
@@ -1090,7 +1093,7 @@ impl Jobs<'_> {
             reported.push(Reported {
                 unknown: one.clone(),
                 statement: late.receipt.clone(),
-                warning: None,
+                warning: late.refused.then_some(REFUSED_REPEAT),
                 taken: taken
                     .map_err(|why| format!("{why:?}"))
                     .and_then(|moved| match moved {

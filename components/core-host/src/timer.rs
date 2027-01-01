@@ -757,6 +757,17 @@ impl Timer {
                 told.push(graded);
             }
         }
+        // A report a second actor is to confirm, resting on a refusal, is written with its warning: a report is taken
+        // once, so this is too.
+        for report in &round.reported {
+            if let (Ok(version), Some(warning)) = (&report.taken, report.warning) {
+                eprintln!(
+                    "rutent-core-host: report version {version} of segment {} of order {} awaits confirmation (warning: {warning})",
+                    report.unknown.segment.as_str(),
+                    report.unknown.order.as_str()
+                );
+            }
+        }
         // A reversal closed by its resolution is written once, while its order is open.
         let mut closed = Vec::new();
         for closure in closures(&round) {

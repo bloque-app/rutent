@@ -561,6 +561,9 @@ pub enum Fault {
 }
 
 /// Outcome unknown. It carries nothing, and is left only on a later result with stated evidence.
+///
+/// A repeat's answer states the outcome of the operation under that transaction. A provider that can't tell it, or
+/// refuses only the repeat, answers `unknown`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Unknown {}

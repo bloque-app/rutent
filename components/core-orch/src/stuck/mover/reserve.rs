@@ -1139,6 +1139,7 @@ impl Delivering<'_> {
         Ok(super::Stated {
             receipt,
             outcome: failed.then_some(Resolved::Failed),
+            refused: false,
         })
     }
 }

@@ -187,6 +187,12 @@ When Core declares a part stuck, its schedule reports the outcome of a stuck seg
 kept, to the segment's mover (`AC-6`). That report settles nothing until another actor confirms it. The call that does it
 is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `operator-transport` 1.2.0).
 
+- **A report that rests on a refusal.** A provider's refusal, final or lifting at a known time, of a move left unknown
+  settles nothing and reads as unknown: an answer doesn't say which run of the operation made it, and a provider may
+  refuse only a repeat. Core still reports the move as failed, so that a move that was really refused can be closed, and
+  writes, with the report and again with its confirmation: `the provider refused a repeat: that doesn't say what became
+  of the original`. Before confirming such a report, check what became of the original; where the value may have moved,
+  **stop and escalate**, or decline it.
 - **Who may call it.** An operator login, listed in the register of actors, that holds `ConfirmOutcome` for that login.
   The confirmer is another actor than the mover (another party and another login) and than the segment's provider (not
   the provider's module, and not an actor of the party that publishes it).
