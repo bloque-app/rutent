@@ -5685,9 +5685,10 @@ fn entries_signed_with(core: &mut Core, key: &ed25519_dalek::SigningKey) -> usiz
         .count()
 }
 
-/// A report must never rest on an entry the log took unverified: only such an entry is ever stated again, so a report
-/// names no entry a later one replaces. Should that change, Core has to know a statement under each of its entries
-/// (a declined report, and a confirmation on the report's own statement).
+/// A report rests only on an entry the log took verified (`from_a_party`, `stuck/mod.rs:1973`, and `verified_party`,
+/// `stuck/party.rs:153`), and only an entry it took unverified is ever stated again: so a report names no entry a later
+/// one replaces. Should that change, Core has to know a statement under each of its entries (a declined report, and a
+/// confirmation on the report's own statement).
 // verifies: REQ-AUD-2, REQ-AUZ-4, INV-4
 #[test]
 fn no_report_rests_on_an_entry_the_log_took_unverified() {
@@ -6092,4 +6093,74 @@ fn a_statement_arriving_again_while_a_reversal_is_open_is_stated_again() {
     let settled = made_by(&settled, provider, &key);
     let (before, after) = arrives_again_after_a_change(&mut core, &order, &segment, &settled);
     assert_eq!(after, before + 1, "the reversal is still open");
+}
+
+/// The deposit carried out again and refused for a while, its order's stuck check run, and a key of the provider's that
+/// signs a `succeeded` Core has not listed yet.
+fn before_a_settled_answer_under_another_key() -> (Core, Id, Id, Vec<u8>) {
+    let (mut core, order, deposit) =
+        carried_out_again(ran_unanswered(), Behaviour::act(Act::RefuseLifting));
+    core.clock.advance(2 * kit::DECLARED + 5);
+    core.tick();
+    let key = core.other_statements_key(0);
+    let settled = settled_signed(&mut core, &order, &deposit, &key);
+    (core, order, deposit, settled)
+}
+
+/// A guard of the line a report's standing rests on: a statement Core verifies and the log took unverified is no report,
+/// refused as outside the order.
+// verifies: REQ-AUD-2, REQ-AUZ-4, INV-4
+#[test]
+fn a_report_on_an_entry_the_log_took_unverified_is_refused_as_outside_the_order() {
+    let (mut core, order, deposit, settled) = before_a_settled_answer_under_another_key();
+    core.catalogue_takes_statements_key(OUT_UNTRACKED, 0)
+        .expect("listed");
+    core.late_delivery(&order, &deposit, &settled)
+        .expect("kept");
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, 1);
+    core.clock.advance(2 * kit::DECLARED + 5);
+    let reported = core.tick().reported;
+    let refused: Vec<_> = reported
+        .iter()
+        .filter(|r| r.unknown.segment == deposit)
+        .map(|r| r.taken.clone().expect_err("refused"))
+        .collect();
+    assert_eq!(refused, ["OutsideTheOrder"], "{reported:?}");
+}
+
+/// A guard: a `done` is not confirmed on a report that names another move's entry.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_done_is_not_confirmed_on_the_receipt_of_another_moves_statement() {
+    use rutent_contracts::core_internal::Entry;
+    use rutent_core_orch::schedule::Ports as _;
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_done_on_a_verified_entry();
+    let another = core
+        .ports()
+        .history()
+        .iter()
+        .find(|(_, entry)| {
+            matches!(entry, Entry::Stated(s)
+            if s.what.statement.as_str() == rutent_contracts::provider_role::RESULT_SHAPE
+                && s.about.as_ref().is_some_and(|a| {
+                    a.segment.as_ref().is_some_and(|segment| *segment != deposit)
+                }))
+        })
+        .map(|(receipt, _)| receipt.clone())
+        .expect("another move's result");
+    floor_on(
+        &mut core,
+        OUT_UNTRACKED,
+        rutent_contracts::provider_role::EvidenceGrade::Statement,
+    );
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Done);
+    confirm.statement = another;
+    confirm.confirm_as(&bob).expect_err("refused");
+    assert!(
+        confirm.core.is_unknown(&order, &deposit),
+        "nothing closes it"
+    );
 }
