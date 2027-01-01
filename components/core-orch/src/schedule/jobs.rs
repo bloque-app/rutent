@@ -1299,6 +1299,8 @@ fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
                     kept.word = KeptWord {
                         says: Says::Nothing,
                         refused: false,
+                        // It can no longer be verified, and is said to stand so.
+                        against: then.against.map(|_| Against::Unverified),
                         ..then
                     };
                 } else if !verified {
