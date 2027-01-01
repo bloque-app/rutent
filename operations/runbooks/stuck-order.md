@@ -49,13 +49,22 @@ Resolving such a part too early could pay the same value twice. Take these in or
    and there is nothing to decide.
 
    The raise naming the cause (`rail_deposit_not_tied`) may be missing: after a restart that spans the segment's whole
-   time, or where the reader answers that it can't read the transaction, you get the stuck alert without the rail's own
-   reason. The core host's grading lines for the segment say what it waited on.
+   time, where the reader answers that it can't read the transaction, or where the cause was first found after the part
+   was already declared stuck (the stuck watch tells once). You then get the stuck alert without the rail's own reason.
+   The core host's grading lines for the segment say what it waited on.
 2. **Nobody decides or moves anything while the reported transaction may still land, or has landed.** The value may
    already be in the rail, and the provider may still pay it out. Core refuses a decision while the deposit has no final
    outcome (`ValueInMotion`); do not look for a way round it.
-3. **Only when it is shown that the value did not enter the rail** does the part go to "Resolving it, in two steps". If
-   the deposit still has no final outcome then, Core refuses the decision: escalate.
+3. **Only when it is shown that the value did not enter the rail** does the part go to "Resolving it, in two steps".
+   Core takes no decision until the deposit has a final outcome, so it gets one first, by "A stuck segment's reported
+   outcome: `confirm_segment_outcome`".
+   - **Nobody confirms `failed` because Core raised `no_matching_transfer` or `no_source_account`, or because the reader
+     sees nothing.** None of those shows that the value did not enter the rail. A wrong `failed` is what would pay twice.
+   - A `failed` takes **both**: the provider's own final word that it received nothing and will not pay out, **and** the
+     reported transaction looked up on the network (it failed, or holds no such transfer). If either is missing,
+     escalate.
+   - That call takes only a segment whose outcome is unknown. A deposit the provider answered, which waits for its
+     evidence, is not one: Core reports nothing to confirm, so escalate.
 
 ## Resolving it, in two steps
 
