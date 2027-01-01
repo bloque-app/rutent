@@ -15,15 +15,23 @@ Most often this means **Kreivo's runtime was upgraded**. Do not edit the pin to 
    if the pallets, call and event indices or types it reads are unchanged, the decoding still holds.
 3. If it holds, change `specs/METADATA` in a reviewed commit with the new hash, length and versions, the finalised
    block and who read it. If it doesn't, the decoding changes first, in the same commit.
-4. Until then the reader stays refusing and answers nothing. Once the reader's answers are wired into Core (a later
-   row), Core will treat the network's movements as unreadable, so orders wait; nothing is failed or refunded because
-   of it.
+4. Until then the reader stays refusing and answers nothing. Core treats the network's movements as unreadable, so
+   orders wait; nothing is failed or refunded because of it.
 
-**Before each Kreivo runtime upgrade the new layout must already be pinned**, or the reader stops reading at the first
-block that reports the new runtime. The layout of the runtime being replaced is pinned as the previous one
-(`specs/METADATA.previous` and its bytes, `specs/previous-metadata.scale`), so that the blocks it ran, the upgrade's own
-among them, are still decoded with it. No new runtime is pinned on a reader version that decodes only one runtime: it
-would decode the upgrade's block with the new layout.
+**A Kreivo runtime upgrade, in order:**
+
+- **Before it:** the new reader version, which pins the new runtime, is built and reviewed, but not installed: on the
+  old runtime it refuses to start, since the metadata at the finalised block is not the one it pins.
+- **During it:** the running reader has no layout of the new runtime and reads no block of it. Until the new version
+  is in, answers that need newer blocks are unreadable, and orders wait.
+- **After it:** read the metadata at a finalised block and compare it with the metadata prepared, and only then
+  install the new version. Blocks it has not read that are more than 200 behind the finalised head by then come only
+  from a history source (below): with none named, they are a gap.
+
+The layout of the runtime being replaced is pinned as the previous one (`specs/METADATA.previous` and its bytes,
+`specs/previous-metadata.scale`), so that the blocks it ran, the upgrade's own among them, are still decoded with it.
+No new runtime is pinned on a reader version that decodes only one runtime: it would decode the upgrade's block with
+the new layout.
 
 A different genesis hash is not an upgrade: it is another chain, and the pin of `specs/PINS` is not changed for it.
 
@@ -110,8 +118,10 @@ answers were all unreadable.
   reader answers every question with that label, says so every ten minutes, and `ReaderUnreadable` fires. Nobody
   restarts it or deletes its log: it is escalated for a person's decision. The mark that keeps it stopped is
   `blocks.stopped`; after that decision, the person moves it and the `blocks-*` files out of the directory.
-  One difference is not a conflict: at a block that installed a runtime (another runtime ran the next block, or it says
-  `CodeUpdated`), the `spec_version` a record names may differ.
+  Two differences are not a conflict. At a block that installed a runtime (another runtime ran the next block, or it
+  says `CodeUpdated`), the `spec_version` a record names may differ. And a record made from a block's events alone
+  doesn't hold a mandatory extrinsic of a version the reader doesn't know, which only the body shows: where it moved
+  nothing, its absence is no difference.
 - **`log_unavailable`.** The disk won't give the log: the reader doesn't start. The alert that fires is
   `ReaderUnreadable`; `ReaderNotStarted` is the entry in Core's log. Nothing is written over the sealed top. Restore the disk or the file it names, and restart it.
 - **A block that can't be written** is not read: it is read again at the next refresh, and while it lasts the answers
@@ -133,19 +143,24 @@ answers were all unreadable.
   is not answered.
 - **`read_from_block`** (the host's `light_client` setting) names the block an empty log begins at; with a log that
   holds blocks it is not used. The blocks from it to the first read are a gap, filled only from a history source.
-- **Filling from history sources.** A `light_client` trust rule may name `history`, archive endpoints of the network, `https` only.
-  The reader asks them, through the host, for the blocks it lacks or has not re-read, and believes none of it until it
-  has checked each header's hash, each body against its header and each block's events against its state root. An
-  endpoint is no quorum. The light client rule's `history_in_flight` (1 where not given, at most 8) bounds the requests
-  in flight, and the reader limit `history_calls_per_window` (3000 a minute) the calls; past it a call is refused, and
-  the reader waits 30 s and goes on, holding that against no block and no source. After five slow answers in a row, errors
-  and timeouts of over 1 s among them, it sends nothing for 30 s and then one request at a time, and fast good answers
-  raise that again; a fast error raises nothing. What it had checked before a pause it keeps, and goes on from there. It waits from 60 s up to 10 minutes after every source has failed on a block. While the log lacks blocks it says `history gap open: blocks a..b, for T s` every
-  ten minutes, and after an hour answers a question about them `history_gap_long`. Pass one of a gap keeps
-  `gap-<top>.hashes` beside the log and removes it once filled; `gap.since` says since when a gap has been open. Both
-  may be deleted with the reader stopped: they are only progress. After a restart a `gap-<top>.hashes` is used only as
-  far as the host's seal in `state.json` covers it (one file, the one last worked on): the rest of it is cut off, and a
-  file the seal does not cover, or whose first block is not the log's, is removed and read again from the sources.
+- **Filling from history sources.** A `light_client` trust rule may name `history`, archive endpoints of the network,
+  `https` only. The reader asks them, through the host, for the blocks it lacks or has not re-read, and believes none
+  of it until it has checked each header's hash, each body against its header and each block's events against its
+  state root. An endpoint is no quorum. The light client rule's `history_in_flight` (1 where not given, at most 8)
+  bounds the requests in flight, and the reader limit `history_calls_per_window` (3000 a minute) the calls; past it a
+  call is refused, and the reader waits 30 s and goes on, holding that against no block and no source. After five slow
+  answers in a row, errors and timeouts of over 1 s among them, it sends nothing for 30 s and then one request at a
+  time, and fast good answers raise that again; a fast error raises nothing. What it had checked before a pause it
+  keeps, and goes on from there. It waits from 60 s up to 10 minutes after every source has failed on a block. While
+  the log lacks blocks it says `history gap open: blocks a..b, for T s` every ten minutes, and after an hour answers a
+  question about them `history_gap_long`. Pass one of a gap keeps `gap-<top>.hashes` beside the log and removes it
+  once filled; `gap.since` says since when a gap has been open. Both may be deleted with the reader stopped: they are
+  only progress. After a restart a `gap-<top>.hashes` is used only as far as the host's seal in `state.json` covers it
+  (one file, the one last worked on): the rest of it is cut off, and a file the seal does not cover, or whose first
+  block is not the log's, is removed and read again from the sources. The network's listing and the host's settings
+  name the same list, in the same order. Core holds the two to each other at its start-up check (when it opens or
+  reopens, when the listing changes and when the host's address moves): where they differ it holds the reader off, and
+  the routes over the network wait.
 - **Alerting.** Core's `rutent_reader_last_unreadable_reason{network,reason}` carries the reason of the last unreadable
   answer. A host is not given a history source without an alert rule on `history_gap_long`.
 - **Limits.** The host's egress layer takes no answer over 512 KiB, and a body comes in hex, so a block whose body is
@@ -158,11 +173,11 @@ answers were all unreadable.
   needs the proof, and asks again with the usual wait between tries; if it lasts, the long-gap alert says so.
 - **Going back to an earlier reader version.** It starts from the same `state.json` and leaves the log files alone.
   Remove `read_from_block`, `history_in_flight`, `history_calls_per_window` and the trust rule's `history` from the
-  host's settings first: an earlier version refuses a setting it doesn't know. Once the earlier version has saved,
-  `state.json` holds no top for the log, so on coming forward again no logged block is taken on trust. The way out is
-  the same as after any restart: what is not joined is answered again only once it has been read from the network,
-  which for now reaches the 200 blocks below the finalised head; until then a question about it is answered as
-  unreadable, and Core waits.
+  host's settings first: an earlier version refuses a setting it doesn't know. Going back changes the listing too:
+  `history` leaves both, or Core holds the reader off. Once the earlier version has saved, `state.json` holds no top
+  for the log, so on coming forward again no logged block is taken on trust. The way out is the same as after any
+  restart: what is not joined is answered again only once it has been read from the network, which for now reaches the
+  200 blocks below the finalised head; until then a question about it is answered as unreadable, and Core waits.
 
 ## What the reader does not read
 
