@@ -112,6 +112,11 @@ all unreadable.
   doesn't know, moves its file to a name ending in `.set-aside`, whole. Its blocks are answered as unread, and
   `history_unavailable` is the honest answer. Once 30 days have passed since it was set aside, move it out of the
   directory and keep it; the reader notices at its next start.
+- **The runtime that ran a block.** A block is decoded with the layout of the runtime in its parent's state. A block
+  read from the network takes the light client's word for it; one from a history source takes its
+  `System.LastRuntimeUpgrade`, proven with its events. Where the light client doesn't answer for the parent (the lowest
+  of the 200 may be below what it holds), the block is decoded with the runtime of its own state and the reader says so
+  in its log. That is another runtime only for a block that applied an upgrade.
 - **The top and the seal.** The log's top is written into `state.json` with the hourly seal and on the host's stop.
   After a restart, blocks written after the sealed one, or in files that no longer chain to it, are answered from only
   once the reader has read them from the network again: the 200 below the finalised head by itself, older ones only

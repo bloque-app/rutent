@@ -131,6 +131,8 @@ pub struct Chain {
     by_hash: HashMap<String, u64>,
     /// The finalised head the last refresh started from.
     head: Option<String>,
+    /// The block whose state's runtime was read last, and its `spec_version`.
+    last_runtime: Option<(String, u32)>,
     /// The log of the blocks read, on disk.
     blocks: Option<Arc<Mutex<Log>>>,
     /// How long the log may lack blocks before the gap is long, and since when it has, in seconds since the epoch.
@@ -162,6 +164,7 @@ impl Chain {
             segments: Vec::new(),
             by_hash: HashMap::new(),
             head: None,
+            last_runtime: None,
             blocks: None,
             gap_long: GAP_LONG,
             gap_since: None,
@@ -334,6 +337,17 @@ impl Chain {
 
     /// The block at `hash`, which must be block `expected` if that is known: from the log if it holds it joined, else read
     /// from the node, decoded and appended to the log, which compares it with a record it holds.
+    /// The `spec_version` of the code in the state of the block `hash`. The last one read is kept: the walk asks for a
+    /// block's parent and then for the parent itself.
+    fn runtime_after(&mut self, node: &mut impl Node, hash: &str) -> Result<u32, String> {
+        if let Some((_, spec)) = self.last_runtime.as_ref().filter(|(at, _)| at == hash) {
+            return Ok(*spec);
+        }
+        let spec = node.spec_version(hash)?;
+        self.last_runtime = Some((hash.to_owned(), spec));
+        Ok(spec)
+    }
+
     fn take(
         &mut self,
         node: &mut impl Node,
@@ -365,19 +379,34 @@ impl Chain {
             }
             _ => {}
         }
-        // A block is decoded with the layout of the runtime that ran it, as its `LastRuntimeUpgrade` says; the record
-        // holds the runtime of the code after it. The two differ at the block that applied an upgrade. A block of a
-        // runtime the reader has no layout of is not decoded, and ends the walk like any block it can't read.
-        let spec = node.spec_version(hash)?;
-        let ran = node.last_runtime_upgrade(hash)?;
+        // A block is decoded with the layout of the runtime that ran it. That is the code in its parent's state, whose
+        // `spec_version` the client gives; the record holds the runtime of the code after the block. The two differ at
+        // the block that applied an upgrade. A block of a runtime the reader has no layout of is not decoded, and ends
+        // the walk like any block it can't read.
+        let spec = self.runtime_after(node, hash)?;
+        let block: Block = node.block(hash)?;
+        chained(block.number)?;
+        // The client may not answer for the parent: at the low edge of the window it is a block below the ones it still
+        // holds. The block is then, wherever in the walk it is, decoded with the runtime of its own state, which is the one that ran it unless it applied an upgrade. A block
+        // that applied one and is read that way is decoded with the new layout: it is not decoded at all, or it is kept
+        // as the new layout reads it.
+        let ran = match (block.number > 0).then(|| self.runtime_after(node, &block.parent)) {
+            Some(Ok(ran)) => ran,
+            Some(Err(why)) => {
+                self.log.push(format!(
+                    "block {}: the runtime of its parent can't be read ({why}): decoded with its own",
+                    block.number
+                ));
+                spec
+            }
+            None => spec,
+        };
         if self.layouts.of(ran).is_none() {
             return Err(format!(
                 "a block of runtime spec_version {ran}, not the pinned {}",
                 self.spec_version
             ));
         }
-        let block: Block = node.block(hash)?;
-        chained(block.number)?;
         let layout = self
             .layouts
             .of(ran)

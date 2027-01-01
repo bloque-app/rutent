@@ -30,11 +30,6 @@ pub trait Node {
     fn spec_version(&mut self, _hash: &str) -> Result<u32, String> {
         Err("this node does not read blocks".to_owned())
     }
-    /// The `spec_version` of the runtime that ran the block with the given hash, as its `System.LastRuntimeUpgrade`
-    /// says.
-    fn last_runtime_upgrade(&mut self, hash: &str) -> Result<u32, String> {
-        self.spec_version(hash)
-    }
     /// The block with the given hash: its number, its parent's hash, its extrinsics as the body carries them and the
     /// raw values of `System.Events` and `Timestamp.Now` at it. A block the client cannot give is an error, never an
     /// empty block.
