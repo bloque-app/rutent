@@ -43,10 +43,17 @@ A set of one (standalone or test) is written to the platform's record when the p
 ## When `StateJournalLong` fires
 
 The journal holds more records than its bound (20,000, `rutent_state_journal_records_bound`; the current count is
-`rutent_state_journal_records`). Nothing is wrong yet: writes still succeed and still reach a majority, only more slowly
-each time, because each one re-reads every replica's whole file. Compaction is not built, so the count only grows.
+`rutent_state_journal_records`) or more bytes than its bound (64 MiB, `rutent_state_journal_bytes_bound`; the current
+figure is `rutent_state_journal_bytes`). The records are frames, not writes: every write, an overwritten value's and a
+takeover's included, adds one. The bytes are the unit that costs, since each write re-reads every replica's whole file:
+a provider that writes values near its `max_bytes` reaches the byte bound long before the record bound. Writes still
+succeed and still reach a majority, only more slowly each time. Compaction is not built, so both figures only grow.
 
-1. Read the two figures, and the time a provider's state write takes now, to see how far over the bound the journal is.
+**Why this pages.** The alarm goes to the incident contact like every other, because a slow write inside a tick can
+make `TickLate` fire and delay the platform's work, and the remedy is a code change that someone has to ask for. Nothing
+is lost while it fires: read the figures the same day and hand them to the engineer.
+
+1. Read the four figures, and the time a provider's state write takes now, to see how far over the bound the journal is.
 2. Do not delete or edit a journal file or a replica: the journal is append-only and a copy that disagrees refuses the
    open. A shortened file is a lost acknowledged write.
 3. Tell the engineer, with the figures. The remedies are a higher bound, set from the measured write latency
