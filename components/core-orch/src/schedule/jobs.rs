@@ -1424,6 +1424,15 @@ pub fn confirm_reported_outcome(
     let actors = ports.actors();
     // A provider doesn't confirm its own word.
     not_the_provider(ports, order, segment, confirmer, &actors)?;
+    // What the confirmation verifies now is marked verified by Core before it is judged.
+    ports.with_reversals(&mut |reversals, parts, _| {
+        let at = At {
+            order,
+            part: &placed.part,
+            segment,
+        };
+        reversals.note_verified(parts, at);
+    });
     // No failed is confirmed while a kept statement of the segment's own provider stands against it, whatever the report
     // rests on. A failed naming the settled answer itself is no report Core made, and is refused as such below.
     if report.outcome == Resolved::Failed {

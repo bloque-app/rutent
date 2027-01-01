@@ -2668,6 +2668,27 @@ impl Reversals {
         restated
     }
 
+    /// Marks each statement kept of the move that Core verifies now, as a late delivery or a round would: a
+    /// confirmation judges them too, and what it verified holds after the key is retired.
+    pub(crate) fn note_verified(&mut self, parts: &Parts<'_>, at: At<'_>) {
+        let at_key = key(at.order, at.segment);
+        let Some((transaction, _)) = parts.segments.sent(at.order, at.segment) else {
+            return;
+        };
+        let transaction = transaction.clone();
+        let Some(provider) = parts
+            .segments
+            .order(at.order)
+            .and_then(|followed| find(followed, at).ok())
+            .map(|(_, segment)| segment.provider.as_str().to_owned())
+        else {
+            return;
+        };
+        for index in 0..self.later.get(&at_key).map_or(0, Vec::len) {
+            self.note_verified_here(parts, &at_key, index, &transaction, &provider);
+        }
+    }
+
     /// Whether Core itself verified the statement `bytes` kept of the move, while running.
     pub(crate) fn verified_here(&self, order: &Id, segment: &Id, bytes: &[u8]) -> bool {
         self.standing
