@@ -302,6 +302,8 @@ fn splitting(max_hops: u8, max_parts: u8) -> PolicyBounds {
     parse("bounds", value)
 }
 
+/// Before multi-part routing turns on, Core's stuck watch must cover every part of an order: it times only an order's
+/// first part (`CMP-CORE-ORCH`, the schedule's `watch` job).
 // verifies: REQ-QTE-16, DEC-8
 #[test]
 fn every_result_is_a_split_of_one_part() {
