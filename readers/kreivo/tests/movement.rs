@@ -355,3 +355,40 @@ fn a_movement_with_neither_address_is_unreadable_not_a_panic_and_a_named_to_neve
     };
     assert_eq!(answer(&ask, &[burn]), (None, None, false));
 }
+
+/// The question Core asks for a deposit into a private rail names the asset, the amount, the source account and the
+/// reported transaction, and no recipient: one such transfer is the movement, another sender's or a mint is none, and
+/// two are ambiguous.
+// verifies: REQ-ORD-33, DEC-28
+#[test]
+fn a_question_naming_only_the_sender_ties_the_one_transfer_from_it() {
+    let (asset, amt, source, r) = (id("100"), amount("500"), id("holding"), report(1, None));
+    let ask = Ask {
+        asset: &asset,
+        amount: &amt,
+        to: None,
+        from: Some(&source),
+        reported: Some(&r),
+    };
+    let one = transfer(1, 1, 0, "500", "holding", "alice");
+    let others = transfer(2, 1, 1, "500", "bob", "alice");
+    let mint = Transfer {
+        kind: Kind::Issued,
+        from: None,
+        ..transfer(3, 1, 2, "500", "bob", "holding")
+    };
+    assert_eq!(
+        answer(&ask, &[one.clone(), others.clone(), mint.clone()]).0,
+        Some("100-1-1".to_owned())
+    );
+    assert_eq!(answer(&ask, &[others, mint]), (None, None, false));
+    let second = transfer(4, 1, 3, "500", "holding", "carol");
+    assert_eq!(
+        answer(&ask, &[one, second]),
+        (
+            None,
+            Some(vec!["100-1-1".to_owned(), "100-1-4".to_owned()]),
+            false
+        )
+    );
+}

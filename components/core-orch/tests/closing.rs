@@ -480,6 +480,8 @@ impl Log {
 /// one before it settled, as the state machine takes them (`input-is-one-the-state-machine-takes`).
 struct Part<'a> {
     order: Id,
+    /// The part's id: `p1`, or `p2` for the second part of a split order.
+    part: String,
     segments: Vec<Id>,
     operations: &'a [Operation],
     end: RouteEnd,
@@ -527,6 +529,7 @@ impl<'a> Part<'a> {
         }
         Part {
             order: id(order),
+            part: "p1".to_owned(),
             segments,
             operations,
             end,
@@ -536,6 +539,75 @@ impl<'a> Part<'a> {
             states_for: BTreeMap::new(),
             reversals: Vec::new(),
         }
+    }
+
+    /// The order's id, and the part's where it isn't the first: what keeps two parts' records apart.
+    fn tag(&self) -> String {
+        match self.part.as_str() {
+            "p1" => self.order.as_str().to_owned(),
+            part => format!("{}-{part}", self.order.as_str()),
+        }
+    }
+
+    /// One order split into the parts `p1` and `p2`, chosen by one decision record.
+    fn split(
+        order: &str,
+        (first, first_end): (&'a [Operation], RouteEnd),
+        (second, second_end): (&'a [Operation], RouteEnd),
+        log: &'a Log,
+    ) -> [Self; 2] {
+        let parts = [("p1", first, first_end), ("p2", second, second_end)];
+        let segments = |part: &str, operations: &[Operation]| -> Vec<Id> {
+            (1..=operations.len())
+                .map(|n| id(&format!("{part}-s{n}")))
+                .collect()
+        };
+        let plans: Vec<Value> = parts
+            .iter()
+            .map(|(part, operations, _)| {
+                let plan: Vec<Value> = operations
+                    .iter()
+                    .zip(segments(part, operations))
+                    .map(|(op, segment)| {
+                        let op = serde_json::to_value(op).unwrap();
+                        json!({ "segment_id": segment, "provider": op["provider"], "kind": op["kind"], "from": op["from"], "to": op["to"] })
+                    })
+                    .collect();
+                json!({ "part_id": part, "segments": plan })
+            })
+            .collect();
+        log.push(Log::input(
+            order,
+            None,
+            None,
+            json!({ "kind": "route_chosen", "decision_record": "dr-1", "parts": plans }),
+            &format!("rec-{order}-0"),
+        ));
+        parts.map(|(part, operations, end)| {
+            let segments = segments(part, operations);
+            for (op, segment) in operations.iter().zip(&segments) {
+                log.push(Log::verified(json!({
+                    "call": "effect",
+                    "action": {
+                        "kind": "move_value", "order": order, "segment": segment, "provider": op.provider,
+                        "origin_reserve": operations[0].provider, "authorisation": "auth-1", "route": end,
+                    },
+                    "decision": { "request": "req-1", "decision": "dec-1", "answer": "permit", "receipt": receipt(0) },
+                })));
+            }
+            Part {
+                order: id(order),
+                part: part.to_owned(),
+                segments,
+                operations,
+                end,
+                log,
+                bound: RefCell::default(),
+                settled: RefCell::default(),
+                states_for: BTreeMap::new(),
+                reversals: Vec::new(),
+            }
+        })
     }
 
     /// The part, after Core carried out the reversal under `transaction` for it.
@@ -574,7 +646,7 @@ impl<'a> Part<'a> {
                 rutent_contracts::router_api::OperationKind::Route => "transfer",
                 rutent_contracts::router_api::OperationKind::Exchange => "conversion",
             };
-            let tx = format!("tx-{}-{before}", self.order.as_str());
+            let tx = format!("tx-{}-{before}", self.tag());
             let provider = op.provider.as_str();
             let bytes = result(
                 kind,
@@ -672,10 +744,10 @@ impl<'a> Part<'a> {
         if self.bound.borrow_mut().insert(place) {
             self.log.push(Log::input(
                 self.order.as_str(),
-                Some("p1"),
+                Some(self.part.as_str()),
                 Some(self.segments[place].as_str()),
                 json!({ "kind": "provider_bound" }),
-                &format!("rec-{}-bound-{place}", self.order.as_str()),
+                &format!("rec-{}-bound-{place}", self.tag()),
             ));
         }
         let party = self
@@ -714,10 +786,10 @@ impl<'a> Part<'a> {
                     .log
                     .admit(Log::input(
                         self.order.as_str(),
-                        Some("p1"),
+                        Some(self.part.as_str()),
                         Some(self.segments[place].as_str()),
                         json!({ "kind": "segment_settled", "evidence": cites }),
-                        &format!("rec-{}-{}", self.order.as_str(), place + 1),
+                        &format!("rec-{}-{}", self.tag(), place + 1),
                     ))
                     .map(|_| ());
             }
@@ -797,13 +869,13 @@ impl<'a> Part<'a> {
             actor("rutent-core", Role::Core),
             actor("operator", Role::Operator),
         );
-        let evidence = id(&format!("ev-{}-{place}", self.order.as_str()));
+        let evidence = id(&format!("ev-{}-{place}", self.tag()));
         let at = Timestamp::new("2026-11-10T09:00:00Z").unwrap();
         let (provider, transaction) = (id(provider), id(transaction));
         then(&ToGrade {
             evidence: &evidence,
             order: &self.order,
-            part: &id("p1"),
+            part: &id(&self.part),
             segment: &self.segments[place],
             provider: &provider,
             transaction: &transaction,
@@ -2336,10 +2408,14 @@ fn final_deposit_into_a_private_rail_closes_on_the_public_movement_into_it() {
           "to": { "node": { "network": "bank-rail" }, "asset": usdc }, "amount_in": "1000",
           "fee": { "asset": "USDC", "amount": "0" }, "amount_out": "1000", "figures": ["f-2"] },
     ])));
-    let catalogue = catalogue(&[
+    let mut catalogue = catalogue(&[
         ("reserve-x", "x-co", 3, &[]),
         ("reserve-wallet", "wallet-co", 3, &["bank-rail"]),
     ]);
+    catalogue.publish_operator_module("wallet-module").unwrap();
+    catalogue
+        .register_public_holding("polygon", "wallet-module", HOLDING)
+        .unwrap();
     let mut nets = Networks::default();
     nets.moved("co-ach", "tx-w", "ach-9", "polygon-holding", "USDC", "1000");
     nets.moved("polygon", "tx-d", "poly-9", "bank-rail-in", "USDC", "1000");
@@ -4876,4 +4952,637 @@ fn a_movement_another_order_took_backs_no_holder_for_the_second() {
         "{held:?}"
     );
     assert_eq!(held[1], None, "the second order's segment keeps no holder");
+}
+
+// ---- One movement, one segment, and the close of a final deposit into a private rail ----
+
+/// Accounts that are neither the node's holding account nor any route's destination.
+const OTHER: &str = "0x00000000000000000000000000000000000000ff";
+const ELSEWHERE: &str = "0x00000000000000000000000000000000000000ee";
+
+/// One token transfer inside a transaction, as a chain records it.
+struct Transfer {
+    index: u32,
+    from: &'static str,
+    to: &'static str,
+    amount: &'static str,
+}
+
+fn sent(index: u32, from: &'static str, to: &'static str) -> Transfer {
+    Transfer {
+        index,
+        from,
+        to,
+        amount: "1000",
+    }
+}
+
+/// `Networks`, its `movement_of` answered by the EVM reader's rule for a reported transaction: the transfers of that
+/// transaction of the asset, to and from the addresses the question names where it names them, of at least the amount,
+/// at the reported log position where there is one; several are ambiguous.
+struct ByReport {
+    nets: Networks,
+    /// The transfers of the one transaction `HASH` on `polygon`.
+    transfers: Vec<Transfer>,
+}
+
+impl ByReport {
+    fn new(transfers: Vec<Transfer>) -> Self {
+        let mut nets = Networks::default();
+        nets.served("polygon");
+        for t in &transfers {
+            let movement = format!("{HASH}:{}", t.index);
+            nets.moved("polygon", &movement, &movement, t.to, "USDC", t.amount);
+        }
+        ByReport { nets, transfers }
+    }
+}
+
+impl PublicRecords for ByReport {
+    fn rules(&self, network: &str) -> Result<Option<NetworkRules>, Unreadable> {
+        self.nets.rules(network)
+    }
+
+    fn status(&self, network: &str, movement: &MovementId) -> Result<Status, Unreadable> {
+        self.nets.status(network, movement)
+    }
+
+    fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable> {
+        self.nets
+            .asked
+            .borrow_mut()
+            .push((network.to_owned(), matching.clone()));
+        let (Some(_), Some(reported), "polygon") =
+            (matching.asked(), matching.reported.as_ref(), network)
+        else {
+            return Ok(None);
+        };
+        let found: Vec<&Transfer> = self
+            .transfers
+            .iter()
+            .filter(|t| {
+                reported.hash == HASH
+                    && reported.log_position.is_none_or(|p| p == t.index)
+                    && matching.to.as_ref().is_none_or(|to| to.as_str() == t.to)
+                    && matching
+                        .from
+                        .as_ref()
+                        .is_none_or(|from| from.as_str() == t.from)
+                    && t.amount.parse::<u128>().unwrap()
+                        >= matching.amount.as_str().parse::<u128>().unwrap()
+            })
+            .collect();
+        if found.len() > 1 {
+            return Err(Unreadable::Ambiguous(rutent_contracts::reader::Ambiguous {
+                candidates: found
+                    .iter()
+                    .map(|t| id(&format!("{HASH}:{}", t.index)))
+                    .collect(),
+                more: false,
+            }));
+        }
+        Ok(found.first().map(|t| Moved {
+            id: MovementId::new(format!("{HASH}:{}", t.index)).unwrap(),
+            destination: t.to.to_owned(),
+            read_by: read_by(network),
+        }))
+    }
+
+    fn spelling(&self, network: &str, asset: &str) -> Result<Option<Id>, Unreadable> {
+        self.nets.spelling(network, asset)
+    }
+}
+
+/// `co-ach` into the public `polygon`, then a final deposit from it into `to`.
+fn through_polygon_into(to: &str) -> Vec<Operation> {
+    let usdc = json!({ "id": "USDC", "decimals": 6 });
+    route(Some(json!([
+        { "kind": "withdrawal", "provider": "reserve-x", "from": { "node": { "network": "co-ach" }, "asset": usdc },
+          "to": { "node": "polygon", "asset": usdc }, "amount_in": "1000", "fee": { "asset": "USDC", "amount": "0" },
+          "amount_out": "1000", "figures": ["f-1"] },
+        { "kind": "deposit", "provider": "reserve-wallet", "from": { "node": "polygon", "asset": usdc },
+          "to": { "node": { "network": to }, "asset": usdc }, "amount_in": "1000",
+          "fee": { "asset": "USDC", "amount": "0" }, "amount_out": "1000", "figures": ["f-2"] },
+    ])))
+}
+
+/// `polygon` public, `bank-rail` private, and `polygon`'s holding account at `HOLDING` where `held`.
+fn private_rail_world(held: bool) -> Catalogue {
+    let mut catalogue = catalogue(&[
+        ("reserve-x", "x-co", 3, &[]),
+        ("reserve-wallet", "wallet-co", 3, &["bank-rail"]),
+    ]);
+    if held {
+        catalogue.publish_operator_module("wallet-module").unwrap();
+        catalogue
+            .register_public_holding("polygon", "wallet-module", HOLDING)
+            .unwrap();
+    }
+    catalogue
+}
+
+/// A succeeded result of `kind` for `transaction`, moving 1000, naming the public transaction `HASH` at `position`.
+fn reporting(kind: &str, maker: &str, transaction: &str, position: Option<u32>) -> Vec<u8> {
+    let plain = result(
+        kind,
+        maker,
+        transaction,
+        ("1000", "1000"),
+        ("USDC", "0"),
+        json!([piece(3, "book", maker)]),
+    );
+    let mut value: Value = serde_json::from_slice(&plain).unwrap();
+    value["statement"]["outcome"]["public_transaction"] = match position {
+        Some(position) => json!({ "hash": HASH, "log_position": position }),
+        None => json!({ "hash": HASH }),
+    };
+    let envelope = snapshot_support::envelope(
+        &snapshot_support::deployment(),
+        RESULT_SHAPE,
+        maker,
+        2_000,
+        value["statement"].clone(),
+    );
+    snapshot_support::sign(envelope, &snapshot_support::statements_key(maker, 1))
+}
+
+/// Grades the segment at `place` of `part` on `chain`, its result naming `HASH` at `position`.
+fn grade_reporting(
+    part: &Part<'_>,
+    place: usize,
+    position: Option<u32>,
+    catalogue: &Catalogue,
+    chain: &ByReport,
+    closing: &mut Closing,
+) -> (Graded, Result<(), String>) {
+    let books = Kept::default();
+    let mut ev = Evidenced {
+        catalogue,
+        records: rutent_core_orch::closing::Public::stand_in(chain),
+        books: &books,
+        closing,
+    };
+    let (kind, provider) = [("withdrawal", "reserve-x"), ("deposit", "reserve-wallet")][place];
+    let tx = format!("tx-{place}-{}", part.part);
+    let bytes = reporting(kind, provider, &tx, position);
+    part.try_grade(&mut ev, place, provider, &tx, &bytes, "1000")
+}
+
+/// The part's withdrawal, settled on its reserve's statement with no public transaction, then its deposit graded.
+fn deposit_after_withdrawal(
+    part: &Part<'_>,
+    position: Option<u32>,
+    catalogue: &Catalogue,
+    chain: &ByReport,
+    closing: &mut Closing,
+) -> (Graded, Result<(), String>) {
+    let books = Kept::default();
+    if !part.settled.borrow().contains(&0) {
+        let mut ev = Evidenced {
+            catalogue,
+            records: rutent_core_orch::closing::Public::stand_in(chain),
+            books: &books,
+            closing,
+        };
+        part.settle_before(&mut ev, 1);
+    }
+    grade_reporting(part, 1, position, catalogue, chain, closing)
+}
+
+fn closed(graded: &(Graded, Result<(), String>)) -> bool {
+    matches!(graded.0, Graded::Settles { .. }) && graded.1.is_ok()
+}
+
+/// Two parts of one order, their final deposits into `first_to` and `second_to`.
+fn two_parts<'a>(
+    first: &'a [Operation],
+    second: &'a [Operation],
+    (first_to, second_to): (&str, &str),
+    log: &'a Log,
+) -> [Part<'a>; 2] {
+    Part::split(
+        "ord-1",
+        (first, end(first_to, "acct-9", ("USDC", 6), "1000")),
+        (second, end(second_to, "acct-9", ("USDC", 6), "1000")),
+        log,
+    )
+}
+
+/// Both parts report the one transfer out of the holding account: exactly the first graded closes on it.
+fn only_the_first_part_closes(first_to: &str, second_to: &str) {
+    let catalogue = private_rail_world(true);
+    let chain = ByReport::new(vec![sent(0, HOLDING, "acct-9")]);
+    let (first, second) = (
+        through_polygon_into(first_to),
+        through_polygon_into(second_to),
+    );
+    let log = Log::default();
+    let parts = two_parts(&first, &second, (first_to, second_to), &log);
+    let mut closing = Closing::new();
+    let graded: Vec<_> = parts
+        .iter()
+        .map(|part| deposit_after_withdrawal(part, None, &catalogue, &chain, &mut closing))
+        .collect();
+    assert!(closed(&graded[0]), "{graded:#?}");
+    assert_eq!(graded[1].0, Graded::Waits(Short::MovementShared));
+}
+
+// verifies: REQ-ORD-38
+#[test]
+fn one_movement_closes_one_of_two_private_rail_parts_of_an_order() {
+    only_the_first_part_closes("bank-rail", "bank-rail");
+}
+
+// verifies: REQ-ORD-38
+#[test]
+fn a_movement_a_public_deposit_closed_on_closes_no_private_rail_part_of_the_same_order() {
+    only_the_first_part_closes("polygon", "bank-rail");
+}
+
+// verifies: REQ-ORD-38
+#[test]
+fn a_movement_a_private_rail_part_closed_on_closes_no_other_part_of_the_same_order() {
+    only_the_first_part_closes("bank-rail", "polygon");
+}
+
+// verifies: REQ-ORD-38
+#[test]
+fn a_final_private_deposit_takes_no_movement_an_earlier_segment_of_its_part_took() {
+    let catalogue = private_rail_world(true);
+    // The value arriving at the holding account, sent by that account itself, so the sender agrees.
+    let chain = ByReport::new(vec![sent(0, HOLDING, HOLDING)]);
+    let route = through_polygon_into("bank-rail");
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("bank-rail", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let withdrawal = grade_reporting(&part, 0, None, &catalogue, &chain, &mut closing);
+    assert!(closed(&withdrawal));
+    assert_eq!(
+        closing.evidences("polygon", &format!("{HASH}:0")),
+        Some(("ord-1", "p1-s1")),
+        "the withdrawal took the movement"
+    );
+    let deposit = grade_reporting(&part, 1, None, &catalogue, &chain, &mut closing);
+    assert_eq!(deposit.0, Graded::Waits(Short::MovementShared));
+}
+
+/// The segment inside a private node still closes on the node's own pair of movements, in and out, though the movement
+/// in is the withdrawal's own and the movement out the exit deposit's.
+// verifies: REQ-ORD-38, REQ-ORD-33
+#[test]
+fn a_segment_inside_a_private_node_still_closes_on_the_movements_in_and_out() {
+    let route = route(None);
+    let (catalogue, mut nets, books) = fixture_world();
+    nets.moved("polygon", "tx-d", "poly-55", "acct-9", "USDC", D.1);
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("polygon", "acct-9", ("USDC", 6), D.1),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let exchange = result(
+        "conversion",
+        "exchange-a",
+        "tx-x",
+        X,
+        ("COP", "199800"),
+        json!([piece(3, "book-x", "exchange-a")]),
+    );
+    for (place, provider, tx, bytes, out) in [
+        (
+            0,
+            "reserve-bank-co",
+            "tx-w",
+            withdrawal("tx-w", json!([piece(3, "book-w", "reserve-bank-co")])),
+            W.1,
+        ),
+        (1, "exchange-a", "tx-x", exchange, X.1),
+    ] {
+        settles(part.grade(
+            &mut grading(&catalogue, &nets, &books, &mut closing),
+            place,
+            provider,
+            tx,
+            &bytes,
+            out,
+        ));
+    }
+    let (_, whats) = settles(part.grade(
+        &mut grading(&catalogue, &nets, &books, &mut closing),
+        2,
+        "reserve-wallet",
+        "tx-d",
+        &deposit("tx-d", json!([piece(1, "poly-55", "polygon")])),
+        D.1,
+    ));
+    let pair: Vec<_> = named(&whats)
+        .into_iter()
+        .filter(|e| e.1 == "p1-s2")
+        .map(|e| e.4)
+        .collect();
+    assert_eq!(
+        pair,
+        [
+            moved("co-ach", "ach-77", Some("ledger-in")),
+            moved("polygon", "poly-55", Some("ledger-in"))
+        ]
+    );
+}
+
+/// Two parts of equal amount, each with its own movement, both close, whichever is graded first.
+// verifies: REQ-ORD-38, REQ-ORD-33
+#[test]
+fn two_private_rail_parts_with_their_own_movements_both_close_in_either_order() {
+    for order in [[0_usize, 1], [1, 0]] {
+        let catalogue = private_rail_world(true);
+        let chain = ByReport::new(vec![
+            sent(0, HOLDING, ELSEWHERE),
+            sent(1, HOLDING, ELSEWHERE),
+        ]);
+        let route = through_polygon_into("bank-rail");
+        let log = Log::default();
+        let parts = two_parts(&route, &route, ("bank-rail", "bank-rail"), &log);
+        let mut closing = Closing::new();
+        for at in order {
+            let position = u32::try_from(at).unwrap();
+            let graded = deposit_after_withdrawal(
+                &parts[at],
+                Some(position),
+                &catalogue,
+                &chain,
+                &mut closing,
+            );
+            assert!(closed(&graded), "{order:?}: {graded:#?}");
+        }
+    }
+}
+
+/// A movement another order took stays refused to a private rail's deposit.
+// verifies: REQ-ORD-38
+#[test]
+fn a_private_rail_deposit_takes_no_movement_another_order_took() {
+    let catalogue = private_rail_world(true);
+    let chain = ByReport::new(vec![sent(0, HOLDING, ELSEWHERE)]);
+    let route = through_polygon_into("bank-rail");
+    let log = Log::default();
+    let parts: Vec<Part> = ["ord-1", "ord-2"]
+        .into_iter()
+        .map(|order| {
+            Part::new(
+                order,
+                &route,
+                end("bank-rail", "acct-9", ("USDC", 6), "1000"),
+                &log,
+            )
+        })
+        .collect();
+    let mut closing = Closing::new();
+    let graded: Vec<_> = parts
+        .iter()
+        .map(|part| deposit_after_withdrawal(part, None, &catalogue, &chain, &mut closing))
+        .collect();
+    assert!(closed(&graded[0]), "{graded:#?}");
+    assert_eq!(graded[1].0, Graded::Waits(Short::MovementShared));
+}
+
+/// A deposit into a private rail graded on `transfers`, then the operator told: what it answered and each raise made,
+/// the second raising asked after a restart adding none.
+fn private_rail_deposit_on(
+    held: bool,
+    transfers: Vec<Transfer>,
+) -> (Graded, Vec<rutent_contracts::core_internal::Difference>) {
+    let catalogue = private_rail_world(held);
+    let chain = ByReport::new(transfers);
+    let route = through_polygon_into("bank-rail");
+    let log = Log::default();
+    let part = Part::new(
+        "ord-1",
+        &route,
+        end("bank-rail", "acct-9", ("USDC", 6), "1000"),
+        &log,
+    );
+    let mut closing = Closing::new();
+    let (mut channel, mut ids) = (
+        Channel {
+            raised: Vec::new(),
+            reaches: true,
+        },
+        Counter(0),
+    );
+    let mut graded = None;
+    // Graded twice before a restart and once after it: told once.
+    for restart in [false, false, true] {
+        if restart {
+            closing = Closing::recorded(&log.entries());
+        }
+        let (answer, admitted) =
+            deposit_after_withdrawal(&part, None, &catalogue, &chain, &mut closing);
+        admitted.unwrap();
+        let books = Kept::default();
+        let mut ev = Evidenced {
+            catalogue: &catalogue,
+            records: rutent_core_orch::closing::Public::stand_in(&chain),
+            books: &books,
+            closing: &mut closing,
+        };
+        raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
+        graded = Some(answer);
+    }
+    let raised = raises_in(&log)
+        .into_iter()
+        .map(|(raise, _)| raise.difference)
+        .collect();
+    (graded.unwrap(), raised)
+}
+
+fn not_tied(
+    why: rutent_contracts::core_internal::RailNotTied,
+) -> rutent_contracts::core_internal::Difference {
+    rutent_contracts::core_internal::Difference::RailDepositNotTied {
+        order: id("ord-1"),
+        segment: id("p1-s2"),
+        network: id("polygon"),
+        why,
+    }
+}
+
+/// With no holding account in force at the source node the deposit closes on nothing, whatever the reported
+/// transaction holds, and the operator is told once.
+// verifies: REQ-ORD-33, REQ-ORD-39, REQ-CAT-23
+#[test]
+fn a_private_rail_deposit_without_a_source_account_waits_and_is_raised_once() {
+    let (graded, raised) = private_rail_deposit_on(false, vec![sent(0, OTHER, ELSEWHERE)]);
+    assert_eq!(graded, Graded::Waits(Short::NoSourceAccount));
+    assert_eq!(
+        raised,
+        [not_tied(
+            rutent_contracts::core_internal::RailNotTied::NoSourceAccount
+        )]
+    );
+}
+
+/// No transfer of the asset and exact amount from the source account, another sender's or a larger one: the deposit
+/// waits and the operator is told once.
+// verifies: REQ-ORD-33, REQ-ORD-39
+#[test]
+fn a_private_rail_deposit_with_no_matching_transfer_waits_and_is_raised_once() {
+    let larger = Transfer {
+        amount: "1001",
+        ..sent(0, HOLDING, ELSEWHERE)
+    };
+    for transfers in [vec![sent(0, OTHER, ELSEWHERE)], vec![larger]] {
+        let (graded, raised) = private_rail_deposit_on(true, transfers);
+        assert!(
+            matches!(graded, Graded::Waits(Short::NoPublicRecord(_))),
+            "{graded:?}"
+        );
+        assert_eq!(
+            raised,
+            [not_tied(
+                rutent_contracts::core_internal::RailNotTied::NoMatchingTransfer
+            )]
+        );
+    }
+}
+
+/// Two matching transfers in the reported transaction tie none: the deposit waits and the operator is told once.
+// verifies: REQ-ORD-33, REQ-ORD-39
+#[test]
+fn a_private_rail_deposit_with_two_matching_transfers_waits_and_is_raised_once() {
+    let (graded, raised) = private_rail_deposit_on(
+        true,
+        vec![sent(0, HOLDING, ELSEWHERE), sent(1, HOLDING, OTHER)],
+    );
+    assert!(
+        matches!(
+            graded,
+            Graded::Waits(Short::ReaderUnreadable {
+                why: Unreadable::Ambiguous(_),
+                ..
+            })
+        ),
+        "{graded:?}"
+    );
+    assert!(
+        matches!(
+            raised.as_slice(),
+            [rutent_contracts::core_internal::Difference::AmbiguousMovement { .. }]
+        ),
+        "{raised:?}"
+    );
+}
+
+/// The movement evidence `log` holds of `segment`, rewritten as evidence of `other`, naming its rail where `rail`.
+fn evidence_again(log: &Log, segment: &str, other: &str, rail: Option<&str>) -> Entry {
+    let mut entry = log
+        .entries()
+        .into_iter()
+        .find_map(|(_, e)| match &e {
+            Entry::Verified(VerifiedEntry {
+                what:
+                    What::Evidence {
+                        segment: s,
+                        movement: Some(_),
+                        ..
+                    },
+                ..
+            }) if s.as_str() == segment => Some(e),
+            _ => None,
+        })
+        .expect("its movement's evidence");
+    // Resting on that segment's own result.
+    let result = log.push(Log::stated(
+        "reserve-wallet",
+        "reserve-wallet",
+        "provider",
+        RESULT_SHAPE,
+        "ord-1",
+        other,
+        "tx-again",
+    ));
+    let Entry::Verified(VerifiedEntry {
+        what:
+            What::Evidence {
+                evidence,
+                segment: s,
+                rests_on,
+                movement: Some(movement),
+                ..
+            },
+        ..
+    }) = &mut entry
+    else {
+        unreachable!()
+    };
+    *evidence = id(&format!("ev-again-{other}"));
+    *s = id(other);
+    *rests_on = vec![result];
+    movement.node = rail.map(id);
+    entry
+}
+
+/// The log admits no second segment for the movement a private rail's deposit closed on, nor that deposit one another
+/// segment took; a log holding such an entry from before still opens, takes what it holds and reports it.
+// verifies: REQ-ORD-38
+#[test]
+fn the_log_admits_no_shared_private_rail_close_and_an_older_log_holding_one_opens_and_reports_it() {
+    for (first_to, second_to, again_rail) in [
+        ("bank-rail", "bank-rail", Some("bank-rail")),
+        ("bank-rail", "polygon", None),
+        ("polygon", "bank-rail", Some("bank-rail")),
+    ] {
+        let catalogue = private_rail_world(true);
+        let chain = ByReport::new(vec![sent(0, HOLDING, "acct-9")]);
+        let (first, second) = (
+            through_polygon_into(first_to),
+            through_polygon_into(second_to),
+        );
+        let log = Log::default();
+        let parts = two_parts(&first, &second, (first_to, second_to), &log);
+        let mut closing = Closing::new();
+        for part in &parts {
+            let mut ev = Evidenced {
+                catalogue: &catalogue,
+                records: rutent_core_orch::closing::Public::stand_in(&chain),
+                books: &Kept::default(),
+                closing: &mut closing,
+            };
+            part.settle_before(&mut ev, 1);
+        }
+        assert!(closed(&grade_reporting(
+            &parts[0],
+            1,
+            None,
+            &catalogue,
+            &chain,
+            &mut closing
+        )));
+        assert!(
+            Closing::recorded(&log.entries())
+                .shared_rail_closes()
+                .is_empty()
+        );
+
+        let again = evidence_again(&log, "p1-s2", "p2-s2", again_rail);
+        assert_eq!(
+            log.admit(again.clone()).unwrap_err(),
+            "one public movement evidences one segment of one order: another relied on it already",
+            "{first_to} then {second_to}"
+        );
+        // As a log written before the rule holds it.
+        log.push(again);
+        let reopened = Closing::recorded(&log.entries());
+        let shared = reopened.shared_rail_closes();
+        assert_eq!(shared.len(), 1, "{shared:?}");
+        assert_eq!(shared[0].segments, ["p1-s2", "p2-s2"]);
+        assert!(shared[0].line().contains("ALERT") && shared[0].line().contains("order=ord-1"));
+        assert!(reopened.relied_on("polygon", &format!("{HASH}:0")));
+    }
 }
