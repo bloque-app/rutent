@@ -16,12 +16,12 @@ use common::*;
 use parity_scale_codec::{Compact, Encode};
 use rutent_contracts::provider_role::{NoDetail, PublicTransaction};
 use rutent_contracts::reader::{
-    Answered, Asked, GenesisHash, NetworkIdentity, ReaderAnswer, ReaderQuestion, RequestId,
-    Standing, TrustRule,
+    Answered, Asked, GenesisHash, LightClientSources, NetworkIdentity, ReaderAnswer,
+    ReaderQuestion, RequestId, RpcEndpoint, Standing, TrustRule,
 };
 use rutent_contracts::router_api::{Amount, Id, Timestamp, Version};
 use rutent_reader_host::config::LightClientRule;
-use rutent_reader_host::wire::{FromReader, ToReader, read_frame, write_frame};
+use rutent_reader_host::wire::{FromReader, HistoryResult, ToReader, read_frame, write_frame};
 use rutent_reader_kreivo::blocklog::{Class, Extrinsic, ExtrinsicKind, Log, Logged, Mark, RETAIN};
 use rutent_reader_kreivo::events::Layout;
 use rutent_reader_kreivo::events::transaction_hash;
@@ -272,6 +272,8 @@ struct Reader {
     answers: Vec<ReaderAnswer>,
     log: Vec<String>,
     seals: usize,
+    /// The history calls asked: the endpoint and the body.
+    history: Vec<(String, String)>,
     served: std::thread::JoinHandle<std::io::Result<()>>,
 }
 
@@ -292,6 +294,22 @@ impl Reader {
         dir: &Dir,
         chain: &Chain,
         rule: Option<LightClientRule>,
+        adjust: impl FnOnce(&mut Settings),
+    ) -> Self {
+        Self::start_trusting(
+            dir,
+            chain,
+            rule,
+            TrustRule::LightClient(Default::default()),
+            adjust,
+        )
+    }
+
+    fn start_trusting(
+        dir: &Dir,
+        chain: &Chain,
+        rule: Option<LightClientRule>,
+        trust: TrustRule,
         adjust: impl FnOnce(&mut Settings),
     ) -> Self {
         let (feed, input) = mpsc::channel();
@@ -320,6 +338,7 @@ impl Reader {
             answers: Vec::new(),
             log: Vec::new(),
             seals: 0,
+            history: Vec::new(),
             served,
         };
         reader.send(&ToReader::Start {
@@ -329,7 +348,7 @@ impl Reader {
             identity: NetworkIdentity::GenesisHash {
                 hash: GenesisHash::new(kreivo_genesis()).unwrap(),
             },
-            trust: TrustRule::LightClient(Default::default()),
+            trust,
             light_client: rule,
         });
         reader
@@ -385,6 +404,19 @@ impl Reader {
                     self.answers.push(serde_json::from_value(answer).unwrap());
                 }
                 FromReader::Log { line } => self.log.push(line),
+                FromReader::History {
+                    call,
+                    endpoint,
+                    body,
+                } => {
+                    self.history.push((endpoint, body));
+                    self.send(&ToReader::History {
+                        call,
+                        result: HistoryResult::Unreadable {
+                            why: "no_answer".to_owned(),
+                        },
+                    });
+                }
                 _ => {}
             }
         }
@@ -1417,4 +1449,30 @@ fn a_clean_stop_saves_the_logs_top_and_the_reader_exits() {
         state.contains("log_top"),
         "the log's top is saved: {state:?}"
     );
+}
+
+fn with_history() -> TrustRule {
+    TrustRule::LightClient(LightClientSources {
+        history: vec![RpcEndpoint::new("https://archive.kreivo.example").unwrap()],
+    })
+}
+
+// verifies: DEC-28
+#[test]
+fn a_reader_with_a_history_source_asks_it_for_what_its_log_lacks_and_states_its_trust_rule() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    let mut reader =
+        Reader::start_trusting(&dir, &chain, from_block(100), with_history(), saves_often);
+    let Answered::NetworkRules { rules } = reader.ask(Asked::NetworkRules(NoDetail {})) else {
+        panic!("no rules");
+    };
+    assert_eq!(rules.trust, with_history(), "as configured");
+    reader.read(1);
+    reader.until("a history call", |r| !r.history.is_empty());
+    let (endpoint, body) = reader.history[0].clone();
+    assert_eq!(endpoint, "https://archive.kreivo.example");
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(body["method"], "chain_getHeader", "{body}");
+    assert_eq!(body["jsonrpc"], "2.0");
+    reader.stop();
 }

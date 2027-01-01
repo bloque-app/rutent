@@ -13,11 +13,13 @@ use common::Dir;
 use rutent_contracts::provider_role::PublicTransaction;
 use rutent_contracts::reader::{Answered, Asked};
 use rutent_contracts::router_api::{Amount, Id};
+use rutent_reader_host::wire::{FromReader, HistoryResult, ToReader, read_frame};
 use rutent_reader_kreivo::blocklog::{Fault, Log, Logged};
 use rutent_reader_kreivo::client::last_runtime_upgrade_through;
 use rutent_reader_kreivo::events::{Layout, transaction_hash};
 use rutent_reader_kreivo::filler::{Filler, Step};
 use rutent_reader_kreivo::history::{Archive, Call, Pacer, Reply};
+use rutent_reader_kreivo::link::{Link, LinkArchive};
 use rutent_reader_kreivo::pins;
 use rutent_reader_kreivo::read::{Chain as Window, Layouts};
 use rutent_reader_kreivo::startup::{Block, Node};
@@ -1034,4 +1036,124 @@ fn the_light_client_reads_the_runtime_that_ran_a_block_from_its_last_runtime_upg
         )]
     );
     assert!(last_runtime_upgrade_through(&mut |_, _| Ok(Value::Null), "0xab").is_err());
+}
+
+// The archive over the host's link.
+
+#[derive(Clone, Default)]
+struct Wire(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Wire {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Wire {
+    /// The history calls written, once there are `n`: each call's number, endpoint and body.
+    fn calls(&self, n: usize) -> Vec<(u64, String, Value)> {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let bytes = self.0.lock().unwrap().clone();
+            let mut input = std::io::Cursor::new(bytes);
+            let mut out = Vec::new();
+            while let Ok(Some(frame)) = read_frame(&mut input, 1 << 20) {
+                if let Ok(FromReader::History {
+                    call,
+                    endpoint,
+                    body,
+                }) = serde_json::from_slice(&frame)
+                {
+                    out.push((call, endpoint, serde_json::from_str(&body).unwrap()));
+                }
+            }
+            if out.len() >= n {
+                return out;
+            }
+            assert!(Instant::now() < until, "{} of {n} calls", out.len());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn the_archive_over_the_link_gives_each_call_its_own_result_and_turns_to_another_source() {
+    let wire = Wire::default();
+    let link = Link::new(wire.clone());
+    let mut archive = LinkArchive::new(link.clone(), vec!["https://a".into(), "https://b".into()]);
+    assert_eq!(archive.sources(), 2);
+    let calls = [
+        Call {
+            method: "chain_getHeader",
+            params: json!(["0x01"]),
+        },
+        Call {
+            method: "chain_getBlock",
+            params: json!(["0x02"]),
+        },
+    ];
+    let (questions, _asked) = std::sync::mpsc::channel();
+    let answering = {
+        let (link, wire) = (link.clone(), wire.clone());
+        std::thread::spawn(move || {
+            let sent = wire.calls(2);
+            // Answered in the other order.
+            for (call, _, body) in sent.iter().rev() {
+                let result = if body["method"] == "chain_getHeader" {
+                    HistoryResult::Answered {
+                        body: r#"{"jsonrpc":"2.0","id":1,"result":"header"}"#.into(),
+                    }
+                } else {
+                    HistoryResult::Answered {
+                        body: r#"{"jsonrpc":"2.0","id":1,"error":{"code":1}}"#.into(),
+                    }
+                };
+                link.handle(
+                    ToReader::History {
+                        call: *call,
+                        result,
+                    },
+                    &questions,
+                );
+            }
+            sent
+        })
+    };
+    let replies = archive.request(&calls);
+    let sent = answering.join().unwrap();
+    assert!(sent.iter().all(|(_, endpoint, _)| endpoint == "https://a"));
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0].result, Ok(json!("header")));
+    assert!(replies[1].result.is_err());
+    archive.distrust();
+    let (questions, _asked) = std::sync::mpsc::channel();
+    let answering = {
+        let (link, wire) = (link.clone(), wire.clone());
+        std::thread::spawn(move || {
+            let sent = wire.calls(3);
+            link.handle(
+                ToReader::History {
+                    call: sent[2].0,
+                    result: HistoryResult::Unreadable {
+                        why: "no_answer".into(),
+                    },
+                },
+                &questions,
+            );
+            sent
+        })
+    };
+    let replies = archive.request(&calls[..1]);
+    assert_eq!(answering.join().unwrap()[2].1, "https://b");
+    assert_eq!(replies[0].result, Err("no_answer".to_owned()));
+    link.shut();
+    assert!(
+        archive.request(&calls[..1])[0].result.is_err(),
+        "a closed wire"
+    );
 }

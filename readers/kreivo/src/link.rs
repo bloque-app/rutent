@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 
+use crate::history::{Archive, Call, Reply};
 use futures_channel::oneshot;
 use rutent_contracts::reader::ReaderQuestion;
 use rutent_reader_host::config::Protocol;
@@ -338,6 +339,24 @@ impl Link {
             }
         }
         self.shut();
+    }
+}
+
+/// A light client's history sources, asked through the host over the link.
+pub struct LinkArchive {
+    _link: Arc<Link>,
+}
+
+impl LinkArchive {
+    /// The sources the trust rule names, as it writes them, asked over `link`.
+    pub fn new(link: Arc<Link>, _endpoints: Vec<String>) -> Self {
+        LinkArchive { _link: link }
+    }
+}
+
+impl Archive for LinkArchive {
+    fn request(&mut self, _calls: &[Call]) -> Vec<Reply> {
+        Vec::new()
     }
 }
 
