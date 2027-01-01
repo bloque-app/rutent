@@ -982,7 +982,7 @@ impl Jobs<'_> {
             .find(|(_, kept)| *kept == Some(answer))
             .map(|(bytes, _)| bytes.to_vec())?;
         // A stuck part's move settles by this path never. What its new answer carries for the payer is handed on here,
-        // as it arrives, and never again: the report job only reads.
+        // as it arrives, and never again: the report job's reporting step only reads what is kept.
         if stuck {
             let actors = self.ports.actors();
             let history = self.ports.history();
@@ -1246,10 +1246,13 @@ fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
                 if kept.word.against != Some(Against::Unverified) {
                     continue;
                 }
-                // One the log never verified stands against nothing; one it did is judged with its key as it was then,
-                // and stands as unverified only where its bytes can't be read back or don't verify even so.
+                // One the log took and never verified stands against nothing; one it did is judged with its key as it was
+                // then, and stands as unverified only where its bytes can't be read back or don't verify even so. One
+                // the log hasn't taken yet has no such record, and stands as unverified until it does.
                 if !verified {
-                    kept.word = KeptWord::nothing();
+                    if kept.receipt.is_some() {
+                        kept.word = KeptWord::nothing();
+                    }
                 } else if !kept.bytes.is_empty() {
                     kept.word = segments.word_of(parts, &live, segment, &kept.bytes, true);
                 }
@@ -1334,6 +1337,8 @@ pub enum NotConfirmed {
     NotAccepted(&'static str),
     /// The statement handed in is no result, or names no transaction: which. Nothing of it is kept.
     NotHandedIn(&'static str),
+    /// The statement a `done` report names can't be held as evidence now: why.
+    ReportStatementNotHeld(crate::segments::LateRefused),
 }
 
 /// Why a `failed` report isn't confirmed while the provider's settled answer is kept.
@@ -1394,17 +1399,35 @@ pub fn confirm_reported_outcome(
         record_entry(&history, &started.record)
     };
     let live = started.live(order, &placed, &actors, entry.as_ref());
-    // A done is graded on the statement its report names: held here, as a restarted Core holds none yet.
+    // A done is graded on the statement its report names: held here, as a restarted Core holds none yet, and judged as
+    // the report judged it. One that can't be held is said, never left to grade as no evidence.
     if report.outcome == Resolved::Done {
         let named = read_kept(ports, order, segment)
             .into_iter()
             .find(|word| word.receipt.as_ref() == Some(report.evidence));
-        if let Some(word) = named {
+        let provider = ports
+            .segments()
+            .unknown_move(order, segment)
+            .map(|unknown| unknown.provider.clone());
+        if let (Some(word), Some(provider)) = (named, provider) {
+            // The view ends with this block, as in `read_kept`.
+            let verified = {
+                let history = ports.history();
+                verified_when_kept(&history, Some(report.evidence), provider.as_str())
+            };
+            let mut held = None;
             ports.with_segments(&mut |segments, parts| {
-                // One that can't be held grades as no evidence, which the mover refuses below.
-                let _ =
-                    segments.late_held(parts, &live, segment, &word.bytes, Some(report.evidence));
+                held = Some(segments.late_named(
+                    parts,
+                    &live,
+                    segment,
+                    &word.bytes,
+                    report.evidence,
+                    verified,
+                ));
             });
+            held.ok_or(NotConfirmed::NotLent)?
+                .map_err(NotConfirmed::ReportStatementNotHeld)?;
         }
     }
     let stated = taken_as_stated(ports, &live, segment, other)?;

@@ -1314,6 +1314,16 @@ fn is_final(outcome: &SegmentOutcome) -> bool {
     )
 }
 
+/// How a later statement is taken.
+#[derive(Clone, Copy)]
+enum Taking {
+    /// As it arrives: what it carries for the payer is handed on, and it is judged with today's keys.
+    Told,
+    /// Held as evidence for a reader of what is kept, nothing of it handed on; with `verified_then`, judged with the
+    /// key as it was when the log verified it.
+    Held { verified_then: bool },
+}
+
 impl Segments {
     /// Nothing handed over yet.
     pub fn new() -> Self {
@@ -4026,7 +4036,7 @@ impl Segments {
         segment: &Id,
         bytes: &[u8],
     ) -> Result<Late, LateRefused> {
-        self.late_taken(parts, live, segment, bytes, None, true)
+        self.late_taken(parts, live, segment, bytes, None, Taking::Told)
     }
 
     /// [`Segments::late_statement`] for a reader of what is kept: held as evidence a report or a confirmation can name,
@@ -4045,7 +4055,30 @@ impl Segments {
         bytes: &[u8],
         kept: Option<&Receipt>,
     ) -> Result<Late, LateRefused> {
-        self.late_taken(parts, live, segment, bytes, kept, false)
+        let held = Taking::Held {
+            verified_then: false,
+        };
+        self.late_taken(parts, live, segment, bytes, kept, held)
+    }
+
+    /// [`Segments::late_held`] of the statement a report names, kept as the stated entry at `kept`: with
+    /// `verified_then`, for one the log verified as its maker's when it took it, judged with the key as it was then, as
+    /// the report was ([`Segments::word_of`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Segments::late_statement`].
+    pub(crate) fn late_named(
+        &mut self,
+        parts: &mut Parts<'_>,
+        live: &Live<'_>,
+        segment: &Id,
+        bytes: &[u8],
+        kept: &Receipt,
+        verified_then: bool,
+    ) -> Result<Late, LateRefused> {
+        let held = Taking::Held { verified_then };
+        self.late_taken(parts, live, segment, bytes, Some(kept), held)
     }
 
     /// [`Segments::late_statement`] of a statement Core kept already, as the stated entry at `kept` (an answer the
@@ -4063,7 +4096,7 @@ impl Segments {
         bytes: &[u8],
         kept: &Receipt,
     ) -> Result<Late, LateRefused> {
-        self.late_taken(parts, live, segment, bytes, Some(kept), true)
+        self.late_taken(parts, live, segment, bytes, Some(kept), Taking::Told)
     }
 
     /// Takes, from `bytes`, a later statement about the withdrawal `segment` of `live`'s part whose outcome is unknown,
@@ -4291,15 +4324,21 @@ impl Segments {
         segment: &Id,
         bytes: &[u8],
         kept: Option<&Receipt>,
-        tell: bool,
+        taking: Taking,
     ) -> Result<Late, LateRefused> {
+        let (tell, verified_then) = match taking {
+            Taking::Told => (true, false),
+            Taking::Held { verified_then } => (false, verified_then),
+        };
         let Judged {
             says,
             refused,
             retires,
             counted,
             withdrawal,
-        } = self.judged_late(parts, live, segment, bytes)?;
+        } = self
+            .judged_why(parts, live, segment, bytes, verified_then)
+            .map_err(|(why, _)| why)?;
         let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
         let (provider, transaction) = {
             let flight = self.flights.get(&at).ok_or(LateRefused::NotUnknown)?;

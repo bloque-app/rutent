@@ -2387,7 +2387,8 @@ impl Reversals {
         let at_key = key(at.order, at.segment);
         let kept = self.later.entry(at_key).or_default();
         // The same result held, not a second: a statement whose body is one already kept (it may be made at another time
-        // and signed again) is that entry. One whose body differs is kept beside it, a further statement that moves
+        // and signed again) is that entry, where the one kept verifies or this one doesn't either. One that verifies is
+        // never hidden behind a copy that doesn't: it is kept beside it, and later ones are its entry. One whose body differs is kept beside it, a further statement that moves
         // nothing, whatever it says, so a contradiction is on the log (`REQ-AUD-2`, `REQ-AUD-5`, `T-020-47`).
         // Held only where the maker is the segment's provider, on both sides: another provider's answer of the same body
         // is not the provider's result (`REQ-AUD-2`, `INV-4`).
@@ -2401,14 +2402,30 @@ impl Reversals {
         let from_provider =
             |b: &[u8]| journal::maker_named(b).is_some_and(|m| m.as_str() == provider);
         let body = body_of(bytes);
-        if body.is_some()
-            && from_provider(bytes)
-            && !kept.iter().any(|(b, _)| b == bytes)
-            && let Some((_, step)) = kept
-                .iter_mut()
-                .find(|(b, _)| from_provider(b) && body_of(b) == body)
-        {
-            return Ok(step.append(parts.log)?);
+        if body.is_some() && from_provider(bytes) && !kept.iter().any(|(b, _)| b == bytes) {
+            // Read by the versions the segment began under (`T-020-54`).
+            let now = parts.clock.now().floor();
+            let began = parts.segments.began_of(&transaction);
+            let verifies = |received: &[u8]| {
+                match &began {
+                    Some(began) => parts.catalogue.verify_statement_under(
+                        received,
+                        now,
+                        &began.versions,
+                        began.at,
+                    ),
+                    None => parts.catalogue.verify_statement(received, now),
+                }
+                .is_ok()
+            };
+            let same = |b: &[u8]| from_provider(b) && body_of(b) == body;
+            let mut joins = kept.iter().position(|(b, _)| same(b) && verifies(b));
+            if joins.is_none() && !verifies(bytes) {
+                joins = kept.iter().position(|(b, _)| same(b));
+            }
+            if let Some(joins) = joins {
+                return Ok(kept[joins].1.append(parts.log)?);
+            }
         }
         if !kept.iter().any(|(b, _)| b == bytes) {
             let maker = journal::maker_named(bytes).ok_or(ReversalError::Unrecordable)?;

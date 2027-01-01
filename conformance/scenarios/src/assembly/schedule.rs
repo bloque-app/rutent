@@ -281,6 +281,9 @@ impl Core {
             | rutent_core_orch::schedule::NotConfirmed::NotHandedIn(why) => {
                 super::StepError::NotNow(why)
             }
+            rutent_core_orch::schedule::NotConfirmed::ReportStatementNotHeld(_) => {
+                super::StepError::NotNow("the statement the report names is held as evidence")
+            }
             _ => super::StepError::NotNow("the statement is taken as evidence"),
         })
     }
