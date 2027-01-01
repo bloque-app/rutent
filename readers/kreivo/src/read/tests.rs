@@ -266,3 +266,21 @@ fn a_log_the_filler_found_in_conflict_answers_no_movement_status() {
         Fault::Conflict(2).label().unwrap()
     );
 }
+
+// verifies: DEC-28
+#[test]
+fn a_log_told_to_begin_above_the_head_says_so_and_names_no_range() {
+    let dir = Dir::new();
+    let mut chain = reader(&dir, &[]);
+    let log = chain.shared_log().unwrap();
+    locked(&log).set_floor(1000).unwrap();
+    for number in 451..=500 {
+        locked(&log).append(&block(number, Vec::new())).unwrap();
+    }
+    chain.head = Some(hash_of(500));
+    chain.by_hash.insert(hash_of(500), 500);
+    assert_eq!(
+        label(&chain.read_of(&the_extrinsic())),
+        "read_from_block_not_reached"
+    );
+}

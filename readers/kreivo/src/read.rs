@@ -803,6 +803,8 @@ impl Chain {
         let missing = self.window_gap() || seen.has_gap;
         let read = match seen.included.as_slice() {
             [] => match seen.floor.zip(seen.highest) {
+                // Told to begin above the head: no block is in the range it would name.
+                Some((from, to)) if from > to => return unreadable("read_from_block_not_reached"),
                 Some((from, to)) if !missing => Reading::NotSeen { from, to },
                 _ => return unreadable(self.history_label()),
             },
