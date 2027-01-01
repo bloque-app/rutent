@@ -42,8 +42,9 @@ const KREIVO_FILE: &str = "kreivo-light.json";
 /// How often the reader saves its state, and says which relay root it started from, while it serves.
 pub const SAVE_EVERY: Duration = Duration::from_secs(3600);
 
-/// How often the reader reads new finalised blocks while idle: about every block or two (six seconds a block), for the
-/// 1 s an idle refresh may run, so what it reads outpaces the chain at a light client's pace of a few blocks a second.
+/// How often the reader reads new finalised blocks while idle: about every four blocks (about two seconds a block), for
+/// the 1 s an idle refresh may run, so what it reads outpaces the chain at a light client's pace of more than four blocks
+/// a second.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(8);
 
 /// The longest the serving loop waits before it looks for the host's stop.

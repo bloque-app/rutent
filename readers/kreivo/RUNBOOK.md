@@ -27,6 +27,7 @@ Most often this means **Kreivo's runtime was upgraded**. Do not edit the pin to 
 - **After it:** read the metadata at a finalised block and compare it with the metadata prepared, and only then
   install the new version. Blocks it has not read that are more than 200 behind the finalised head by then come only
   from a history source (below): with none named, they are a gap.
+  Kreivo makes a block about every 2 seconds, so 200 blocks is about 7 minutes.
 
 The layout of the runtime being replaced is pinned as the previous one (`specs/METADATA.previous` and its bytes,
 `specs/previous-metadata.scale`), so that the blocks it ran, the upgrade's own among them, are still decoded with it.
@@ -171,6 +172,13 @@ answers were all unreadable.
   proves its parent, and it is asked for again, later and later up to every 10 minutes. A state proof that is not given is
   another matter: it is a source not answering, not a bad block. The reading stops at that block, since the one below it
   needs the proof, and asks again with the usual wait between tries; if it lasts, the long-gap alert says so.
+  With no `history` source named, a block the log lacks more than 200 blocks below the finalised head is not filled: a
+  question that needs it is answered `history_unavailable`, and `history_gap_long` once the log has lacked blocks for an
+  hour.
+  A log file set aside (above) leaves its blocks a gap: the reader goes on without them, reads again those within 200
+  blocks of the finalised head and takes older ones from history sources, save where the file held the log's oldest
+  blocks and nothing had set where the log begins. While the file is in the directory the gap counts as open even once
+  they are read again, and after an hour a report no held block has is answered `history_gap_long`.
 - **Going back to an earlier reader version.** It starts from the same `state.json` and leaves the log files alone.
   Remove `read_from_block`, `history_in_flight`, `history_calls_per_window` and the trust rule's `history` from the
   host's settings first: an earlier version refuses a setting it doesn't know. Going back changes the listing too:
