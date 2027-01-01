@@ -110,10 +110,10 @@ use rutent_contracts::core_internal::{
 use rutent_contracts::module_interface::Digest;
 use rutent_contracts::provider_role::Tracking;
 use rutent_contracts::provider_role::{
-    ConversionOutcome, EvidenceGrade, OPERATION_SHAPE, Operation as ProviderOperation,
-    RESULT_SHAPE, ReserveMovementOutcome, ResultBody, Reversal as ReversalOperation,
-    ReversalConfirmationRequest, ReversalOutcome, Signature, SignatureScheme, Statement,
-    TransferOutcome, signing_input,
+    ADVERTISEMENT_SHAPE, ConversionOutcome, EvidenceGrade, OPERATION_SHAPE,
+    Operation as ProviderOperation, RESULT_SHAPE, ReserveMovementOutcome, ResultBody,
+    Reversal as ReversalOperation, ReversalConfirmationRequest, ReversalOutcome, Signature,
+    SignatureScheme, Statement, TransferOutcome, signing_input,
 };
 use rutent_contracts::router_api::{Id, PolicyBounds};
 use rutent_contracts::state_machine::{
@@ -635,6 +635,8 @@ pub struct Reversals {
     later: BTreeMap<(String, String), Statements>,
     /// For each of those statements, by its bytes: what Core and the log made of it.
     standing: BTreeMap<(String, String), BTreeMap<Vec<u8>, KeptMark>>,
+    /// How many of the log's entries change what it may verify ([`changes_what_verifies`]), as last followed.
+    log_changes: usize,
     /// The kept statements of each segment a reopening couldn't read back, by the receipts of their entries.
     unread: BTreeMap<(String, String), Vec<Receipt>>,
     /// Core's late-status asks that haven't finished, by segment.
@@ -904,6 +906,11 @@ impl Reversals {
     /// resting on a verified statement about the order stating for the publisher. Called again as the log grows.
     pub fn follow(&mut self, order: &Id, history: &[(Receipt, Entry)]) -> bool {
         self.note_logged(order, history);
+        let changes = history
+            .iter()
+            .filter(|(_, e)| changes_what_verifies(e))
+            .count();
+        self.log_changes = self.log_changes.max(changes);
         fn verified(e: &Entry) -> Option<&rutent_contracts::core_internal::VerifiedEntry> {
             match e {
                 Entry::Verified(v) => Some(v),
@@ -2497,11 +2504,11 @@ impl Reversals {
         // The same result held, not a second: a statement whose body and shape are one already kept (it may be made at
         // another time and signed again) is that entry only where the log has taken the one kept as verified. A copy
         // that verifies joins no other: one unverified, unwritten, being stated again or not read from the log yet may
-        // never be verified, so the copy is kept beside it, once for each state of the catalogue. The same bytes are
-        // one entry, and so are two that don't verify.
+        // never be verified, so the copy is kept beside it, once for each state of the catalogue and of the log's keys
+        // ([`Reversals::kept_state`]). The same bytes are one entry, and so are two that don't verify.
         // One whose body differs is kept beside it, a further statement that moves nothing, whatever it says, so a
         // contradiction is on the log (`REQ-AUD-2`, `REQ-AUD-5`, `T-020-47`).
-        let revision = parts.catalogue.revision();
+        let state = self.kept_state(parts);
         let (found, beside) = {
             let verifies = verifier(parts, &transaction)(bytes);
             let kept = self.later.get(&at_key).map_or(&[][..], Vec::as_slice);
@@ -2520,8 +2527,7 @@ impl Reversals {
                 .or_else(|| kept.iter().position(|(b, _)| b == bytes))
                 .or_else(|| {
                     kept.iter().position(|(b, _)| {
-                        same(b)
-                            && (!verifies || mark(b).is_some_and(|m| m.beside == Some(revision)))
+                        same(b) && (!verifies || mark(b).is_some_and(|m| m.beside == Some(state)))
                     })
                 });
             let beside = found.is_none() && verifies && kept.iter().any(|(b, _)| same(b));
@@ -2557,7 +2563,7 @@ impl Reversals {
                         .or_default()
                         .entry(bytes.to_vec())
                         .or_default();
-                    mark.beside = Some(revision);
+                    mark.beside = Some(state);
                 }
                 let kept = self.later.entry(at_key.clone()).or_default();
                 kept.push((bytes.to_vec(), step));
@@ -2604,9 +2610,16 @@ impl Reversals {
         }
     }
 
+    /// What an attempt to state again, and a copy kept beside another, are counted once under: the catalogue's state,
+    /// by which Core verifies, and how many entries the log holds that change what it verifies, since the log may take
+    /// a key later than the catalogue did.
+    fn kept_state(&self, parts: &Parts<'_>) -> (u64, usize) {
+        (parts.catalogue.revision(), self.log_changes)
+    }
+
     /// States the statement kept at `index` of the move again, in a new entry, where the log took it unverified and
-    /// Core verified it since: once for each state of the catalogue, so a log that keeps taking it unverified is asked
-    /// again only when the catalogue changes. The earlier entry stays in the log.
+    /// Core verified it since: once for each state ([`Reversals::kept_state`]), so a log that keeps taking it
+    /// unverified is asked again only when that changes. The earlier entry stays in the log.
     fn restate(
         &mut self,
         parts: &mut Parts<'_>,
@@ -2615,6 +2628,7 @@ impl Reversals {
     ) -> Result<Option<Receipt>, ReversalError> {
         use rutent_contracts::core_internal::Attribution;
         use rutent_contracts::core_internal::calls::GeneralEntry;
+        let state = self.kept_state(parts);
         let Some((bytes, step)) = self
             .later
             .get_mut(at_key)
@@ -2629,8 +2643,7 @@ impl Reversals {
         else {
             return Ok(None);
         };
-        let revision = parts.catalogue.revision();
-        if mark.logged != Some(false) || !mark.here || mark.tried == Some(revision) {
+        if mark.logged != Some(false) || !mark.here || mark.tried == Some(state) {
             return Ok(None);
         }
         let Entry::Stated(mut again) = step.entry.entry().clone() else {
@@ -2653,7 +2666,7 @@ impl Reversals {
         let receipt = next.append(parts.log)?;
         *step = next.clone();
         mark.again = None;
-        mark.tried = Some(revision);
+        mark.tried = Some(state);
         // What the log made of it is read from its history ([`Reversals::follow`]).
         mark.logged = None;
         Ok(Some(receipt))
@@ -3398,12 +3411,28 @@ struct KeptMark {
     logged: Option<bool>,
     /// Whether Core itself verified the statement while running.
     here: bool,
-    /// The catalogue's state it was last stated again under.
-    tried: Option<u64>,
-    /// The catalogue's state it was kept beside another copy under.
-    beside: Option<u64>,
+    /// The state it was last stated again under ([`Reversals::kept_state`]).
+    tried: Option<(u64, usize)>,
+    /// The state it was kept beside another copy under.
+    beside: Option<(u64, usize)>,
     /// The entry it is being stated again in, built and not taken yet.
     again: Option<Step>,
+}
+
+/// Whether `entry` may change whose statements the log verifies: an advertisement, or a change to the catalogue (a
+/// grant, a revocation, a release, a cutover), its effect or its result. Counting one that changes nothing only opens
+/// one more attempt.
+fn changes_what_verifies(entry: &Entry) -> bool {
+    match entry {
+        Entry::Stated(stated) => stated.what.statement.as_str() == ADVERTISEMENT_SHAPE,
+        Entry::Verified(verified) => matches!(
+            verified.what,
+            What::Effect {
+                action: Action::ChangeCatalogue { .. },
+                ..
+            }
+        ),
+    }
 }
 
 /// The shape a statement names, as its bytes say.
