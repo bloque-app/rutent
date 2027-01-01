@@ -5396,7 +5396,8 @@ fn a_result_not_yet_written_blocks_a_failed_after_its_key_is_retired() {
     listed(&core, &bob, true);
     let by_in = by_maker(&mut core, &order, &deposit, IN);
     let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
-    core.refuse_log_appends(rutent_contracts::provider_role::RESULT_SHAPE, 100);
+    // The log takes nothing for the tries of the delivery, and takes statements again after them.
+    core.refuse_log_appends(rutent_contracts::provider_role::RESULT_SHAPE, 3);
     assert!(
         core.late_delivery(&order, &deposit, &good).is_err(),
         "the log took nothing"
@@ -5408,7 +5409,8 @@ fn a_result_not_yet_written_blocks_a_failed_after_its_key_is_retired() {
         "{:?}",
         confirm.confirm_naming(&bob, confirm.version, &by_in)
     );
-    assert!(answered.contains("no longer verify"), "{answered}");
+    // Written before the new advertisement, while its key is listed.
+    assert!(answered.contains("has since answered"), "{answered}");
     assert!(
         confirm.core.is_unknown(&order, &deposit),
         "nothing closes it"
@@ -6240,4 +6242,60 @@ fn a_handed_in_statement_of_the_advertisements_shape_is_refused_and_reaches_no_l
     assert_eq!(advertisements_on_the_log(&core, OUT_UNTRACKED), before);
     core.late_delivery(&order, &deposit, &good)
         .expect("the result after it");
+}
+
+/// While the log can't take what is already waiting, neither it nor the provider's new advertisement goes in.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn while_the_log_is_down_neither_the_pending_result_nor_the_advertisement_goes_in() {
+    let (mut core, order, deposit, _) = unknown_at(3);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    core.refuse_log_appends(rutent_contracts::provider_role::RESULT_SHAPE, 100);
+    assert!(
+        core.late_delivery(&order, &deposit, &good).is_err(),
+        "the log took nothing"
+    );
+    core.clock.advance(10);
+    let before = advertisements_on_the_log(&core, OUT_UNTRACKED);
+    let retired = core.retire_statements_key(OUT_UNTRACKED);
+    assert!(retired.is_err(), "{retired:?}");
+    assert_eq!(advertisements_on_the_log(&core, OUT_UNTRACKED), before);
+}
+
+/// Statements waiting for the log go into it in the order Core received them, before the new advertisement.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn pending_statements_are_written_in_the_order_they_were_received() {
+    use rutent_contracts::provider_role::{ADVERTISEMENT_SHAPE, RESULT_SHAPE};
+    let (mut core, order, deposit, _) = unknown_at(3);
+    let first = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    core.refuse_log_appends(RESULT_SHAPE, 3);
+    assert!(core.late_delivery(&order, &deposit, &first).is_err());
+    core.clock.advance(10);
+    let second = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |o| {
+        tenfold(o, "amount_out", true)
+    });
+    core.refuse_log_appends(RESULT_SHAPE, 3);
+    assert!(core.late_delivery(&order, &deposit, &second).is_err());
+    core.clock.advance(10);
+    let mark = core.log().entries().len();
+    core.retire_statements_key(OUT_UNTRACKED).expect("listed");
+    let written: Vec<_> = core.log().entries()[mark..]
+        .iter()
+        .filter_map(|(_, e)| match e {
+            rutent_contracts::core_internal::Entry::Stated(s)
+                if [RESULT_SHAPE, ADVERTISEMENT_SHAPE].contains(&s.what.statement.as_str()) =>
+            {
+                Some((s.what.statement.as_str().to_owned(), s.when.at.unix_nanos()))
+            }
+            _ => None,
+        })
+        .collect();
+    let shapes: Vec<&str> = written.iter().map(|(shape, _)| shape.as_str()).collect();
+    assert_eq!(
+        shapes,
+        [RESULT_SHAPE, RESULT_SHAPE, ADVERTISEMENT_SHAPE],
+        "{written:?}"
+    );
+    assert!(written[0].1 < written[1].1, "{written:?}");
 }
