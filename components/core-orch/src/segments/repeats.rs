@@ -46,7 +46,7 @@ pub enum Repeated {
 }
 
 impl Segments {
-    /// One repeat, where the platform would run it now ([`Modules::would_repeat`], else nothing is written):
+    /// One repeat, where the platform would run it now (`Modules::would_repeat`, else nothing is written):
     /// decided, recorded as an effect, handed over, and its result recorded. Nothing is handed over before its
     /// effect is in the log (`INV-7`), and a result is recorded for each effect, `failed` where the clock can't be read
     /// after it (`REQ-AUD-1`).
