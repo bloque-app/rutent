@@ -72,6 +72,15 @@ fn record(phase: Option<u32>, event: Vec<u8>) -> Vec<u8> {
     out
 }
 
+/// `System.ExtrinsicSuccess`, of the normal class.
+fn success() -> Vec<u8> {
+    let mut out = vec![0u8, 0];
+    out.extend(Compact(0u64).encode());
+    out.extend(Compact(0u64).encode());
+    out.extend([0u8, 0]);
+    out
+}
+
 fn events(records: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Compact(records.len() as u32).encode();
     for r in records {
@@ -160,6 +169,7 @@ fn chain(from: u64, to: u64) -> Fake {
         let records = vec![
             record(Some(0), created(101, 1, 1)),
             record(Some(0), transferred(101, 1, (n % 200) as u8, u128::from(n))),
+            record(Some(0), success()),
         ];
         blocks.insert(
             hash_of(n),
@@ -678,6 +688,7 @@ fn several_matches_are_ambiguous_with_the_candidates_named() {
     let records = vec![
         record(Some(0), transferred(101, 1, 4, 7)),
         record(Some(0), transferred(101, 1, 4, 7)),
+        record(Some(0), success()),
     ];
     node.blocks.get_mut(&hash_of(104)).unwrap().events = events(&records);
     let mut chain = start(50);

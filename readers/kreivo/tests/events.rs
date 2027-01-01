@@ -103,6 +103,9 @@ fn a_transfer_is_read_with_its_ids_and_its_position_among_all_the_extrinsics_eve
         record(None, created(100, 9, 9)),
         record(Some(1), created(100, 9, 8)),
         record(Some(1), transferred(100, 1, 2, 500)),
+        record(Some(0), success()),
+        record(Some(1), success()),
+        record(Some(2), success()),
     ]);
     let got = layout().transfers(41_816_076, &block, &body).unwrap();
     assert_eq!(got.len(), 1);
@@ -131,6 +134,8 @@ fn transfers_come_in_the_networks_order_each_with_its_own_extrinsic() {
         record(Some(0), transferred(100, 1, 2, 7)),
         record(Some(1), transferred(100, 3, 4, 8)),
         record(Some(1), transferred(100, 3, 4, 9)),
+        record(Some(0), success()),
+        record(Some(1), success()),
     ]);
     let got = layout().transfers(10, &block, &body).unwrap();
     let ids: Vec<_> = got.iter().map(|t| (t.id.as_str(), t.position)).collect();
@@ -154,6 +159,7 @@ fn a_transfer_outside_an_extrinsic_or_of_a_foreign_asset_is_not_read() {
     let block = events(&[
         record(None, transferred(100, 1, 2, 7)),
         record(Some(0), foreign),
+        record(Some(0), success()),
     ]);
     assert_eq!(layout().transfers(10, &block, &body), Ok(Vec::new()));
 }
@@ -251,6 +257,7 @@ fn a_transfer_beside_its_extrinsics_failure_refuses_the_block() {
     let elsewhere = events(&[
         record(Some(0), transferred(100, 1, 2, 7)),
         record(Some(1), failed),
+        record(Some(0), success()),
     ]);
     assert_eq!(layout().transfers(1, &elsewhere, &body).unwrap().len(), 1);
 }
@@ -271,6 +278,7 @@ fn a_mint_has_no_sender_and_a_burn_no_destination() {
     let block = events(&[
         record(Some(0), issued(100, 5, 40)),
         record(Some(0), burned(100, 6, 30)),
+        record(Some(0), success()),
     ]);
     let got = layout().transfers(9, &block, &body).unwrap();
     assert_eq!(got.len(), 2);
@@ -340,6 +348,8 @@ fn a_transfer_at_the_index_after_the_extrinsics_belongs_to_none_of_them() {
     let block = events(&[
         record(Some(1), transferred(100, 1, 2, 7)),
         record(Some(2), transferred(100, 3, 4, 8)),
+        record(Some(0), success()),
+        record(Some(1), success()),
     ]);
     let body = extrinsics(2);
     let got = layout().transfers(1, &block, &body).unwrap();
@@ -379,4 +389,74 @@ fn a_body_missing_its_last_extrinsic_refuses_the_block() {
             ))
         );
     }
+}
+
+/// `System.ExtrinsicSuccess`, of the normal class.
+fn success() -> Vec<u8> {
+    let mut out = vec![0u8, 0];
+    out.extend(Compact(0u64).encode());
+    out.extend(Compact(0u64).encode());
+    out.extend([0u8, 0]);
+    out
+}
+
+/// `System.ExtrinsicFailed` with `DispatchError::Other`, of the normal class.
+fn failure() -> Vec<u8> {
+    let mut out = vec![0u8, 1, 0];
+    out.extend(Compact(0u64).encode());
+    out.extend(Compact(0u64).encode());
+    out.extend([0u8, 0]);
+    out
+}
+
+/// Whether a block of two extrinsics, the first succeeding and the second with `outcomes`, is read.
+fn with_outcomes(outcomes: &[Vec<u8>]) -> Result<(), Error> {
+    let mut records = vec![record(Some(0), success())];
+    records.extend(outcomes.iter().map(|o| record(Some(1), o.clone())));
+    layout()
+        .transfers(1, &events(&records), &extrinsics(2))
+        .map(|_| ())
+}
+
+fn not_one_outcome() -> Result<(), Error> {
+    Err(Error::Events(
+        "an extrinsic without exactly one outcome".to_owned(),
+    ))
+}
+
+// verifies: DEC-28
+#[test]
+fn an_extrinsic_with_no_outcome_refuses_the_block() {
+    assert_eq!(with_outcomes(&[]), not_one_outcome(), "no event at all");
+    assert_eq!(
+        with_outcomes(&[transferred(100, 1, 2, 7)]),
+        not_one_outcome(),
+        "other events only"
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn an_extrinsic_with_two_successes_refuses_the_block() {
+    assert_eq!(with_outcomes(&[success(), success()]), not_one_outcome());
+}
+
+// verifies: DEC-28
+#[test]
+fn an_extrinsic_with_two_failures_refuses_the_block() {
+    assert_eq!(with_outcomes(&[failure(), failure()]), not_one_outcome());
+}
+
+// verifies: DEC-28
+#[test]
+fn an_extrinsic_with_a_success_and_a_failure_refuses_the_block() {
+    assert_eq!(with_outcomes(&[success(), failure()]), not_one_outcome());
+    assert_eq!(with_outcomes(&[failure(), success()]), not_one_outcome());
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_whose_every_extrinsic_has_one_outcome_is_read() {
+    assert_eq!(with_outcomes(&[success()]), Ok(()));
+    assert_eq!(with_outcomes(&[failure()]), Ok(()));
 }

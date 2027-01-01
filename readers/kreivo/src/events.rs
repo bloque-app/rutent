@@ -18,7 +18,8 @@
 //! so an extrinsic that failed leaves no `Transferred`; this is the reading the reader rests on, and it is to be
 //! confirmed with the Kreivo runtime developers (the question is on the alerts) before `T-031-02` closes. It is a
 //! tripwire: a `System.ExtrinsicFailed` event beside a transfer of the same extrinsic would show it wrong, and the
-//! block is then refused whole ([`Error::Events`]), never read.
+//! block is then refused whole ([`Error::Events`]), never read. So is a block in which any extrinsic has no outcome
+//! event, or more than one.
 //!
 //! The position of a transfer is its event's index among **all** the events of its extrinsic (the contract's "own
 //! logs"); its movement id is the block's number, its extrinsic's index and its event's index among all the block's
@@ -222,6 +223,8 @@ impl Layout {
         // The error of each extrinsic that failed, as the runtime encodes it.
         let mut failed: Vec<Option<Vec<u8>>> = vec![None; extrinsics.len()];
         let mut classes: Vec<Class> = vec![Class::Unseen; extrinsics.len()];
+        // How many outcomes each extrinsic has.
+        let mut outcomes: Vec<u32> = vec![0; extrinsics.len()];
         // Whether an extrinsic has an `Assets` transfer, of an asset spelled here or not.
         let mut moves: Vec<bool> = vec![false; extrinsics.len()];
         let mut out: Vec<(u32, Transfer)> = Vec::new();
@@ -264,9 +267,11 @@ impl Layout {
             if is_system_event(event, "ExtrinsicFailed") {
                 failed[extrinsic as usize] = Some(self.dispatch_error(event)?);
                 classes[extrinsic as usize] = class_of(event);
+                outcomes[extrinsic as usize] += 1;
             }
             if is_system_event(event, "ExtrinsicSuccess") {
                 classes[extrinsic as usize] = class_of(event);
+                outcomes[extrinsic as usize] += 1;
             }
             let Some((kind, fields)) = asset_event_of(event) else {
                 continue;
@@ -283,6 +288,11 @@ impl Layout {
             )? {
                 out.push((extrinsic, transfer));
             }
+        }
+        // Every applied extrinsic leaves exactly one outcome: otherwise these are not its block's events, or not all of
+        // them, and neither its class nor how it ended is known.
+        if outcomes.iter().any(|&n| n != 1) {
+            return Err(bad("an extrinsic without exactly one outcome".to_owned()));
         }
         // The assumption the reader rests on (see the module's notes): a failed extrinsic leaves no transfer. A
         // transfer beside its own extrinsic's failure means the assumption is wrong, and the block is refused whole.
