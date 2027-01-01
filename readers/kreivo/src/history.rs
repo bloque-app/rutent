@@ -102,7 +102,7 @@ impl Pacer {
         self.limit
     }
 
-    /// Sends nothing for [`PAUSE`] from `now`: the host or a slow source asks for a wait.
+    /// Sends nothing for `PAUSE` from `now`: the host or a slow source asks for a wait.
     pub fn wait(&mut self, now: Instant) {
         self.paused_until = self.paused_until.max(Some(now + PAUSE));
     }
