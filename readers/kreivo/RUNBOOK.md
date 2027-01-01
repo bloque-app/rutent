@@ -94,10 +94,12 @@ work: release the previous code with a new checkpoint instead.
 
 The reader keeps, in its state directory, the finalised blocks it read (`blocks-*.log`, 30 days of them), and answers
 from them after they leave its window and after a restart. A block it never read is not held. A question that names a
-block or a transaction and may concern one is answered as unreadable, never as 'no movement', and Core waits: nobody
-has to do anything for it. The label says why (`history_unavailable`, `report_not_in_window`, `outside_window`,
-`block_not_final`); `src/read.rs` says when each one is given. A reader that is stopped, or can't read the network,
-answers with a label that says so instead.
+block or a transaction and may concern one is answered as unreadable, never as 'no movement', and Core waits. The
+label says why (`history_unavailable`, `report_not_in_window`, `outside_window`, `block_not_final`); `src/read.rs`
+says when each one is given. A reader that is stopped, or can't read the network, answers with a label that says so
+instead. The reader isn't restarted and its log isn't touched for it. Past its time the order is declared stuck and
+the operator is warned, and it is handled by its runbook (`operations/runbooks/stuck-order.md`); `ReaderUnreadable`
+fires too, but only if the reader's last three answers were all unreadable.
 
 - **`log_not_on_chain`, `log_conflict`.** A logged block is not on the chain, or two records of one block differ. The
   reader answers every question with that label, says so every ten minutes, and `ReaderUnreadable` fires. Nobody
