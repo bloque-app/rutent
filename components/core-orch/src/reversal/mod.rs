@@ -633,6 +633,8 @@ pub struct Reversals {
     ends: BTreeMap<String, (Step, RecordedInput)>,
     afterwards: BTreeMap<String, Vec<After>>,
     later: BTreeMap<(String, String), Statements>,
+    /// For each of those statements, by its bytes: what Core and the log made of it.
+    standing: BTreeMap<(String, String), BTreeMap<Vec<u8>, KeptMark>>,
     /// The kept statements of each segment a reopening couldn't read back, by the receipts of their entries.
     unread: BTreeMap<(String, String), Vec<Receipt>>,
     /// Core's late-status asks that haven't finished, by segment.
@@ -741,9 +743,7 @@ impl Reversals {
             let Entry::Stated(stated) = entry else {
                 continue;
             };
-            if stated.what.statement.as_str() != RESULT_SHAPE {
-                continue;
-            }
+            let result_shaped = stated.what.statement.as_str() == RESULT_SHAPE;
             let Some(about) = &stated.about else {
                 continue;
             };
@@ -763,13 +763,23 @@ impl Reversals {
                 continue;
             }
             let Some(bytes) = kept(&stated.commitment) else {
-                reversals
-                    .unread
-                    .entry(at_key)
-                    .or_default()
-                    .push(receipt.clone());
+                if result_shaped {
+                    reversals
+                        .unread
+                        .entry(at_key)
+                        .or_default()
+                        .push(receipt.clone());
+                }
                 continue;
             };
+            // A result is read back whatever shape it was stated under, as Core held it before it stopped.
+            if !result_shaped && serde_json::from_slice::<Statement<ResultBody>>(&bytes).is_err() {
+                continue;
+            }
+            let verified = matches!(
+                stated.attribution,
+                rutent_contracts::core_internal::Attribution::Verified { .. }
+            );
             let mut appended = stated.clone();
             appended.attribution = rutent_contracts::core_internal::Attribution::Unverified {
                 claimed_by: appended.attribution.maker().clone(),
@@ -779,15 +789,29 @@ impl Reversals {
             ) else {
                 continue;
             };
+            let mark = reversals
+                .standing
+                .entry(at_key.clone())
+                .or_default()
+                .entry(bytes.clone())
+                .or_default();
             let kept_here = reversals.later.entry(at_key).or_default();
-            if !kept_here.iter().any(|(b, _)| *b == bytes) {
-                kept_here.push((
-                    bytes,
-                    Step {
-                        entry,
-                        receipt: Some(receipt.clone()),
-                    },
-                ));
+            let step = Step {
+                entry,
+                receipt: Some(receipt.clone()),
+            };
+            // The same bytes kept twice: the entry the log verified is the one read, and the other is still named by.
+            match kept_here.iter_mut().find(|(b, _)| *b == bytes) {
+                None => {
+                    mark.logged = Some(verified);
+                    kept_here.push((bytes, step));
+                }
+                Some((_, held)) if verified && mark.logged != Some(true) => {
+                    mark.earlier.extend(held.receipt.clone());
+                    mark.logged = Some(true);
+                    *held = step;
+                }
+                Some(_) => mark.earlier.push(receipt.clone()),
             }
         }
         // Each reversal's asks, their outcomes and answers, its carrying-on, its confirmations and its carrier
@@ -799,6 +823,33 @@ impl Reversals {
         reversals
     }
 
+    /// Notes, for each statement kept of `order`'s moves, whether the log verified the entry it took of it.
+    fn note_logged(&mut self, order: &Id, history: &[(Receipt, Entry)]) {
+        use rutent_contracts::core_internal::Attribution;
+        for (at_key, kept) in &self.later {
+            if at_key.0 != order.as_str() {
+                continue;
+            }
+            for (bytes, step) in kept {
+                let Some(receipt) = &step.receipt else {
+                    continue;
+                };
+                let taken = usize::try_from(u64::from(receipt.index))
+                    .ok()
+                    .and_then(|at| history.get(at))
+                    .filter(|(at, _)| at == receipt);
+                if let Some((_, Entry::Stated(stated))) = taken {
+                    self.standing
+                        .entry(at_key.clone())
+                        .or_default()
+                        .entry(bytes.clone())
+                        .or_default()
+                        .logged = Some(matches!(stated.attribution, Attribution::Verified { .. }));
+                }
+            }
+        }
+    }
+
     /// Follows `order` from the log's entries, as the log holds them: the party its acceptance names as requester,
     /// whose acceptance of a fault is the customer's (`reversal-carrier-is-accepted-by-the-party-at-fault`). False
     /// where they hold no acceptance of it.
@@ -807,6 +858,7 @@ impl Reversals {
     /// field `private`): evidence of the order whose movement names the node, or a replay of the order naming it,
     /// resting on a verified statement about the order stating for the publisher. Called again as the log grows.
     pub fn follow(&mut self, order: &Id, history: &[(Receipt, Entry)]) -> bool {
+        self.note_logged(order, history);
         fn verified(e: &Entry) -> Option<&rutent_contracts::core_internal::VerifiedEntry> {
             match e {
                 Entry::Verified(v) => Some(v),
@@ -2385,12 +2437,6 @@ impl Reversals {
             return Err(ReversalError::NotAnswered);
         }
         let at_key = key(at.order, at.segment);
-        let kept = self.later.entry(at_key).or_default();
-        // The same result held, not a second: a statement whose body is one already kept (it may be made at another
-        // time and signed again) is that entry, where the one kept verifies or this one doesn't either. One that
-        // verifies is never hidden behind a copy that doesn't: it is kept beside it, and later ones are its entry.
-        // One whose body differs is kept beside it, a further statement that moves nothing, whatever it says, so a
-        // contradiction is on the log (`REQ-AUD-2`, `REQ-AUD-5`, `T-020-47`).
         // Held only where the maker is the segment's provider, on both sides: another provider's answer of the same body
         // is not the provider's result (`REQ-AUD-2`, `INV-4`).
         let provider = {
@@ -2403,59 +2449,218 @@ impl Reversals {
         let from_provider =
             |b: &[u8]| journal::maker_named(b).is_some_and(|m| m.as_str() == provider);
         let body = body_of(bytes);
-        if body.is_some() && from_provider(bytes) && !kept.iter().any(|(b, _)| b == bytes) {
-            // Read by the versions the segment began under (`T-020-54`).
-            let now = parts.clock.now().floor();
-            let began = parts.segments.began_of(&transaction);
-            let verifies = |received: &[u8]| {
-                match &began {
-                    Some(began) => parts.catalogue.verify_statement_under(
-                        received,
-                        now,
-                        &began.versions,
-                        began.at,
-                    ),
-                    None => parts.catalogue.verify_statement(received, now),
-                }
-                .is_ok()
+        // The same result held, not a second: a statement whose body and shape are one already kept (it may be made at
+        // another time and signed again) is that entry, where the log verified the one kept or it verifies now. One that
+        // verifies is never hidden behind a copy that doesn't: it is kept beside it. Two that don't verify are one.
+        // One whose body differs is kept beside it, a further statement that moves nothing, whatever it says, so a
+        // contradiction is on the log (`REQ-AUD-2`, `REQ-AUD-5`, `T-020-47`).
+        let found = {
+            let verifies = verifier(parts, &transaction);
+            let kept = self.later.get(&at_key).map_or(&[][..], Vec::as_slice);
+            let marks = self.standing.get(&at_key);
+            let verified = |b: &[u8]| {
+                marks
+                    .and_then(|m| m.get(b))
+                    .is_some_and(|m| m.logged == Some(true))
             };
-            let same = |b: &[u8]| from_provider(b) && body_of(b) == body;
-            let mut joins = kept.iter().position(|(b, _)| same(b) && verifies(b));
-            if joins.is_none() && !verifies(bytes) {
-                joins = kept.iter().position(|(b, _)| same(b));
-            }
-            if let Some(joins) = joins {
-                return Ok(kept[joins].1.append(parts.log)?);
-            }
-        }
-        if !kept.iter().any(|(b, _)| b == bytes) {
-            let maker = journal::maker_named(bytes).ok_or(ReversalError::Unrecordable)?;
-            let names = serde_json::from_slice::<Statement<ResultBody>>(bytes)
-                .ok()
-                .and_then(|s| serde_json::to_value(&s.statement).ok())
-                .is_some_and(|body| body["transaction"] == transaction.as_str());
-            let about = About {
-                order: Some(at.order.clone()),
-                segment: Some(at.segment.clone()),
-                transaction: names.then_some(transaction),
-                node: None,
+            let same = |b: &[u8]| {
+                body.is_some()
+                    && from_provider(bytes)
+                    && from_provider(b)
+                    && body_of(b) == body
+                    && shape_of(b) == shape_of(bytes)
             };
-            let claimed = journal::provider_maker(parts.catalogue, parts.operator, &maker);
-            let step = Step::new(journal::stated(
-                parts.evidence,
-                parts.clock,
-                bytes,
-                claimed,
-                presented_by,
-                about,
-            )?);
-            kept.push((bytes.to_vec(), step));
+            kept.iter()
+                .position(|(b, _)| same(b) && verified(b))
+                .or_else(|| kept.iter().position(|(b, _)| b == bytes))
+                .or_else(|| kept.iter().position(|(b, _)| same(b) && verifies(b)))
+                .or_else(|| {
+                    (!verifies(bytes))
+                        .then(|| kept.iter().position(|(b, _)| same(b)))
+                        .flatten()
+                })
+        };
+        let index = match found {
+            Some(index) => index,
+            None => {
+                let maker = journal::maker_named(bytes).ok_or(ReversalError::Unrecordable)?;
+                let names = serde_json::from_slice::<Statement<ResultBody>>(bytes)
+                    .ok()
+                    .and_then(|s| serde_json::to_value(&s.statement).ok())
+                    .is_some_and(|body| body["transaction"] == transaction.as_str());
+                let about = About {
+                    order: Some(at.order.clone()),
+                    segment: Some(at.segment.clone()),
+                    transaction: names.then(|| transaction.clone()),
+                    node: None,
+                };
+                let claimed = journal::provider_maker(parts.catalogue, parts.operator, &maker);
+                let step = Step::new(journal::stated(
+                    parts.evidence,
+                    parts.clock,
+                    bytes,
+                    claimed,
+                    presented_by,
+                    about,
+                )?);
+                let kept = self.later.entry(at_key.clone()).or_default();
+                kept.push((bytes.to_vec(), step));
+                kept.len() - 1
+            }
+        };
+        self.note_verified_here(parts, &at_key, index, &transaction, &provider);
+        if let Some(receipt) = self.restate(parts, &at_key, index)? {
+            return Ok(receipt);
         }
-        let (_, step) = kept
-            .iter_mut()
-            .find(|(b, _)| b == bytes)
+        let (_, step) = self
+            .later
+            .get_mut(&at_key)
+            .and_then(|kept| kept.get_mut(index))
             .ok_or(ReversalError::Unknown)?;
         Ok(step.append(parts.log)?)
+    }
+
+    /// Marks the statement kept at `index` of the move where Core itself verifies it now: its own verification, and no
+    /// other, sets the mark, which stands while Core runs.
+    fn note_verified_here(
+        &mut self,
+        parts: &Parts<'_>,
+        at_key: &(String, String),
+        index: usize,
+        transaction: &Id,
+        provider: &str,
+    ) {
+        let Some((bytes, _)) = self.later.get(at_key).and_then(|kept| kept.get(index)) else {
+            return;
+        };
+        if journal::maker_named(bytes).is_some_and(|m| m.as_str() == provider)
+            && verifier(parts, transaction)(bytes)
+        {
+            self.standing
+                .entry(at_key.clone())
+                .or_default()
+                .entry(bytes.clone())
+                .or_default()
+                .here = true;
+        }
+    }
+
+    /// States the statement kept at `index` of the move again, in a new entry, where the log took it unverified and
+    /// Core verified it since: once for each state of the catalogue, so a log that keeps taking it unverified is asked
+    /// again only when the catalogue changes. The earlier entry stays, and is still named by.
+    fn restate(
+        &mut self,
+        parts: &mut Parts<'_>,
+        at_key: &(String, String),
+        index: usize,
+    ) -> Result<Option<Receipt>, ReversalError> {
+        use rutent_contracts::core_internal::Attribution;
+        use rutent_contracts::core_internal::calls::GeneralEntry;
+        let Some((bytes, step)) = self
+            .later
+            .get_mut(at_key)
+            .and_then(|kept| kept.get_mut(index))
+        else {
+            return Ok(None);
+        };
+        let Some(mark) = self
+            .standing
+            .get_mut(at_key)
+            .and_then(|marks| marks.get_mut(bytes.as_slice()))
+        else {
+            return Ok(None);
+        };
+        let revision = parts.catalogue.revision();
+        if mark.logged != Some(false) || !mark.here || mark.tried == Some(revision) {
+            return Ok(None);
+        }
+        let Entry::Stated(mut again) = step.entry.entry().clone() else {
+            return Ok(None);
+        };
+        // Built once: one the log couldn't take now is tried again as it is.
+        if mark.again.is_none() {
+            again.attribution = Attribution::Unverified {
+                claimed_by: again.attribution.maker().clone(),
+            };
+            again.received_at = journal::now(parts.clock)?;
+            again.commitment = parts.evidence.keep(bytes)?.commitment;
+            let entry =
+                GeneralEntry::try_from(Entry::Stated(again)).map_err(AppendFailure::Refused)?;
+            mark.again = Some(Step::new(entry));
+        }
+        let Some(next) = mark.again.as_mut() else {
+            return Ok(None);
+        };
+        let receipt = next.append(parts.log)?;
+        mark.earlier.extend(step.receipt.clone());
+        *step = next.clone();
+        mark.again = None;
+        mark.tried = Some(revision);
+        // What the log made of it is read from its history ([`Reversals::follow`]).
+        mark.logged = None;
+        Ok(Some(receipt))
+    }
+
+    /// Before a round reads the move's statements: each the log took unverified that Core verifies now is stated again
+    /// ([`Reversals::restate`]). Answers those that were, with their new receipts.
+    pub(crate) fn restate_unverified(
+        &mut self,
+        parts: &mut Parts<'_>,
+        at: At<'_>,
+    ) -> Vec<(Vec<u8>, Receipt)> {
+        let at_key = key(at.order, at.segment);
+        let Some((transaction, _)) = parts.segments.sent(at.order, at.segment) else {
+            return Vec::new();
+        };
+        let transaction = transaction.clone();
+        let Some(provider) = parts
+            .segments
+            .order(at.order)
+            .and_then(|followed| find(followed, at).ok())
+            .map(|(_, segment)| segment.provider.as_str().to_owned())
+        else {
+            return Vec::new();
+        };
+        let mut restated = Vec::new();
+        for index in 0..self.later.get(&at_key).map_or(0, Vec::len) {
+            let unverified = self.later[&at_key]
+                .get(index)
+                .and_then(|(b, _)| self.standing.get(&at_key)?.get(b))
+                .is_some_and(|m| m.logged == Some(false));
+            if !unverified {
+                continue;
+            }
+            self.note_verified_here(parts, &at_key, index, &transaction, &provider);
+            // Only one that verifies now: the mark of one verified earlier states nothing again.
+            let verifies_now = self.later[&at_key]
+                .get(index)
+                .is_some_and(|(b, _)| verifier(parts, &transaction)(b));
+            if !verifies_now {
+                continue;
+            }
+            // One the log can't take now waits for the next round.
+            if let Ok(Some(receipt)) = self.restate(parts, &at_key, index) {
+                restated.push((self.later[&at_key][index].0.clone(), receipt));
+            }
+        }
+        restated
+    }
+
+    /// Whether Core itself verified the statement `bytes` kept of the move, while running.
+    pub(crate) fn verified_here(&self, order: &Id, segment: &Id, bytes: &[u8]) -> bool {
+        self.standing
+            .get(&key(order, segment))
+            .and_then(|marks| marks.get(bytes))
+            .is_some_and(|m| m.here)
+    }
+
+    /// The receipts the statement `bytes` of the move was kept under before the entry it is read from now.
+    pub(crate) fn earlier_receipts(&self, order: &Id, segment: &Id, bytes: &[u8]) -> Vec<Receipt> {
+        self.standing
+            .get(&key(order, segment))
+            .and_then(|marks| marks.get(bytes))
+            .map(|m| m.earlier.clone())
+            .unwrap_or_default()
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -3113,6 +3318,46 @@ fn held_to_its_question(
             StatusOutcome::NotKnown(_) | StatusOutcome::Refused(_) => None,
         },
         _ => None,
+    }
+}
+
+/// What Core keeps of a statement of a move beside its bytes and the entry it is read from.
+#[derive(Debug, Clone, Default)]
+struct KeptMark {
+    /// Whether the log verified that entry: none until Core reads it in the log.
+    logged: Option<bool>,
+    /// Whether Core itself verified the statement while running.
+    here: bool,
+    /// The catalogue's state it was last stated again under.
+    tried: Option<u64>,
+    /// The entry it is being stated again in, built and not taken yet.
+    again: Option<Step>,
+    /// The receipts it was kept under before.
+    earlier: Vec<Receipt>,
+}
+
+/// The shape a statement names, as its bytes say.
+fn shape_of(bytes: &[u8]) -> Option<String> {
+    serde_json::from_slice::<serde_json::Value>(bytes).ok()?["shape"]
+        .as_str()
+        .map(str::to_owned)
+}
+
+/// Whether a statement about the segment that ran under `transaction` verifies now, by the versions it began under
+/// (`T-020-54`).
+fn verifier<'a>(parts: &'a Parts<'_>, transaction: &Id) -> impl Fn(&[u8]) -> bool + 'a {
+    let now = parts.clock.now().floor();
+    let began = parts.segments.began_of(transaction);
+    move |received: &[u8]| {
+        match &began {
+            Some(began) => {
+                parts
+                    .catalogue
+                    .verify_statement_under(received, now, &began.versions, began.at)
+            }
+            None => parts.catalogue.verify_statement(received, now),
+        }
+        .is_ok()
     }
 }
 

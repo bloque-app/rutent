@@ -471,6 +471,13 @@ impl Catalogue {
         self.verify_statement_by_key(received, at, versions, begun, true)
     }
 
+    /// A count that grows with every grant, accepted advertisement, key and older version recorded: what verifies is
+    /// unchanged while it is.
+    pub fn revision(&self) -> u64 {
+        let advertisements: usize = self.ads.values().map(Vec::len).sum();
+        (self.grants.len() + advertisements + self.statements_seen.len() + self.older.len()) as u64
+    }
+
     /// [`Catalogue::verify_statement_under`] for a statement taken and verified before: it is judged with the key its
     /// maker listed when it says it was made, without asking that the key be in force now, so a key retired since
     /// changes nothing of it. Only for bytes the log holds under an entry it verified as its maker's: that entry records

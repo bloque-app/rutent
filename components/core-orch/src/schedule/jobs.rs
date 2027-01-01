@@ -1049,9 +1049,11 @@ impl Jobs<'_> {
             .filter(|(_, receipt)| receipt.is_none())
             .map(|(bytes, _)| bytes.to_vec())
             .collect();
-        if unwritten.is_empty() {
-            return;
-        }
+        let history = self.ports.history();
+        self.ports.with_reversals(&mut |reversals, _, _| {
+            reversals.follow(&one.order, &history);
+        });
+        drop(history);
         let Some(started) = self.ports.intake().started(&one.order).cloned() else {
             return;
         };
@@ -1064,6 +1066,21 @@ impl Jobs<'_> {
             record_entry(&history, &started.record)
         };
         let live = started.live(&one.order, &placed, &actors, entry.as_ref());
+        // What the log took unverified and verifies now is stated again.
+        let mut restated = Vec::new();
+        self.ports.with_reversals(&mut |reversals, parts, _| {
+            let at = At {
+                order: &one.order,
+                part: live.part,
+                segment: &one.segment,
+            };
+            restated = reversals.restate_unverified(parts, at);
+        });
+        for (bytes, receipt) in restated {
+            self.ports.with_segments(&mut |segments, parts| {
+                let _ = segments.late_held(parts, &live, &one.segment, &bytes, Some(&receipt));
+            });
+        }
         for bytes in unwritten {
             // One the log still can't take waits for the next round.
             let Ok(Some(receipt)) = keep_with_the_moves(self.ports, &live, &one.segment, &bytes)
@@ -1171,6 +1188,17 @@ struct KeptSays {
     bytes: Vec<u8>,
     word: KeptWord,
     receipt: Option<Receipt>,
+    /// The receipts the statement was kept under before, which a report may still name.
+    earlier: Vec<Receipt>,
+    /// Whether Core itself verified it while running.
+    here: bool,
+}
+
+impl KeptSays {
+    /// Whether `receipt` names this statement.
+    fn named(&self, receipt: &Receipt) -> bool {
+        self.receipt.as_ref() == Some(receipt) || self.earlier.contains(receipt)
+    }
 }
 
 /// Every statement kept of the move of `segment` of `order` left unknown, in the order kept, each judged as it is now
@@ -1199,6 +1227,17 @@ fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
         .map(|(bytes, receipt)| (bytes.to_vec(), receipt.cloned()))
         .collect();
     let unread = ports.reversals().unread_statements(order, segment).to_vec();
+    let marks: Vec<(Vec<Receipt>, bool)> = {
+        let reversals = ports.reversals();
+        kept.iter()
+            .map(|(bytes, _)| {
+                (
+                    reversals.earlier_receipts(order, segment, bytes),
+                    reversals.verified_here(order, segment, bytes),
+                )
+            })
+            .collect()
+    };
     let actors = ports.actors();
     // The view ends with this block, before a caller asks for another: a view still held would make the log's
     // room-making clone the history on a tick (bloque-app/rutent#699).
@@ -1211,10 +1250,13 @@ fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
     ports.with_segments(&mut |segments, parts| {
         words = std::mem::take(&mut kept)
             .into_iter()
-            .map(|(bytes, receipt)| KeptSays {
+            .zip(marks.clone())
+            .map(|((bytes, receipt), (earlier, here))| KeptSays {
                 word: segments.word_of(parts, &live, segment, &bytes, false),
                 bytes,
                 receipt,
+                earlier,
+                here,
             })
             .collect();
     });
@@ -1226,6 +1268,8 @@ fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
             ..KeptWord::nothing()
         },
         receipt: Some(receipt),
+        earlier: Vec::new(),
+        here: false,
     }));
     if words
         .iter()
@@ -1249,7 +1293,15 @@ fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
                 // One the log took and never verified stands against nothing; one it did is judged with its key as it was
                 // then, and stands as unverified only where its bytes can't be read back or don't verify even so. One
                 // the log hasn't taken yet has no such record, and stands as unverified until it does.
-                if !verified {
+                if !verified && kept.here && !kept.bytes.is_empty() {
+                    // Core verified it itself: it goes on standing against a `failed`, and nothing more is read of it.
+                    let then = segments.word_of(parts, &live, segment, &kept.bytes, true);
+                    kept.word = KeptWord {
+                        says: Says::Nothing,
+                        refused: false,
+                        ..then
+                    };
+                } else if !verified {
                     if kept.receipt.is_some() {
                         kept.word = KeptWord::nothing();
                     }
@@ -1299,7 +1351,7 @@ fn stands_against_failed(words: &[KeptSays]) -> Option<NotConfirmed> {
 fn rests_on_a_refusal(words: &[KeptSays], evidence: &Receipt) -> bool {
     words
         .iter()
-        .any(|kept| kept.word.refused && kept.receipt.as_ref() == Some(evidence))
+        .any(|kept| kept.word.refused && kept.named(evidence))
 }
 
 /// What is shown of the report of `segment` of `order` resting on the statement kept at `evidence`: that its provider
@@ -1390,9 +1442,9 @@ pub fn confirm_reported_outcome(
     // rests on. A failed naming the settled answer itself is no report Core made, and is refused as such below.
     if report.outcome == Resolved::Failed {
         let words = read_kept(ports, order, segment);
-        let names_the_settled = words.iter().any(|kept| {
-            kept.word.says == Says::Settled && kept.receipt.as_ref() == Some(report.evidence)
-        });
+        let names_the_settled = words
+            .iter()
+            .any(|kept| kept.word.says == Says::Settled && kept.named(report.evidence));
         if !names_the_settled && let Some(why) = stands_against_failed(&words) {
             return Err(why);
         }
@@ -1408,8 +1460,13 @@ pub fn confirm_reported_outcome(
     if report.outcome == Resolved::Done {
         let word = read_kept(ports, order, segment)
             .into_iter()
-            .find(|word| word.receipt.as_ref() == Some(report.evidence))
+            .find(|word| word.named(report.evidence))
             .ok_or(NotConfirmed::ReportStatementNotKept)?;
+        // Judged by the entry it is read from now, which may be a later one than the report names.
+        let read_from = word
+            .receipt
+            .clone()
+            .unwrap_or_else(|| report.evidence.clone());
         let provider = ports
             .segments()
             .unknown_move(order, segment)
@@ -1418,18 +1475,12 @@ pub fn confirm_reported_outcome(
         // The view ends with this block, as in `read_kept`.
         let verified = {
             let history = ports.history();
-            verified_when_kept(&history, Some(report.evidence), provider.as_str())
+            verified_when_kept(&history, Some(&read_from), provider.as_str())
         };
         let mut held = None;
         ports.with_segments(&mut |segments, parts| {
-            held = Some(segments.late_named(
-                parts,
-                &live,
-                segment,
-                &word.bytes,
-                report.evidence,
-                verified,
-            ));
+            held =
+                Some(segments.late_named(parts, &live, segment, &word.bytes, &read_from, verified));
         });
         held.ok_or(NotConfirmed::NotLent)?
             .map_err(NotConfirmed::ReportStatementNotHeld)?;
