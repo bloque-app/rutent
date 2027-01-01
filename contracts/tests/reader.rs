@@ -826,3 +826,38 @@ impl ParseId for str {
         rutent_contracts::router_api::Id::new(self).unwrap()
     }
 }
+
+// A light client's history sources (`DEC-28`): optional, each endpoint once.
+
+// verifies: DEC-28
+#[test]
+fn a_light_client_may_name_history_sources_each_once() {
+    let mut value = fixture("valid", "answer-of-a-light-client-networks-rules");
+    let history = |value: &mut Value, list: Value| {
+        value["statement"]["answer"]["rules"]["trust"]["history"] = list;
+    };
+    history(
+        &mut value,
+        serde_json::json!(["https://archive.kreivo.example"]),
+    );
+    assert!(validator("answer").is_valid(&value), "the schema");
+    assert_eq!(through_rust("answer", &value), Ok(value.clone()), "Rust");
+    history(
+        &mut value,
+        serde_json::json!([
+            "https://archive.kreivo.example",
+            "https://archive.kreivo.example"
+        ]),
+    );
+    assert!(!validator("answer").is_valid(&value), "the schema");
+    assert!(through_rust("answer", &value).is_err(), "Rust");
+    // Two spellings of one host are one source.
+    history(
+        &mut value,
+        serde_json::json!([
+            "https://archive.kreivo.example",
+            "https://archive.kreivo.example:443/"
+        ]),
+    );
+    assert!(through_rust("answer", &value).is_err(), "Rust");
+}
