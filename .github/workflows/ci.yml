@@ -26,17 +26,15 @@ on:
 permissions:
   contents: read
 
-# One group for each workflow and ref, so a new run waits for or replaces the one before it on the same ref instead of
-# joining a queue of twelve-job runs for the repository's runners (after the split, a push run to `m4` sat queued for
-# 45 minutes, and again with several pull requests open).
+# One group for each pull request, and one for each pushed commit.
 # - A new commit on a pull request (`synchronize`) cancels the older run: the older head is pointless. A second run at
 #   the same commit (ready for review, reopened) waits for the first instead, because a cancelled run's checks stay
 #   in the commit's rollup.
-# - A push to `m4`, `develop` or `main` never cancels a run in progress, so a run that has started always finishes.
-#   GitHub keeps only the newest run waiting in a group, so while one run is in progress, a second push waits and a
-#   third replaces the second: a commit skipped that way has no run of its own, and the newest commit's run covers it.
+# - A push to `m4`, `develop` or `main` is never cancelled, running or waiting, so every pushed head is tested. With
+#   one group for a branch it would be: GitHub keeps one pending run in a group and cancels the older pending one,
+#   whatever `cancel-in-progress` says.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
   cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 env:

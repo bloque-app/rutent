@@ -22,11 +22,12 @@ on:
     - cron: "17 * * * *"
   workflow_dispatch:
 
-# One audit at a time: a second would open the same issues. Pull request runs open none, so each pull request has its
-# own group, where a newer commit cancels the older run (a second run at the same commit waits), and it can never
-# cancel a queued push audit.
+# A group for each commit, so no audit is cancelled: in one shared group GitHub would cancel the older pending run, and
+# leave a CANCELLED check on that commit of m4. Two audits may then overlap and open the same issue twice, which is
+# closed by hand. Pull request runs open no issue; each pull request has its own group, where a newer commit cancels
+# the older run (a second run at the same commit waits).
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('m4-audit-pr-{0}', github.event.number) || 'm4-audit' }}
+  group: ${{ github.event_name == 'pull_request' && format('m4-audit-pr-{0}', github.event.number) || format('m4-audit-{0}', github.sha) }}
   cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 permissions:
