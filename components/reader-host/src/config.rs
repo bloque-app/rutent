@@ -459,6 +459,9 @@ impl HostConfig {
                     "a chain id is read from an rpc pool, and a genesis hash by a light client",
                 );
             }
+            if let Err(broken) = reader.trust.check() {
+                return bad(&reader.name, broken.0);
+            }
             match (&reader.trust, &reader.light_client) {
                 (TrustRule::LightClient(_), None) => {
                     return bad(&reader.name, "a light client needs its rule");
@@ -500,6 +503,7 @@ impl HostConfig {
                 || l.calls_per_question == 0
                 || l.background_calls_per_window == 0
                 || l.background_window_ms == 0
+                || l.history_calls_per_window == 0
                 || l.stop_within_ms == 0
             {
                 return bad(&reader.name, "every bound is above zero");

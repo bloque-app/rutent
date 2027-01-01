@@ -8,7 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use common::*;
-use rutent_contracts::reader::{Answered, NetworkIdentity, Standing};
+use rutent_contracts::reader::{
+    Answered, LightClientSources, NetworkIdentity, RpcEndpoint, Standing, TrustRule,
+};
 use rutent_contracts::router_api::Version;
 use rutent_reader_host::{Host, HostConfig, ReaderConfig, ReaderState, Services};
 
@@ -690,6 +692,39 @@ fn question_past_its_deadline_is_dropped_by_the_reader_host() {
         &ask(&rig.host, &reader, status_of("0xmove")),
         "dest-1"
     ));
+}
+
+// verifies: DEC-28
+#[test]
+fn reader_host_refuses_a_history_call_budget_of_zero() {
+    let mut reader = rpc_reader("base", &[]);
+    reader.limits.history_calls_per_window = 0;
+    let refused = host_config(vec![reader]).check().unwrap_err();
+    assert!(refused.0.contains("every bound is above zero"), "{refused}");
+}
+
+// verifies: DEC-28
+#[test]
+fn reader_host_checks_the_trust_rule_of_its_own_settings() {
+    let refused = |history: &[&str]| {
+        let mut reader = light_reader("kreivo", &[], kreivo_rule(2), &[]);
+        reader.trust = TrustRule::LightClient(LightClientSources {
+            history: history
+                .iter()
+                .map(|e| RpcEndpoint::new(*e).expect("an endpoint"))
+                .collect(),
+        });
+        host_config(vec![reader]).check().map_err(|e| e.0)
+    };
+    assert_eq!(refused(&["https://archive.kreivo.example"]), Ok(()));
+    let twice = refused(&[
+        "https://archive.kreivo.example",
+        "https://archive.kreivo.example:443/",
+    ])
+    .unwrap_err();
+    assert!(twice.contains("each history source once"), "{twice}");
+    let wss = refused(&["wss://archive.kreivo.example"]).unwrap_err();
+    assert!(wss.contains("history sources are https"), "{wss}");
 }
 
 // verifies: REQ-MDL-11
