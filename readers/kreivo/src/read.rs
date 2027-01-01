@@ -3,15 +3,15 @@
 //!
 //! Only **finalised** blocks are read: the walk starts at the client's finalised head and goes back by parent hashes,
 //! and a block's transfers are kept by its hash, so a finalised block is decoded once. The window is the last
-//! [`WINDOW`] blocks: a light client can't give a block it no longer tracks, so what lies before the window is not
-//! readable, and the reader says so rather than answering "no movement" about it:
-//! - `movement_status` of a block ahead of the finalised head is `block_not_final` (unreadable): the reader reads
-//!   nothing it is not sure of, so it does not say "pending" or "unknown" of a block it has not read; of one before the
-//!   window it is `outside_window`.
-//! - `movement_of` with a reported transaction that no transfer in the window carries is `report_not_in_window`
-//!   (unreadable), never "no movement": the transaction may be older than the window, and a report that is called
-//!   false because the reader's memory is short would grade a provider down for nothing. With no report, the
-//!   fallback's contract is itself a bounded window, so no match is "no movement".
+//! [`WINDOW`] blocks. Every block read is also appended to the log on disk ([`crate::blocklog`]), which answers for
+//! it after it leaves the window and after a restart. A block in neither is unread, and the reader says so rather
+//! than answering "no movement" about it:
+//! - `movement_status` of a block ahead of all that is held is `block_not_final` (unreadable): the reader reads
+//!   nothing it is not sure of, so it does not say "pending" or "unknown" of a block it has not read; of any other
+//!   block not held it is `history_unavailable`.
+//! - `movement_of` with a reported transaction that no block held has is `history_unavailable` (unreadable), never
+//!   "no movement": the transaction may be in a block not held. With no report, the fallback's contract is itself a
+//!   bounded window, so no match is "no movement", and it searches the window alone.
 //!
 //! A window is filled [`BUDGET`] blocks at a time, from the head down, and is never holed: a block the client can't
 //! give ends the walk, and what was read down to it is kept. Until it is full, a fallback search that finds nothing is
@@ -29,6 +29,7 @@ use rutent_contracts::reader::{Answered, Asked, Movement, Reason, Standing};
 use rutent_contracts::router_api::Id;
 
 use crate::address;
+use crate::blocklog::{Log, Logged};
 use crate::events::Layout;
 use crate::movement::{Ask, Transfer, movement_of};
 use crate::startup::{Block, Node};
@@ -49,6 +50,15 @@ pub const READ_TIME: Duration = Duration::from_secs(4);
 
 /// The longest an idle refresh (`serve`'s timer) runs: a question that arrives meanwhile waits for it, so it is short.
 pub const IDLE_READ_TIME: Duration = Duration::from_secs(1);
+
+/// What the walk takes of one block.
+struct Taken {
+    number: u64,
+    parent: String,
+    transfers: Vec<Transfer>,
+    /// Whether it was read from the node, and not from the log.
+    fetched: bool,
+}
 
 /// A run of finalised blocks with none missing, and the hash of the one just below it.
 struct Segment {
@@ -85,6 +95,8 @@ pub struct Chain {
     by_hash: HashMap<String, u64>,
     /// The finalised head the last refresh started from.
     head: Option<String>,
+    /// The log of the blocks read, on disk.
+    blocks: Option<Log>,
     /// Lines for the log that the last answer left.
     log: Vec<String>,
 }
@@ -107,6 +119,7 @@ impl Chain {
             segments: Vec::new(),
             by_hash: HashMap::new(),
             head: None,
+            blocks: None,
             log: Vec::new(),
         }
     }
@@ -114,6 +127,13 @@ impl Chain {
     /// The same window with another bound on one refresh's time.
     pub fn with_time(mut self, time: Duration) -> Self {
         self.time = time;
+        self
+    }
+
+    /// The same window over `log`: every block read is appended to it, and one it holds is taken from it, never read
+    /// again.
+    pub fn with_log(mut self, log: Log) -> Self {
+        self.blocks = Some(log);
         self
     }
 
@@ -129,13 +149,39 @@ impl Chain {
         })
     }
 
-    /// One block read at `hash`, which must be block `expected` if that is known, with its transfers decoded.
-    fn read(
-        &self,
+    /// Whether the log holds the block of this hash.
+    fn logged(&self, hash: &str) -> bool {
+        self.blocks.as_ref().is_some_and(|log| log.holds(hash))
+    }
+
+    /// The block at `hash`, which must be block `expected` if that is known: from the log if it holds it, else read
+    /// from the node, decoded and appended to the log.
+    fn take(
+        &mut self,
         node: &mut impl Node,
         hash: &str,
         expected: Option<u64>,
-    ) -> Result<(Block, Vec<Transfer>), String> {
+    ) -> Result<Taken, String> {
+        // A block's parent is the one below it: a client that hands back anything else is not read.
+        let chained = |number: u64| match expected {
+            Some(n) if n != number => Err("the client's blocks are not a chain".to_owned()),
+            _ => Ok(()),
+        };
+        if let Some(log) = self.blocks.as_ref() {
+            match log.block_by_hash(hash) {
+                Ok(Some(held)) => {
+                    chained(held.number)?;
+                    return Ok(Taken {
+                        number: held.number,
+                        parent: held.parent,
+                        transfers: held.transfers,
+                        fetched: false,
+                    });
+                }
+                Ok(None) => {}
+                Err(why) => return Err(format!("the block log: {why}")),
+            }
+        }
         // The layout is the pinned runtime's: a block of another runtime (an upgrade while the reader runs) is not
         // decoded with it, and ends the walk like any block the reader can't read.
         let spec = node.spec_version(hash)?;
@@ -145,16 +191,31 @@ impl Chain {
                 self.spec_version
             ));
         }
-        let block = node.block(hash)?;
-        // A block's parent is the one below it: a client that hands back anything else is not read.
-        if expected.is_some_and(|n| n != block.number) {
-            return Err("the client's blocks are not a chain".to_owned());
-        }
-        let transfers = self
+        let block: Block = node.block(hash)?;
+        chained(block.number)?;
+        let decoded = self
             .layout
-            .transfers(block.number, &block.events, &block.extrinsics)
+            .decode(block.number, &block.events, &block.extrinsics)
             .map_err(|e| format!("block {}: {e}", block.number))?;
-        Ok((block, transfers))
+        let kept = Logged {
+            number: block.number,
+            hash: hash.to_owned(),
+            parent: block.parent,
+            signed: decoded.signed,
+            transfers: decoded.transfers,
+        };
+        if let Some(log) = self.blocks.as_mut()
+            && let Err(why) = log.append(&kept)
+        {
+            self.log
+                .push(format!("block log: block {} not kept: {why}", kept.number));
+        }
+        Ok(Taken {
+            number: kept.number,
+            parent: kept.parent,
+            transfers: kept.transfers,
+            fetched: true,
+        })
     }
 
     /// Whether the window reaches the finalised head the last refresh started from: a window that stops below it, as
@@ -183,6 +244,10 @@ impl Chain {
         node.bound(Some(until));
         let done = self.refresh_until(node, until);
         node.bound(None);
+        // Once a refresh, whatever it came to.
+        if let Some(Err(why)) = self.blocks.as_mut().map(Log::sync) {
+            self.log.push(format!("block log: not synced: {why}"));
+        }
         done
     }
 
@@ -201,7 +266,7 @@ impl Chain {
                 joined = true;
                 break;
             }
-            if left == 0 {
+            if left == 0 && !self.logged(&hash) {
                 break;
             }
             if Instant::now() >= until {
@@ -209,10 +274,10 @@ impl Chain {
                     .push("the finalised blocks were read only in part: out of time".to_owned());
                 break;
             }
-            match self.read(node, &hash, expected) {
-                Ok((block, transfers)) => {
-                    left -= 1;
-                    fresh.push((block.number, hash, transfers));
+            match self.take(node, &hash, expected) {
+                Ok(block) => {
+                    left -= u64::from(block.fetched);
+                    fresh.push((block.number, hash, block.transfers));
                     if block.number == 0 {
                         below = None;
                         break;
@@ -253,19 +318,19 @@ impl Chain {
         }
         // Extend the top run downwards, until it is a full window or meets the run below it.
         while stopped.is_none()
-            && left > 0
             && Instant::now() < until
             && !self.is_full()
             && let Some(top) = self.segments.first()
             && let (Some(next), Some(lowest)) = (top.below.clone(), top.bottom())
+            && (left > 0 || self.logged(&next))
         {
-            match self.read(node, &next, lowest.checked_sub(1)) {
-                Ok((block, transfers)) => {
-                    left -= 1;
+            match self.take(node, &next, lowest.checked_sub(1)) {
+                Ok(block) => {
+                    left -= u64::from(block.fetched);
                     self.by_hash.insert(next.clone(), block.number);
                     if let Some(top) = self.segments.first_mut() {
                         top.below = (block.number > 0).then(|| block.parent.clone());
-                        top.blocks.insert(block.number, (next, transfers));
+                        top.blocks.insert(block.number, (next, block.transfers));
                     }
                     self.join_runs();
                 }
@@ -374,7 +439,15 @@ impl Chain {
                 reported,
                 ..
             } => {
-                let transfers = self.transfers();
+                let transfers = match reported {
+                    // A report is answered from every block held that has its transaction, however old.
+                    Some(r) => match self.of_transaction(&r.hash) {
+                        Some(transfers) => transfers,
+                        // In a block not held: nothing can be said of it, neither way.
+                        None => return Ok(unreadable("history_unavailable")),
+                    },
+                    None => self.transfers(),
+                };
                 let answered = movement_of(
                     &Ask {
                         asset,
@@ -385,27 +458,16 @@ impl Chain {
                     },
                     &transfers,
                 );
-                let none = matches!(
-                    answered,
-                    Answered::MovementOf {
-                        movement: None,
-                        ambiguous: None
-                    }
-                );
                 // One match is unique only among the blocks read: a second, identical one could lie in a part not yet
                 // read. A search that names no transaction is settled, by "none" or by one, only over a full window.
-                let settled = none
-                    || matches!(
-                        answered,
-                        Answered::MovementOf {
-                            movement: Some(_),
-                            ..
-                        }
-                    );
-                match reported {
-                    Some(r) if none && !transfers.iter().any(|t| t.transaction == r.hash) => {
-                        unreadable("report_not_in_window")
+                let settled = matches!(
+                    answered,
+                    Answered::MovementOf {
+                        ambiguous: None,
+                        ..
                     }
+                );
+                match reported {
                     // The fallback speaks for a whole window: one still filling can't say "no movement" nor that a match is
                     // the only one.
                     None if settled && !self.is_full() => unreadable("window_filling"),
@@ -418,31 +480,49 @@ impl Chain {
         })
     }
 
-    /// Where the movement with this id stands: final if the window holds it, unknown if the block is in the window and
-    /// has no such movement.
-    fn status(&self, movement: &Id) -> Answered {
+    /// The transfers of the transaction `hash` in the blocks held, in the log or the window; `None` if no block held
+    /// has it.
+    fn of_transaction(&mut self, hash: &str) -> Option<Vec<Transfer>> {
+        match self.blocks.as_ref().map(|log| log.transaction(hash)) {
+            Some(Ok(Some(transfers))) => return Some(transfers),
+            Some(Err(why)) => self.log.push(format!("block log: not read: {why}")),
+            _ => {}
+        }
+        let mut transfers = self.transfers();
+        transfers.retain(|t| t.transaction == hash);
+        (!transfers.is_empty()).then_some(transfers)
+    }
+
+    /// Where the movement with this id stands: final if a block held has it, unknown if its block is held and has no
+    /// such movement.
+    fn status(&mut self, movement: &Id) -> Answered {
         let Some((number, _, _)) = parse_id(movement.as_str()) else {
             return unreadable("non_canonical_spelling");
         };
-        let (Some(top), Some(bottom)) = (
-            self.segments.first().and_then(Segment::top),
-            self.segments.last().and_then(Segment::bottom),
-        ) else {
-            return unreadable("outside_window");
+        let logged = match self.blocks.as_ref().map(|log| log.block(number)) {
+            Some(Ok(held)) => held,
+            Some(Err(why)) => {
+                self.log.push(format!("block log: not read: {why}"));
+                None
+            }
+            None => None,
         };
-        if number > top {
-            return unreadable("block_not_final");
-        }
-        if number < bottom {
-            return unreadable("outside_window");
-        }
-        let Some((_, held)) = self
+        let held = self
             .segments
             .iter()
             .find_map(|segment| segment.blocks.get(&number))
-        else {
-            // Between the runs: a block the reader has yet to read, which it can't call unknown.
-            return unreadable("window_filling");
+            .map(|(_, transfers)| transfers)
+            .or(logged.as_ref().map(|block| &block.transfers));
+        let Some(held) = held else {
+            let top = self
+                .segments
+                .first()
+                .and_then(Segment::top)
+                .max(self.blocks.as_ref().and_then(Log::highest));
+            return unreadable(match top {
+                Some(top) if number > top => "block_not_final",
+                _ => "history_unavailable",
+            });
         };
         let found = held.iter().find(|t| t.id == *movement);
         let standing = match found {

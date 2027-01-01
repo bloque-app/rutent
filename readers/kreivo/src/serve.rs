@@ -23,6 +23,7 @@ use rutent_contracts::reader::{
 };
 use rutent_reader_host::wire::{FromReader, ToReader, read_frame};
 
+use crate::blocklog::Log;
 use crate::client::DATABASE_TIMEOUT;
 use crate::events::Layout;
 use crate::link::{Link, Queue, spawn_dispatch};
@@ -412,7 +413,9 @@ fn serve_inner<N: Node>(
                                     Err("pins_invalid")
                                 }
                                 Some(spec_version) => {
-                                    chain = Some(Chain::new(layout, spec_version, WINDOW, BUDGET));
+                                    let window = Chain::new(layout, spec_version, WINDOW, BUDGET);
+                                    // Opened before `Checked`: no question waits on it.
+                                    chain = Some(with_block_log(&link, settings, window));
                                     node = Some(up);
                                     let genesis = GenesisHash::new(expected.genesis_hash.clone())
                                         .expect("a pinned genesis is canonical");
@@ -497,6 +500,30 @@ fn serve_inner<N: Node>(
         let _ = thread.join();
     }
     Ok(())
+}
+
+/// `chain` over the log of blocks in the reader's directory, or without one, said in the log, if it can't be opened.
+fn with_block_log(link: &Arc<Link>, settings: &Settings, chain: Chain) -> Chain {
+    let Some(dir) = settings.state_dir.as_deref() else {
+        return chain;
+    };
+    match Log::open(dir) {
+        Ok(log) => {
+            let runs = log.runs();
+            link.log(match (runs.first(), runs.last()) {
+                (Some((lowest, _)), Some((_, highest))) => format!(
+                    "block log: holds blocks {lowest} to {highest} in {} runs",
+                    runs.len()
+                ),
+                _ => "block log: empty".to_owned(),
+            });
+            chain.with_log(log)
+        }
+        Err(why) => {
+            link.log(format!("block log: not used: {why}"));
+            chain
+        }
+    }
 }
 
 /// Says which relay root the reader started from, and how old the compiled checkpoint (the anchor) is now.

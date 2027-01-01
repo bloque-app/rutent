@@ -22,7 +22,7 @@
 
 use blake2_rfc::blake2b::blake2b;
 use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
-use parity_scale_codec::Decode;
+use parity_scale_codec::{Compact, Decode};
 use rutent_contracts::router_api::{Amount, Id};
 use scale_info::{PortableRegistry, TypeDef};
 use scale_value::{Composite, Primitive, Value, ValueDef};
@@ -50,6 +50,22 @@ impl std::fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// What is read of one block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decoded {
+    /// Its signed extrinsics: each one's hash, and whether it failed.
+    pub signed: Vec<(String, bool)>,
+    /// Its transfers, in the network's order.
+    pub transfers: Vec<Transfer>,
+}
+
+/// Whether the extrinsic, as the body carries it (its length first), is other than a bare one: a bare extrinsic, an
+/// inherent, has neither of its version byte's two high bits set.
+fn is_signed(extrinsic: &[u8]) -> bool {
+    let mut rest = extrinsic;
+    Compact::<u32>::decode(&mut rest).is_ok() && rest.first().is_some_and(|v| v & 0xC0 != 0)
+}
 
 /// Where transfers sit in the pinned metadata.
 pub struct Layout {
@@ -138,6 +154,17 @@ impl Layout {
         events: &[u8],
         extrinsics: &[Vec<u8>],
     ) -> Result<Vec<Transfer>, Error> {
+        self.decode(block, events, extrinsics)
+            .map(|decoded| decoded.transfers)
+    }
+
+    /// [`transfers`](Self::transfers), with the block's signed extrinsics and their outcomes.
+    pub fn decode(
+        &self,
+        block: u64,
+        events: &[u8],
+        extrinsics: &[Vec<u8>],
+    ) -> Result<Decoded, Error> {
         let bad = |why: String| Error::Events(why);
         let mut cursor = events;
         let records = scale_value::scale::decode_as_type(&mut cursor, self.events, &self.registry)
@@ -199,7 +226,15 @@ impl Layout {
                     .to_owned(),
             ));
         }
-        Ok(out.into_iter().map(|(_, transfer)| transfer).collect())
+        Ok(Decoded {
+            signed: extrinsics
+                .iter()
+                .zip(failed)
+                .filter(|(bytes, _)| is_signed(bytes))
+                .map(|(bytes, failed)| (transaction_hash(bytes), failed))
+                .collect(),
+            transfers: out.into_iter().map(|(_, transfer)| transfer).collect(),
+        })
     }
 }
 
