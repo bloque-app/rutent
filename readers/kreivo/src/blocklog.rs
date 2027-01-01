@@ -44,10 +44,23 @@ pub struct Logged {
     pub hash: String,
     /// Its parent's hash.
     pub parent: String,
-    /// Its signed extrinsics: each one's hash, and whether it failed.
-    pub signed: Vec<(String, bool)>,
+    /// The runtime's `spec_version` at it.
+    pub spec_version: u32,
+    /// Its signed extrinsics.
+    pub signed: Vec<Signed>,
     /// Its transfers, in the network's order.
     pub transfers: Vec<Transfer>,
+}
+
+/// A signed extrinsic of a block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signed {
+    /// Its index among the block's extrinsics.
+    pub index: u32,
+    /// Its hash.
+    pub hash: String,
+    /// The error it failed with, as the runtime encodes it; `None` if it succeeded.
+    pub error: Option<Vec<u8>>,
 }
 
 /// Why a block was not taken into the log.
@@ -141,7 +154,7 @@ impl Stored {
             signed: block
                 .signed
                 .iter()
-                .map(|(hash, failed)| Some((unhex(hash)?, *failed)))
+                .map(|s| Some((unhex(&s.hash)?, s.error.is_some())))
                 .collect::<Option<Vec<_>>>()?,
             transfers,
         })
@@ -177,10 +190,15 @@ impl Stored {
             number: self.number,
             hash: hex(&self.hash),
             parent: hex(&self.parent),
+            spec_version: 0,
             signed: self
                 .signed
                 .iter()
-                .map(|(hash, failed)| (hex(hash), *failed))
+                .map(|(hash, failed)| Signed {
+                    index: 0,
+                    hash: hex(hash),
+                    error: failed.then(Vec::new),
+                })
                 .collect(),
             transfers,
         })
@@ -263,11 +281,11 @@ pub struct Log {
 impl Log {
     /// Opens the log in `dir`, empty if it has none, reading every record to build the index.
     pub fn open(dir: &Path) -> Result<Self, Fault> {
-        Self::open_with(dir, SEGMENT)
+        Self::open_with(dir, SEGMENT, u64::MAX)
     }
 
-    /// [`open`](Self::open) with its own number of records in a file.
-    pub fn open_with(dir: &Path, segment: u64) -> Result<Self, Fault> {
+    /// [`open`](Self::open) with its own number of records in a file, and of blocks retained below the highest.
+    pub fn open_with(dir: &Path, segment: u64, _retain: u64) -> Result<Self, Fault> {
         let mut log = Log {
             dir: dir.to_owned(),
             segment: segment.max(1),

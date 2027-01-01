@@ -28,6 +28,7 @@ use scale_info::{PortableRegistry, TypeDef};
 use scale_value::{Composite, Primitive, Value, ValueDef};
 
 use crate::address;
+use crate::blocklog::Signed;
 use crate::movement::{Kind, Transfer, movement_id};
 use crate::pins::sha256_hex;
 
@@ -54,8 +55,8 @@ impl std::error::Error for Error {}
 /// What is read of one block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Decoded {
-    /// Its signed extrinsics: each one's hash, and whether it failed.
-    pub signed: Vec<(String, bool)>,
+    /// Its signed extrinsics.
+    pub signed: Vec<Signed>,
     /// Its transfers, in the network's order.
     pub transfers: Vec<Transfer>,
 }
@@ -230,8 +231,13 @@ impl Layout {
             signed: extrinsics
                 .iter()
                 .zip(failed)
-                .filter(|(bytes, _)| is_signed(bytes))
-                .map(|(bytes, failed)| (transaction_hash(bytes), failed))
+                .zip(0u32..)
+                .filter(|((bytes, _), _)| is_signed(bytes))
+                .map(|((bytes, failed), index)| Signed {
+                    index,
+                    hash: transaction_hash(bytes),
+                    error: failed.then(Vec::new),
+                })
                 .collect(),
             transfers: out.into_iter().map(|(_, transfer)| transfer).collect(),
         })

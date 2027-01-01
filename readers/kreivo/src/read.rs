@@ -201,6 +201,7 @@ impl Chain {
             number: block.number,
             hash: hash.to_owned(),
             parent: block.parent,
+            spec_version: 0,
             signed: decoded.signed,
             transfers: decoded.transfers,
         };

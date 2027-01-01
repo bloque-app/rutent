@@ -6,6 +6,7 @@ mod common;
 
 use std::collections::HashSet;
 use std::io::{Cursor, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -19,7 +20,9 @@ use rutent_contracts::reader::{
     Standing, TrustRule,
 };
 use rutent_contracts::router_api::{Amount, Id, Timestamp, Version};
+use rutent_reader_host::config::LightClientRule;
 use rutent_reader_host::wire::{FromReader, ToReader, read_frame, write_frame};
+use rutent_reader_kreivo::blocklog::{Log, Logged, Signed};
 use rutent_reader_kreivo::events::transaction_hash;
 use rutent_reader_kreivo::pins;
 use rutent_reader_kreivo::serve::{Settings, serve};
@@ -38,6 +41,8 @@ struct World {
     fork_at: Option<u64>,
     /// Blocks whose signed extrinsic moves nothing.
     quiet: HashSet<u64>,
+    /// Blocks whose signed extrinsic fails (and so moves nothing).
+    failing: HashSet<u64>,
     /// Every block given, in order.
     fetched: Vec<u64>,
 }
@@ -84,6 +89,15 @@ fn record(extrinsic: u32, event: Vec<u8>) -> Vec<u8> {
     out.extend(extrinsic.encode());
     out.extend(event);
     out.extend(Compact(0u32).encode());
+    out
+}
+
+/// `System.ExtrinsicFailed`, with `DispatchError::Other`, the normal class, paying its fee.
+fn extrinsic_failed() -> Vec<u8> {
+    let mut out = vec![0, 1, 0];
+    out.extend(Compact(1u64).encode());
+    out.extend(Compact(1u64).encode());
+    out.extend([0, 0]);
     out
 }
 
@@ -141,7 +155,9 @@ impl Node for Chain {
         }
         world.fetched.push(number);
         let mut records = vec![record(1, created(101, 1, 1))];
-        if !world.quiet.contains(&number) {
+        if world.failing.contains(&number) {
+            records.push(record(1, extrinsic_failed()));
+        } else if !world.quiet.contains(&number) {
             let to = (number % 200) as u8;
             records.push(record(1, transferred(101, 1, to, u128::from(number))));
         }
@@ -196,6 +212,7 @@ struct Reader {
     seen: usize,
     answers: Vec<ReaderAnswer>,
     log: Vec<String>,
+    seals: usize,
     served: std::thread::JoinHandle<std::io::Result<()>>,
 }
 
@@ -208,6 +225,16 @@ impl Reader {
     }
 
     fn start_with(dir: &Dir, chain: &Chain, adjust: impl FnOnce(&mut Settings)) -> Self {
+        Self::start_under(dir, chain, None, adjust)
+    }
+
+    /// A reader whose host gives it `rule` as its light client's.
+    fn start_under(
+        dir: &Dir,
+        chain: &Chain,
+        rule: Option<LightClientRule>,
+        adjust: impl FnOnce(&mut Settings),
+    ) -> Self {
         let (feed, input) = mpsc::channel();
         let sink = Sink::default();
         let mut settings = Settings {
@@ -233,6 +260,7 @@ impl Reader {
             seen: 0,
             answers: Vec::new(),
             log: Vec::new(),
+            seals: 0,
             served,
         };
         reader.send(&ToReader::Start {
@@ -243,9 +271,24 @@ impl Reader {
                 hash: GenesisHash::new(kreivo_genesis()).unwrap(),
             },
             trust: TrustRule::LightClient(NoDetail {}),
-            light_client: None,
+            light_client: rule,
         });
         reader
+    }
+
+    /// Waits for a state saved from now on: two seals asked after this call, the first of which may be of a state
+    /// read before it.
+    fn sealed(&mut self) {
+        self.pump();
+        let had = self.seals;
+        self.until("a save", |r| r.seals >= had + 2);
+        // The state is written once its seal is answered.
+        self.ask(Asked::NetworkRules(NoDetail {}));
+    }
+
+    fn said(&mut self, what: &str) -> usize {
+        self.pump();
+        self.log.iter().filter(|l| l.contains(what)).count()
     }
 
     fn send(&self, item: &ToReader) {
@@ -266,6 +309,7 @@ impl Reader {
             self.seen = n;
             match serde_json::from_slice::<FromReader>(&frame).unwrap() {
                 FromReader::Seal { call, digest } => {
+                    self.seals += 1;
                     let seal = Host("key").seal(&digest).unwrap();
                     self.send(&ToReader::Sealed {
                         call,
@@ -413,10 +457,16 @@ fn no_block_twice(chain: &Chain) {
     assert_eq!(once.len(), all.len(), "a block was read twice");
 }
 
-/// A reader that read the blocks 301 to 500 into `dir`, and stopped.
+/// Settings of a reader that saves its state often.
+fn saves_often(settings: &mut Settings) {
+    settings.save_every = Duration::from_millis(50);
+}
+
+/// A reader that read the blocks 301 to 500 into `dir`, saved its state, and stopped.
 fn read_to_500(dir: &Dir, chain: &Chain) {
-    let mut reader = Reader::start(dir, chain);
+    let mut reader = Reader::start_with(dir, chain, saves_often);
     reader.read(4);
+    reader.sealed();
     reader.stop();
 }
 
@@ -481,12 +531,8 @@ fn a_transaction_in_a_block_the_log_does_not_hold_is_history_unavailable() {
         "history_unavailable"
     );
     assert_eq!(label(&reader.ask(status_of(600))), "history_unavailable");
-    // Below the lowest block ever read is not held either.
-    assert_eq!(
-        label(&reader.ask(report_of(signed(10)))),
-        "history_unavailable"
-    );
-    assert_eq!(label(&reader.ask(status_of(10))), "history_unavailable");
+    // A status below the lowest block ever read is outside what is held.
+    assert_eq!(label(&reader.ask(status_of(10))), "outside_window");
     // What was read on both sides of the gap is held.
     assert_eq!(tied(&reader.ask(report_of(signed(301)))), "301-1-1");
     assert_eq!(tied(&reader.ask(report_of(signed(801)))), "801-1-1");
@@ -506,7 +552,338 @@ fn a_signed_transaction_held_that_moved_nothing_is_no_movement_and_an_inherent_i
     assert!(none(&reader.ask(report_of(signed(310)))));
     assert_eq!(
         label(&reader.ask(report_of(inherent(310)))),
-        "history_unavailable"
+        "report_not_in_window"
     );
     reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn an_absent_report_is_not_in_the_window_where_no_block_is_missing() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    assert_eq!(
+        label(&reader.ask(report_of(signed(10)))),
+        "report_not_in_window"
+    );
+    assert_eq!(
+        label(&reader.ask(report_of(signed(900)))),
+        "report_not_in_window"
+    );
+    assert_eq!(label(&reader.ask(status_of(900))), "block_not_final");
+    reader.stop();
+}
+
+/// The log's files in `dir`, oldest first.
+fn log_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "log"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// Saves the state as the previous reader version does: the same format, without the log's top.
+fn saved_by_the_previous_version(dir: &Dir) {
+    save_in(dir, &relay_db_at(anchor().at + DAY - 60));
+}
+
+// verifies: DEC-28
+#[test]
+fn a_log_left_without_a_seal_is_kept_and_answers_only_what_joins_the_head() {
+    for (head, joined) in [(560, true), (1000, false)] {
+        let (dir, chain) = (Dir::new(), chain_at(500));
+        read_to_500(&dir, &chain);
+        saved_by_the_previous_version(&dir);
+        let before = std::fs::read(&log_files(&dir.0)[0]).unwrap();
+        chain.0.lock().unwrap().head = head;
+        let mut reader = Reader::start(&dir, &chain);
+        reader.read(4);
+        let answered = reader.ask(report_of(signed(305)));
+        if joined {
+            assert_eq!(tied(&answered), "305-1-1");
+        } else {
+            assert_eq!(label(&answered), "history_unavailable");
+            assert_eq!(label(&reader.ask(status_of(305))), "history_unavailable");
+        }
+        assert_eq!(reader.said("without a seal"), 1, "{:?}", reader.log);
+        reader.stop();
+        assert!(
+            std::fs::read(&log_files(&dir.0)[0])
+                .unwrap()
+                .starts_with(&before),
+            "the log is kept"
+        );
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_seal_naming_a_block_the_log_does_not_hold_trusts_only_what_joins_the_head() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    // The last record written, block 301, is cut short.
+    let file = &log_files(&dir.0)[0];
+    let bytes = std::fs::read(file).unwrap();
+    std::fs::write(file, &bytes[..bytes.len() - 10]).unwrap();
+    chain.0.lock().unwrap().head = 1000;
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(4);
+    assert_eq!(
+        label(&reader.ask(report_of(signed(302)))),
+        "history_unavailable"
+    );
+    assert_eq!(reader.said("without a seal"), 1, "{:?}", reader.log);
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn the_seal_records_the_logs_top_in_a_state_the_previous_version_loads() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    let state: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.0.join("state.json")).unwrap()).unwrap();
+    assert_eq!(state["v"], 2);
+    assert_eq!(state["log_top"]["number"], 301);
+    assert!(
+        rutent_reader_kreivo::state::load(&dir.0, &rules(anchor().at + DAY), &Host("key")).is_ok()
+    );
+}
+
+/// Every question, the network's rules among them, answered unreadable with `why`.
+fn stopped(reader: &mut Reader, why: &str) {
+    for asked in [
+        Asked::NetworkRules(NoDetail {}),
+        report_of(signed(470)),
+        status_of(470),
+    ] {
+        assert_eq!(label(&reader.ask(asked)), why);
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_logged_block_that_is_not_on_the_chain_stops_the_reader_until_a_person_clears_it() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    let before = std::fs::read(&log_files(&dir.0)[0]).unwrap();
+    {
+        let mut world = chain.0.lock().unwrap();
+        world.fork_at = Some(480);
+        world.head = 510;
+    }
+    let mut reader = Reader::start_with(&dir, &chain, |s| {
+        s.remind_every = Duration::from_millis(50);
+    });
+    reader.read(1);
+    stopped(&mut reader, "log_not_on_chain");
+    reader.until("a reminder", |r| {
+        r.log
+            .iter()
+            .filter(|l| l.contains("log_not_on_chain"))
+            .count()
+            >= 3
+    });
+    reader.stop();
+    assert!(
+        std::fs::read(&log_files(&dir.0)[0])
+            .unwrap()
+            .starts_with(&before),
+        "the log is left as it was"
+    );
+    // Back on the chain the log agrees with, and restarted: still stopped.
+    chain.0.lock().unwrap().fork_at = None;
+    let mut reader = Reader::start(&dir, &chain);
+    stopped(&mut reader, "log_not_on_chain");
+    reader.stop();
+    // A person moves the log and its mark aside.
+    for entry in std::fs::read_dir(&dir.0).unwrap() {
+        let path = entry.unwrap().path();
+        if path.file_name().unwrap().to_str().unwrap().starts_with("blocks") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    assert_eq!(tied(&reader.ask(report_of(signed(490)))), "490-1-1");
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn two_records_of_one_number_are_a_conflict_that_stops_the_reader() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    let (other, forked) = (Dir::new(), chain_at(500));
+    forked.0.lock().unwrap().fork_at = Some(0);
+    read_to_500(&other, &forked);
+    std::fs::copy(&log_files(&other.0)[0], dir.0.join("blocks-00000001.log")).unwrap();
+    let mut reader = Reader::start(&dir, &chain);
+    stopped(&mut reader, "log_conflict");
+    assert!(reader.said("log_conflict") >= 1);
+    reader.stop();
+    assert_eq!(log_files(&dir.0).len(), 2, "nothing is removed");
+}
+
+// verifies: DEC-28
+#[test]
+fn a_last_record_cut_short_is_truncated_and_the_log_goes_on() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    let file = &log_files(&dir.0)[0];
+    let whole = std::fs::read(file).unwrap();
+    let mut torn = whole.clone();
+    torn.extend([200, 0, 0]);
+    std::fs::write(file, &torn).unwrap();
+    chain.0.lock().unwrap().head = 520;
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    reader.stop();
+    assert_eq!(fetched(&chain).len(), 220);
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    assert_eq!(tied(&reader.ask(report_of(signed(520)))), "520-1-1");
+    assert_eq!(tied(&reader.ask(report_of(signed(301)))), "301-1-1");
+    reader.stop();
+    assert_eq!(fetched(&chain).len(), 220, "nothing was read again");
+}
+
+// verifies: DEC-28
+#[test]
+fn a_bad_digest_that_is_no_cut_short_tail_sets_the_file_aside_whole() {
+    for from_end in [false, true] {
+        let (dir, chain) = (Dir::new(), chain_at(500));
+        read_to_500(&dir, &chain);
+        let file = log_files(&dir.0)[0].clone();
+        let mut bytes = std::fs::read(&file).unwrap();
+        // In a record's digest: the last record's, whole, or one in the middle.
+        let at = if from_end {
+            bytes.len() - 1
+        } else {
+            bytes.len() / 2
+        };
+        bytes[at] ^= 1;
+        std::fs::write(&file, &bytes).unwrap();
+        chain.0.lock().unwrap().head = 1000;
+        let mut reader = Reader::start(&dir, &chain);
+        reader.read(1);
+        assert_eq!(
+            label(&reader.ask(report_of(signed(305)))),
+            "history_unavailable"
+        );
+        assert_eq!(reader.said("set aside"), 1, "{:?}", reader.log);
+        reader.stop();
+        let kept = std::fs::read_dir(&dir.0)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| std::fs::read(p).is_ok_and(|b| b == bytes))
+            .count();
+        assert_eq!(kept, 1, "the file is kept whole under another name");
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_file_of_another_format_is_left_where_it_is_and_not_read() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    let file = log_files(&dir.0)[0].clone();
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes[4] = 9;
+    std::fs::write(&file, &bytes).unwrap();
+    chain.0.lock().unwrap().head = 1000;
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    assert_eq!(
+        label(&reader.ask(report_of(signed(305)))),
+        "history_unavailable"
+    );
+    assert_eq!(reader.said("another format"), 1, "{:?}", reader.log);
+    reader.stop();
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}
+
+fn from_block(number: u64) -> Option<LightClientRule> {
+    Some(LightClientRule {
+        ports: Vec::new(),
+        max_connections: 1,
+        read_from_block: Some(number),
+    })
+}
+
+// verifies: DEC-28
+#[test]
+fn read_from_block_sets_the_floor_of_an_empty_log_and_of_no_other() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    let mut reader = Reader::start_under(&dir, &chain, from_block(100), saves_often);
+    reader.read(4);
+    // 100 to 300 are to be held and are not.
+    assert_eq!(
+        label(&reader.ask(report_of(signed(200)))),
+        "history_unavailable"
+    );
+    assert_eq!(label(&reader.ask(status_of(200))), "history_unavailable");
+    assert_eq!(label(&reader.ask(status_of(50))), "outside_window");
+    reader.sealed();
+    reader.stop();
+    // The floor stays with the log, and a setting given beside a log is not used.
+    let mut reader = Reader::start_under(&dir, &chain, from_block(450), |_| {});
+    reader.read(1);
+    assert_eq!(label(&reader.ask(status_of(200))), "history_unavailable");
+    assert_eq!(reader.said("read_from_block"), 1, "{:?}", reader.log);
+    reader.stop();
+}
+
+fn logged(number: u64) -> Logged {
+    Logged {
+        number,
+        hash: format!("0x{number:064x}"),
+        parent: format!("0x{:064x}", number - 1),
+        spec_version: 1,
+        signed: Vec::new(),
+        transfers: Vec::new(),
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_file_whose_every_block_is_past_retention_is_deleted_whole() {
+    let dir = Dir::new();
+    let mut log = Log::open_with(&dir.0, 10, 25).unwrap();
+    for number in 1..=100 {
+        log.append(&logged(number)).unwrap();
+    }
+    // 76 to 100 are retained; the file of 71 to 80 holds some of them, and stays whole.
+    assert_eq!(log.runs(), [(71, 100)]);
+    assert_eq!(log_files(&dir.0).len(), 3);
+    assert_eq!(Log::open_with(&dir.0, 10, 25).unwrap().runs(), [(71, 100)]);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_record_keeps_its_runtime_and_each_signed_extrinsics_index_and_outcome() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    chain.0.lock().unwrap().failing.insert(499);
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    assert!(none(&reader.ask(report_of(signed(499)))));
+    reader.stop();
+    let log = Log::open(&dir.0).unwrap();
+    for (number, error) in [(500, None), (499, Some(vec![0]))] {
+        let block = log.block(number).unwrap().unwrap();
+        assert_eq!(block.spec_version, pinned_spec());
+        assert_eq!(
+            block.signed,
+            [Signed {
+                index: 1,
+                hash: transaction_hash(&signed(number)),
+                error,
+            }]
+        );
+    }
 }

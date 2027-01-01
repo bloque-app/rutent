@@ -45,6 +45,9 @@ pub const SAVE_EVERY: Duration = Duration::from_secs(3600);
 /// 1 s an idle refresh may run, so what it reads outpaces the chain at a light client's pace of a few blocks a second.
 pub const REFRESH_EVERY: Duration = Duration::from_secs(8);
 
+/// How often a reader stopped by its log of blocks says so again.
+pub const REMIND_EVERY: Duration = Duration::from_secs(600);
+
 /// What the reader is run with, beyond what the host tells it.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -57,6 +60,8 @@ pub struct Settings {
     /// How often the window of finalised blocks is brought up to date while no question is asked, so a long pause never
     /// leaves it further behind than one refresh reads.
     pub refresh_every: Duration,
+    /// How often a reader stopped by its log of blocks says so again.
+    pub remind_every: Duration,
 }
 
 impl Settings {
@@ -67,6 +72,7 @@ impl Settings {
             state_dir: None,
             save_every: SAVE_EVERY,
             refresh_every: REFRESH_EVERY,
+            remind_every: REMIND_EVERY,
         }
     }
 }
