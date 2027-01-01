@@ -1879,6 +1879,7 @@ fn the_archive_over_the_link_gives_each_call_its_own_result_and_turns_to_another
 /// answers at once (the cost of the checks and the log) and one that takes 250 ms for each call. The
 /// synthetic blocks are small, so a real chain's bodies and proofs cost more to fetch and hash. Run with
 /// `cargo test --release --test gap -- --ignored --nocapture`.
+// verifies: DEC-28
 #[test]
 #[ignore = "a measurement, not a check"]
 fn measure_the_filling_rate() {
