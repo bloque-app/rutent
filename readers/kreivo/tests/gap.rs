@@ -1185,3 +1185,25 @@ fn measure_the_filling_rate() {
         );
     }
 }
+
+// verifies: DEC-28
+#[test]
+fn a_fault_the_filler_meets_stops_the_reader_and_the_gap_is_said_while_it_is_open() {
+    let dir = Dir::new();
+    let (mut window, mut node) = gapped(&dir, Duration::from_secs(3600));
+    let asked = report_of(&extrinsic(0x84, 10));
+    window.answer(&mut node, &asked).unwrap();
+    let line = window.gap_line().expect("a gap is open");
+    assert!(
+        line.starts_with("history gap open: blocks 2..35, for "),
+        "{line}"
+    );
+    // The source's chain is another than the one the held blocks are on.
+    let log = window.shared_log().expect("a log");
+    log.lock().unwrap().fail(Fault::NotOnChain(1));
+    assert_eq!(
+        label(&window.answer(&mut node, &asked).unwrap()),
+        "log_not_on_chain"
+    );
+    assert!(window.stopped().is_some());
+}
