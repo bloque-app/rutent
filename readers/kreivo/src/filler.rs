@@ -527,14 +527,18 @@ impl Filler {
                 .collect()
         };
         // The hashes held are the chain's only if each is the parent of the one above.
+        // Each is looked up once: keeping an answer may let go of one that was here.
+        let kept: Vec<_> = numbers
+            .iter()
+            .map(|(_, hash)| (self.checked.header(hash), self.checked.proof(hash)))
+            .collect();
         let calls: Vec<Call> = numbers
             .iter()
-            .flat_map(|(_, hash)| {
-                let header = self.checked.header(hash).is_none();
-                let proof = self.checked.proof(hash).is_none();
+            .zip(&kept)
+            .flat_map(|((_, hash), (header, proof))| {
                 [
-                    header.then(|| header_call(hash)),
-                    proof.then(|| proof_call(hash)),
+                    header.is_none().then(|| header_call(hash)),
+                    proof.is_none().then(|| proof_call(hash)),
                 ]
             })
             .flatten()
@@ -542,8 +546,8 @@ impl Filler {
         let mut replies = self.ask(archive, &calls).into_iter();
         // Every reply is checked and kept, whatever a block above it lacks.
         let mut answers = Vec::new();
-        for (number, hash) in &numbers {
-            let header = match self.checked.header(hash) {
+        for ((number, hash), (header, proof)) in numbers.iter().zip(kept) {
+            let header = match header {
                 Some(header) => Ok(header),
                 None => {
                     let reply = replies.next().unwrap_or(Err(Unanswered::Wait));
@@ -553,7 +557,7 @@ impl Filler {
             if let Ok(header) = &header {
                 self.checked.entry(hash).0 = Some(header.clone());
             }
-            let proof = match self.checked.proof(hash) {
+            let proof = match proof {
                 Some(proof) => Ok(proof),
                 None => {
                     let reply = replies.next().unwrap_or(Err(Unanswered::Wait));
@@ -844,17 +848,23 @@ impl Filler {
             .filter(|(known, _)| child.number == gap_top && known.hash == child.hash)
             .and_then(|(_, upgrade)| *upgrade);
         let wanted = headers.len() - usize::from(known.is_some());
+        // Each is looked up once: keeping an answer may let go of one that was here.
+        let kept: Vec<_> = headers[..wanted]
+            .iter()
+            .map(|h| self.checked.proof(&h.hash))
+            .collect();
         let calls: Vec<Call> = headers[..wanted]
             .iter()
-            .filter(|h| self.checked.proof(&h.hash).is_none())
-            .map(|h| proof_call(&h.hash))
+            .zip(&kept)
+            .filter(|(_, proof)| proof.is_none())
+            .map(|(h, _)| proof_call(&h.hash))
             .collect();
         let mut replies = self.ask(archive, &calls).into_iter();
         let mut proofs: Vec<Arc<Proven>> = Vec::new();
         let mut broke = None;
         // Every proof that came is checked and kept; those in order are read.
-        for header in &headers[..wanted] {
-            let proof = match self.checked.proof(&header.hash) {
+        for (header, proof) in headers[..wanted].iter().zip(kept) {
+            let proof = match proof {
                 Some(proof) => Ok(proof),
                 None => {
                     let reply = replies.next().unwrap_or(Err(Unanswered::Wait));
