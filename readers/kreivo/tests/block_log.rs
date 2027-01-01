@@ -631,7 +631,8 @@ fn saved_by_the_previous_version(dir: &Dir) {
 // verifies: DEC-28
 #[test]
 fn a_log_left_without_a_seal_is_kept_and_answers_only_what_joins_the_head() {
-    for (head, joined) in [(560, true), (1000, false)] {
+    // At 490 the window reaches block 305; at 560 it does not.
+    for (head, joined) in [(490, true), (560, false), (1000, false)] {
         let (dir, chain) = (Dir::new(), chain_at(500));
         read_to_500(&dir, &chain);
         saved_by_the_previous_version(&dir);
@@ -1220,12 +1221,13 @@ fn the_floor_follows_what_is_deleted_for_age() {
         log.append(&logged(number)).unwrap();
     }
     log.sync().unwrap();
+    let mark = log.mark();
     for reopened in [false, true] {
         let lowest = log.runs()[0].0;
         assert!(lowest > 1, "files were deleted");
         assert_eq!(log.floor(), Some(lowest), "reopened: {reopened}");
         log = Log::open_with(&dir.0, 10, 30).unwrap();
-        log.join(100);
+        assert!(log.trust(mark.as_ref()));
         assert!(!log.has_gap(), "reopened: {reopened}");
     }
 }
@@ -1244,12 +1246,84 @@ fn a_floor_moved_for_age_does_not_hide_blocks_not_read_within_retention() {
             log.append(&logged(number)).unwrap();
         }
         log.sync().unwrap();
+        let mark = log.mark();
         for reopened in [false, true] {
             assert_eq!(log.runs(), [(51, 111)], "the first file was deleted");
             assert!(log.has_gap(), "set: {set}, reopened: {reopened}");
             assert_eq!(log.floor(), Some(12), "set: {set}, reopened: {reopened}");
             log = Log::open_with(&dir.0, 10, 100).unwrap();
-            log.join(111);
+            assert!(log.trust(mark.as_ref()));
         }
     }
+}
+
+/// Writes the log in `dir` anew, its digests redone: its blocks in the order `written`, block `altered` with its
+/// transfers taken out.
+fn rewrite(dir: &Dir, written: impl Iterator<Item = u64>, altered: u64) {
+    let log = Log::open(&dir.0).unwrap();
+    let other = Dir::new();
+    let mut anew = Log::open(&other.0).unwrap();
+    for number in written {
+        let mut block = log.block(number).unwrap().unwrap();
+        if number == altered {
+            block.transfers.clear();
+        }
+        anew.append(&block).unwrap();
+    }
+    anew.sync().unwrap();
+    std::fs::copy(&log_files(&other.0)[0], &log_files(&dir.0)[0]).unwrap();
+}
+
+// verifies: DEC-28
+#[test]
+fn without_a_seal_a_block_the_head_does_not_reach_is_not_answered_from() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    saved_by_the_previous_version(&dir);
+    rewrite(&dir, (301..=500).rev(), 305);
+    chain.0.lock().unwrap().head = 700;
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(5);
+    assert_eq!(
+        label(&reader.ask(report_of(signed(305)))),
+        "history_unavailable"
+    );
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn a_logged_block_the_network_gives_otherwise_is_a_conflict() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    saved_by_the_previous_version(&dir);
+    rewrite(&dir, (301..=500).rev(), 450);
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(5);
+    stopped(&mut reader, "log_conflict");
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_written_after_the_seal_is_not_joined_by_the_run_that_touches_it() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    // Blocks 501 to 520 are read and logged, and the reader closes with no save.
+    chain.0.lock().unwrap().head = 520;
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    reader.stop();
+    rewrite(&dir, (301..=500).rev().chain((501..=520).rev()), 505);
+    // The window is 511 to 710.
+    chain.0.lock().unwrap().head = 710;
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(5);
+    assert_eq!(reader.said("without a seal"), 0, "{:?}", reader.log);
+    assert_eq!(tied(&reader.ask(report_of(signed(470)))), "470-1-1");
+    assert_eq!(
+        label(&reader.ask(report_of(signed(505)))),
+        "history_unavailable"
+    );
+    reader.stop();
 }
