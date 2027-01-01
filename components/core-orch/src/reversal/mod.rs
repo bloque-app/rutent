@@ -813,18 +813,17 @@ impl Reversals {
                 entry,
                 receipt: Some(receipt.clone()),
             };
-            // The same bytes kept twice: the entry the log verified is the one read, and the other is still named by.
+            // The same bytes kept twice: the entry the log verified is the one read.
             match kept_here.iter_mut().find(|(b, _)| *b == bytes) {
                 None => {
                     mark.logged = Some(verified);
                     kept_here.push((bytes, step));
                 }
                 Some((_, held)) if verified && mark.logged != Some(true) => {
-                    mark.earlier.extend(held.receipt.clone());
                     mark.logged = Some(true);
                     *held = step;
                 }
-                Some(_) => mark.earlier.push(receipt.clone()),
+                Some(_) => {}
             }
         }
         // Each reversal's asks, their outcomes and answers, its carrying-on, its confirmations and its carrier
@@ -2571,7 +2570,7 @@ impl Reversals {
 
     /// States the statement kept at `index` of the move again, in a new entry, where the log took it unverified and
     /// Core verified it since: once for each state of the catalogue, so a log that keeps taking it unverified is asked
-    /// again only when the catalogue changes. The earlier entry stays, and is still named by.
+    /// again only when the catalogue changes. The earlier entry stays in the log.
     fn restate(
         &mut self,
         parts: &mut Parts<'_>,
@@ -2616,7 +2615,6 @@ impl Reversals {
             return Ok(None);
         };
         let receipt = next.append(parts.log)?;
-        mark.earlier.extend(step.receipt.clone());
         *step = next.clone();
         mark.again = None;
         mark.tried = Some(revision);
@@ -2676,15 +2674,6 @@ impl Reversals {
             .get(&key(order, segment))
             .and_then(|marks| marks.get(bytes))
             .is_some_and(|m| m.here)
-    }
-
-    /// The receipts the statement `bytes` of the move was kept under before the entry it is read from now.
-    pub(crate) fn earlier_receipts(&self, order: &Id, segment: &Id, bytes: &[u8]) -> Vec<Receipt> {
-        self.standing
-            .get(&key(order, segment))
-            .and_then(|marks| marks.get(bytes))
-            .map(|m| m.earlier.clone())
-            .unwrap_or_default()
     }
 
     // ---------------------------------------------------------------------------------------------------------------
@@ -3358,8 +3347,6 @@ struct KeptMark {
     beside: Option<u64>,
     /// The entry it is being stated again in, built and not taken yet.
     again: Option<Step>,
-    /// The receipts it was kept under before.
-    earlier: Vec<Receipt>,
 }
 
 /// The shape a statement names, as its bytes say.
