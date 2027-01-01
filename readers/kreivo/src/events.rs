@@ -320,6 +320,24 @@ impl Layout {
         count > 0 && named.last() == Some(&(count - 1)) && done == named
     }
 
+    /// Whether the events say the block installed a runtime: a `System.CodeUpdated`. Events that don't read say
+    /// nothing.
+    pub fn installs_runtime(&self, events: &[u8]) -> bool {
+        let mut cursor = events;
+        let Ok(records) =
+            scale_value::scale::decode_as_type(&mut cursor, self.events, &self.registry)
+        else {
+            return false;
+        };
+        let ValueDef::Composite(Composite::Unnamed(records)) = records.value else {
+            return false;
+        };
+        records
+            .iter()
+            .filter_map(|record| field(record, "event"))
+            .any(|event| is_system_event(event, "CodeUpdated"))
+    }
+
     /// [`transfers`](Self::transfers), with the block's kept extrinsics and their outcomes.
     pub fn decode(
         &self,

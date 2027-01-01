@@ -110,6 +110,8 @@ all unreadable.
   reader answers every question with that label, says so every ten minutes, and `ReaderUnreadable` fires. Nobody
   restarts it or deletes its log: it is escalated for a person's decision. The mark that keeps it stopped is
   `blocks.stopped`; after that decision, the person moves it and the `blocks-*` files out of the directory.
+  One difference is not a conflict: at a block that installed a runtime (another runtime ran the next block, or it says
+  `CodeUpdated`), the `spec_version` a record names may differ.
 - **`log_unavailable`.** The disk won't give the log: the reader doesn't start. The alert that fires is
   `ReaderUnreadable`; `ReaderNotStarted` is the entry in Core's log. Nothing is written over the sealed top. Restore the disk or the file it names, and restart it.
 - **A block that can't be written** is not read: it is read again at the next refresh, and while it lasts the answers

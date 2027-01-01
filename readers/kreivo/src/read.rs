@@ -433,7 +433,9 @@ impl Chain {
             time_ms,
         };
         // A block that can't be kept is not read: the walk ends at it, and the next refresh reads it again.
-        match self.on_log(|log| log.append(&kept)) {
+        // The block installed a runtime if another one ran it than its own state holds, or its events say so.
+        let installs = ran != spec || layout.installs_runtime(&block.events);
+        match self.on_log(|log| log.append_read(&kept, installs)) {
             Some(Err(fault)) if fault.label().is_none() => {
                 return Err(format!("block {} not kept: {fault}", kept.number));
             }

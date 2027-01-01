@@ -518,12 +518,21 @@ impl Filler {
     ) -> Result<(), Failure> {
         let body = body.transpose()?;
         let kept = self.decode(block, body.as_deref().unwrap_or(&[]), body.is_some())?;
-        let appended = lock(log).append(&kept);
+        let appended = lock(log).append_read(&kept, self.installs(block));
         match appended {
             Ok(()) => Ok(()),
             Err(Fault::Conflict(_)) => self.differs(log, archive, now, block, body),
             Err(fault) => Err(fault.into()),
         }
+    }
+
+    /// Whether the block installed a runtime: its child ran another one, or its events say so.
+    fn installs(&self, block: &Read) -> bool {
+        block.after != block.proven.upgrade
+            || self
+                .layouts
+                .of(block.proven.upgrade)
+                .is_some_and(|layout| layout.installs_runtime(&block.proven.events))
     }
 
     /// A block that reads another way than its record: never a conflict before its body is read.
@@ -544,7 +553,7 @@ impl Filler {
             .and_then(|v| checked_body(&v, &block.header.extrinsics_root))
             .map_err(source)?;
         let kept = self.decode(block, &body, true)?;
-        Ok(lock(log).append(&kept)?)
+        Ok(lock(log).append_read(&kept, self.installs(block))?)
     }
 
     /// The record of `block` as the runtime that ran it reads it; `body` is empty where `with_body` is not, and the

@@ -1019,6 +1019,12 @@ impl Log {
     /// Appends `block`, read from the chain, unless it is held already. A block that doesn't fit the ones held is not
     /// taken.
     pub fn append(&mut self, block: &Logged) -> Result<(), Fault> {
+        self.append_read(block, false)
+    }
+
+    /// [`append`](Self::append) of a block that `installs` a runtime, or not. A record of one that does may name
+    /// either runtime: the one that ran it, or the one its state holds. Everything else of it has to match.
+    pub fn append_read(&mut self, block: &Logged, installs: bool) -> Result<(), Fault> {
         let n = block.number;
         let stored = Stored::of(block)
             .ok_or_else(|| Fault::Io(format!("block {n} has a hash that isn't one")))?;
@@ -1026,7 +1032,13 @@ impl Log {
             if at.hash != stored.hash {
                 return Err(Fault::NotOnChain(n));
             }
-            if !self.block(n)?.is_some_and(|held| same(&held, block)) {
+            let read_again = self.block(n)?.is_some_and(|mut held| {
+                if installs {
+                    held.spec_version = block.spec_version;
+                }
+                same(&held, block)
+            });
+            if !read_again {
                 return Err(Fault::Conflict(n));
             }
             self.join(n);
