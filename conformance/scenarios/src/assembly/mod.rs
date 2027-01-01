@@ -2557,6 +2557,32 @@ impl Core {
         self.receive_advertisement(&bytes, &spec)
     }
 
+    /// [`Core::retire_statements_key`], listing the `nth` of the other keys.
+    ///
+    /// # Errors
+    ///
+    /// As [`Core::receive_advertisement`] refuses it.
+    pub fn take_statements_key(
+        &mut self,
+        provider: &str,
+        nth: usize,
+    ) -> Result<rutent_core_orch::settings::listing::Advertised, AssemblyError> {
+        let made_at = self
+            .clock
+            .instant()
+            .rfc3339()
+            .ok_or_else(|| AssemblyError::Listing("the clock reads no time".to_owned()))?;
+        let (bytes, spec) = self
+            .fleet
+            .advertisement_with_statements_key(provider, &made_at, nth);
+        self.receive_advertisement(&bytes, &spec)
+    }
+
+    /// The private half of the key [`Core::take_statements_key`] lists, which its provider holds before Core accepts it.
+    pub fn other_statements_key(&self, nth: usize) -> ed25519_dalek::SigningKey {
+        self.fleet.other_statements_key(nth)
+    }
+
     /// The deployment's register names the test worlds' stand-in holder ([`kit::LEDGER_HOLDER`]) as the account of each
     /// private node `ad` declares, in the asset its tuples hold there, unless the register names an account there
     /// already: the holding check then reads every node the catalogue lists a holder at (`T-020-60`).

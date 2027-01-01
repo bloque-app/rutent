@@ -577,13 +577,37 @@ impl Fleet {
         provider: &str,
         made_at: &str,
     ) -> (Vec<u8>, Spec) {
+        self.advertisement_with_statements_key(provider, made_at, 0)
+    }
+
+    /// The `nth` seed no provider holds.
+    fn free_seed(&self, nth: usize) -> u8 {
+        (0..64u8)
+            .filter(|seed| !self.seeds.contains_key(seed))
+            .nth(nth)
+            .expect("a placeholder seed no provider holds")
+    }
+
+    /// The private half of the `nth` other statements key a provider may list
+    /// ([`Fleet::advertisement_with_statements_key`]).
+    pub fn other_statements_key(&self, nth: usize) -> ed25519_dalek::SigningKey {
+        rutent_conformance::signing::real(
+            rutent_conformance::role::placeholder_key(self.free_seed(nth)).as_str(),
+        )
+    }
+
+    /// [`Fleet::advertisement_with_another_statements_key`], listing the `nth` of the other keys.
+    pub fn advertisement_with_statements_key(
+        &self,
+        provider: &str,
+        made_at: &str,
+        nth: usize,
+    ) -> (Vec<u8>, Spec) {
         let installed = self
             .installed
             .get(provider)
             .unwrap_or_else(|| panic!("{provider} is installed"));
-        let seed = (0..64u8)
-            .find(|seed| !self.seeds.contains_key(seed))
-            .expect("a placeholder seed no provider holds");
+        let seed = self.free_seed(nth);
         let mut statement = InProcess(installed.spec.make(&self.context))
             .advertisement()
             .into_statement();

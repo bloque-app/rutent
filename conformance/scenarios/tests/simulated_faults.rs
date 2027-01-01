@@ -5526,3 +5526,101 @@ fn a_copy_under_another_shape_hides_no_result_across_a_restart() {
 fn a_result_kept_under_another_shape_is_read_back_after_a_restart() {
     under_another_shape(false);
 }
+
+/// How a result signed before Core accepted its key comes again once it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Again {
+    /// Signed again at another time, so other bytes.
+    OtherBytes,
+    /// The same bytes.
+    SameBytes,
+    /// Not delivered again: a round finds it.
+    Never,
+}
+
+/// `good`, made now and signed with the provider's key `key`.
+fn signed_now(core: &Core, good: &[u8], key: &ed25519_dalek::SigningKey) -> Vec<u8> {
+    let mut word: serde_json::Value = serde_json::from_slice(good).expect("JSON");
+    word["made_at"] = core.clock.timestamp().as_str().into();
+    rutent_conformance::signing::sign_value(&mut word, key);
+    serde_json::to_vec(&word).unwrap()
+}
+
+/// The provider signs its `succeeded` with a key Core hasn't accepted yet, so the log takes it unverified; Core accepts
+/// the key; the statement comes `again`; and the key is retired. The `failed` is not confirmed, before a restart or
+/// after it.
+fn accepted_after_its_first_copy(again: Again) {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let key = core.other_statements_key(0);
+    let first = signed_now(&core, &good, &key);
+    core.late_delivery(&order, &deposit, &first).expect("kept");
+    core.take_statements_key(OUT_UNTRACKED, 0).expect("listed");
+    core.clock.advance(10);
+    match again {
+        Again::OtherBytes => {
+            let second = signed_now(&core, &good, &key);
+            core.late_delivery(&order, &deposit, &second).expect("kept");
+        }
+        Again::SameBytes => {
+            core.late_delivery(&order, &deposit, &first).expect("kept");
+        }
+        Again::Never => {
+            core.tick();
+        }
+    }
+    core.clock.advance(10);
+    core.take_statements_key(OUT_UNTRACKED, 1).expect("listed");
+    core.clock.advance(10);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+    confirm.core = reopened_untracked(confirm.core);
+    listed(&confirm.core, &bob, true);
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+}
+
+// verifies: REQ-AUD-2, REQ-AUZ-4, INV-4
+#[test]
+fn a_result_accepted_after_its_first_copy_holds_a_failed_when_other_bytes_follow() {
+    accepted_after_its_first_copy(Again::OtherBytes);
+}
+
+// verifies: REQ-AUD-2, REQ-AUZ-4, INV-4
+#[test]
+fn a_result_accepted_after_its_first_copy_holds_a_failed_when_the_same_bytes_follow() {
+    accepted_after_its_first_copy(Again::SameBytes);
+}
+
+// verifies: REQ-AUD-2, REQ-AUZ-4, INV-4
+#[test]
+fn a_result_accepted_after_its_first_copy_holds_a_failed_with_nothing_following() {
+    accepted_after_its_first_copy(Again::Never);
+}
+
+/// A copy that doesn't verify stands in nothing's way: the result behind it is kept, and holds a `failed`.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn copies_that_dont_verify_block_no_result() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    for _ in 0..3 {
+        let junk = signed_now(&core, &good, &rutent_conformance::signing::another_key());
+        core.late_delivery(&order, &deposit, &junk).expect("kept");
+        core.clock.advance(10);
+    }
+    let mark = core.log().entries().len();
+    let junk = signed_now(&core, &good, &rutent_conformance::signing::another_key());
+    core.late_delivery(&order, &deposit, &junk).expect("kept");
+    assert_eq!(core.log().entries().len(), mark, "junk adds nothing");
+    core.late_delivery(&order, &deposit, &good).expect("kept");
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+}
