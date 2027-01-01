@@ -3909,7 +3909,7 @@ fn right_after_a_restart_a_refusals_report_keeps_its_warning_and_its_guard() {
     settled_arrives(&mut core, &order, &deposit);
     let given = execution_support::given(&[IN, EXCHANGE, QUICK, OUT_UNTRACKED]);
     let mut core = Scenario::new("execution", "AC-5", given).restart(core, 1, &mut Reference);
-    let warning = rutent_core_orch::schedule::refusal_warning(
+    let warning = rutent_core_orch::schedule::report_warning(
         &mut core.ports(),
         &order,
         &deposit,
@@ -4370,6 +4370,99 @@ fn a_segments_report_is_declined_by_another_permitted_actor_naming_it() {
     admitted(&core);
 }
 
+/// The warning of a move its provider answered both ways.
+const ALSO_FAILED: &str = "its provider also said failed: check the movement outside the provider";
+
+/// The ramp's answer to Core's status question, saying instead that the transfer failed.
+fn saying_failed(world: &rutent_scenarios::sim::SimWorld, bytes: Vec<u8>) -> Vec<u8> {
+    nested_changed(world, bytes, QUICK, |r| {
+        let evidence = r["statement"]["outcome"]["evidence"].clone();
+        r["statement"]["outcome"] = serde_json::json!({ "status": "failed", "evidence": evidence });
+    })
+}
+
+/// A provider with a status query answers `failed` and then `settled`: the path with no second actor takes neither, and
+/// the move waits for the stuck path, where it is reported done with its warning.
+// verifies: REQ-ORD-1, AC-6, INV-4
+#[test]
+fn a_settled_status_answer_after_a_failed_one_settles_nothing_by_itself() {
+    let Failed {
+        mut core,
+        order,
+        ramp,
+        ..
+    } = ramp_unknown_then_answering("req-both-answers", Behaviour::act(Act::Unknown));
+    core.faults.status_answer = Some(saying_failed);
+    let failed = asked_again(&mut core, &ramp);
+    assert!(failed.kept.is_some(), "{failed:?}");
+    let word: serde_json::Value =
+        serde_json::from_slice(&core.kept_result(&order, &ramp).expect("kept")).expect("JSON");
+    assert_eq!(word["statement"]["outcome"]["status"], "failed", "{word}");
+    core.faults.status_answer = None;
+    let settled = asked_again(&mut core, &ramp);
+    assert!(settled.kept.is_some(), "{settled:?}");
+    assert_eq!(settled.settled, None, "{settled:?}");
+    assert!(core.is_unknown(&order, &ramp), "{settled:?}");
+    assert_eq!(settled_inputs(&core, &ramp), 0);
+    core.set_status_cadence(QUICK, u64::MAX);
+    core.clock.advance(2 * kit::DECLARED + 5);
+    let round = core.tick();
+    assert_eq!(state(&mut core, &order), OrderState::Stuck);
+    let contradicted: Vec<_> = round.contradicted.iter().map(|u| &u.segment).collect();
+    assert_eq!(contradicted, [&ramp]);
+    let mut reported: Vec<_> = round
+        .reported
+        .into_iter()
+        .filter(|r| r.taken.is_ok())
+        .collect();
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    let report = reported.remove(0);
+    assert_eq!(report.warning, Some(ALSO_FAILED), "{report:?}");
+    assert_eq!(
+        outcomes_reported(&core),
+        [rutent_contracts::core_internal::MoveOutcome::Done]
+    );
+    admitted(&core);
+}
+
+/// The outcomes the log holds reports of.
+fn outcomes_reported(core: &Core) -> Vec<rutent_contracts::core_internal::MoveOutcome> {
+    entries(core)
+        .iter()
+        .filter_map(|v| match &v.what {
+            What::ReportOutcome { request, .. } => Some(request.outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A `failed` kept ahead of a `settled` is not reported: the `settled` is, and its warning is on the report's line and
+/// on the line of what is confirmed or declined.
+// verifies: REQ-ORD-1, AC-6, INV-4
+#[test]
+fn a_failed_answer_kept_first_is_not_reported_once_a_settled_one_is_kept() {
+    use rutent_core_orch::schedule::report_warning;
+    let (mut core, order, deposit) = left_unknown_by_its_word();
+    core.set_status_cadence(OUT_UNTRACKED, 10);
+    let round = asked_after(&mut core, 10, Some(Behaviour::act(Act::Fail)));
+    assert_eq!(round.late.len(), 1, "{:?}", round.late);
+    assert!(round.contradicted.is_empty(), "{:?}", round.contradicted);
+    core.set_status_cadence(OUT_UNTRACKED, u64::MAX);
+    let settled = settled_arrives(&mut core, &order, &deposit);
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, 1);
+    let report = reported_once(&mut core, &deposit);
+    assert_eq!(report.statement, settled, "{report:?}");
+    assert_eq!(report.warning, Some(ALSO_FAILED), "{report:?}");
+    assert_eq!(
+        outcomes_reported(&core),
+        [rutent_contracts::core_internal::MoveOutcome::Done]
+    );
+    assert_eq!(
+        report_warning(&mut core.ports(), &order, &deposit, &report.statement),
+        Some(ALSO_FAILED)
+    );
+}
+
 /// No `failed` is confirmed while a `settled` of the move's own provider is kept, whatever the report rests on: it is
 /// declined, and the `settled` is then reported by itself.
 // verifies: REQ-AUZ-4, INV-4
@@ -4388,6 +4481,14 @@ fn a_failed_report_is_not_confirmed_while_the_provider_says_it_settled() {
     );
     let mut core = confirm.core;
     assert!(core.is_unknown(&order, &deposit), "nothing closes it");
+    {
+        use rutent_core_orch::schedule::report_warning;
+        // What the confirmation's and the decline's line say of the failed report still standing.
+        assert_eq!(
+            report_warning(&mut core.ports(), &order, &deposit, &report.statement),
+            Some(ALSO_FAILED)
+        );
+    }
     core.registers()
         .permit(&bob, rutent_core_authz::roles::Permission::DeclineOutcome);
     let other = by_maker(&mut core, &order, &deposit, IN);
@@ -4421,5 +4522,6 @@ fn a_failed_report_is_not_confirmed_while_the_provider_says_it_settled() {
         done.statement, settled,
         "the settled answer is reported by itself"
     );
+    assert_eq!(done.warning, Some(ALSO_FAILED), "{done:?}");
     assert!(core.is_unknown(&order, &deposit), "until it is confirmed");
 }

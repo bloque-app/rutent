@@ -50,7 +50,7 @@ use rutent_core_orch::erasure::{Erasure, erase_statement};
 use rutent_core_orch::restored::{Release, release_held};
 use rutent_core_orch::rounds::Fresh as _;
 use rutent_core_orch::schedule::{
-    NotConfirmed, ReportNamed, confirm_reported_outcome, decline_reported_outcome, refusal_warning,
+    NotConfirmed, ReportNamed, confirm_reported_outcome, decline_reported_outcome, report_warning,
 };
 use rutent_core_orch::segments::Promotion;
 use rutent_core_orch::segments::lifecycle::{Judged, ReleaseAsked, ReleaseChange};
@@ -806,7 +806,7 @@ impl CoreHost {
             evidence: &report.evidence,
         };
         // Read before the answer, which ends what is held of the segment where it is taken.
-        let warning = refusal_warning(&mut Due(self), &order, &segment, &report.evidence);
+        let warning = report_warning(&mut Due(self), &order, &segment, &report.evidence);
         let (call, decide): (_, Decide) = if confirm {
             ("confirm_segment_outcome", confirm_reported_outcome)
         } else {

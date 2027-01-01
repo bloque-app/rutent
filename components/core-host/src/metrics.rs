@@ -78,6 +78,8 @@ pub struct Snapshot {
     /// What Core knows of each listed network's reader: whether it started, and how many of the last questions to it
     /// in a row were unreadable. A network started and not asked yet is left out.
     pub reader_signals: std::collections::BTreeMap<String, ReaderSignal>,
+    /// Moves left unknown, since the host started, of which the provider said both `failed` and `settled`.
+    pub contradictory_answers: usize,
     /// How many records the providers' state journal holds, where the settings name one.
     pub state_journal_records: Option<usize>,
     /// When the snapshot was taken, in seconds since the epoch. A monitor alerts on a file that stops advancing: a tick

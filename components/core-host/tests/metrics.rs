@@ -50,8 +50,33 @@ fn a_healthy_host_fires_no_alert_and_says_so_for_each() {
 
 // verifies: REQ-OPS-2
 #[test]
+fn the_moves_a_provider_answered_both_ways_are_counted() {
+    let text = Snapshot {
+        contradictory_answers: 2,
+        ..healthy()
+    }
+    .render();
+    assert!(
+        text.contains("# TYPE rutent_contradictory_answers_total counter"),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nrutent_contradictory_answers_total 2\n"),
+        "{text}"
+    );
+}
+
+// verifies: REQ-OPS-2
+#[test]
 fn each_signal_the_host_keeps_crosses_its_own_alert() {
-    let drills: [(&str, Snapshot); 11] = [
+    let drills: [(&str, Snapshot); 12] = [
+        (
+            "ContradictoryAnswers",
+            Snapshot {
+                contradictory_answers: 1,
+                ..healthy()
+            },
+        ),
         (
             "TickLate",
             Snapshot {
