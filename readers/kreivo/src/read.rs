@@ -201,9 +201,11 @@ impl Chain {
         })
     }
 
-    /// Whether the log holds the block of this hash.
-    fn logged(&self, hash: &str) -> bool {
-        self.blocks.as_ref().is_some_and(|log| log.holds(hash))
+    /// Whether the log holds the block of this hash, which is block `number` if that is known.
+    fn logged(&self, hash: &str, number: Option<u64>) -> bool {
+        self.blocks
+            .as_ref()
+            .is_some_and(|log| log.number_of(hash, number).is_some())
     }
 
     /// The block at `hash`, which must be block `expected` if that is known: from the log if it holds it, else read
@@ -219,7 +221,11 @@ impl Chain {
             Some(n) if n != number => Err("the client's blocks are not a chain".to_owned()),
             _ => Ok(()),
         };
-        match self.blocks.as_ref().map(|log| log.block_by_hash(hash)) {
+        let held = self.blocks.as_ref().map(|log| {
+            log.number_of(hash, expected)
+                .map_or(Ok(None), |number| log.block(number))
+        });
+        match held {
             Some(Ok(Some(held))) => {
                 chained(held.number)?;
                 // The walk from the head reached it by parent hashes.
@@ -327,7 +333,7 @@ impl Chain {
                 joined = true;
                 break;
             }
-            if left == 0 && !self.logged(&hash) {
+            if left == 0 && !self.logged(&hash, expected) {
                 break;
             }
             if Instant::now() >= until {
@@ -383,7 +389,7 @@ impl Chain {
             && !self.is_full()
             && let Some(top) = self.segments.first()
             && let (Some(next), Some(lowest)) = (top.below.clone(), top.bottom())
-            && (left > 0 || self.logged(&next))
+            && (left > 0 || self.logged(&next, lowest.checked_sub(1)))
         {
             match self.take(node, &next, lowest.checked_sub(1)) {
                 Ok(block) => {

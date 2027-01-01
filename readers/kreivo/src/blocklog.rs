@@ -23,7 +23,7 @@
 //! ([`Fault::label`]): the reader says so, marks its directory ([`Log::stop`]) and answers nothing until a person has
 //! moved the mark and the log aside.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -35,6 +35,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::header;
 use crate::movement::{Kind, Transfer};
+
+mod index;
+use index::Index;
 
 /// The most records in one file.
 pub const SEGMENT: u64 = 10_000;
@@ -59,6 +62,9 @@ const MAX_BODY: usize = 16 << 20;
 
 /// Why a file with a bad record is set aside.
 const BAD_RECORD: &str = "has a record that fails its check";
+
+/// How far below the highest block held a block is looked for by its hash alone.
+const NEWEST: usize = 200;
 
 /// The mark that stops the reader.
 const STOPPED: &str = "blocks.stopped";
@@ -344,6 +350,13 @@ impl Stored {
     }
 }
 
+/// The first eight bytes of a hash.
+fn start(hash: &Hash) -> u64 {
+    let mut first = [0; 8];
+    first.copy_from_slice(&hash[..8]);
+    u64::from_be_bytes(first)
+}
+
 fn digest(before: &Hash, body: &[u8]) -> Hash {
     let mut state = Blake2b::new(32);
     state.update(before);
@@ -448,10 +461,9 @@ pub struct Log {
     dir: PathBuf,
     segment: u64,
     retain: u64,
-    by_number: BTreeMap<u64, At>,
-    by_hash: HashMap<Hash, u64>,
-    /// Each transaction held, with the block that holds it.
-    by_transaction: BTreeSet<(Hash, u64)>,
+    by_number: Index<At>,
+    /// The start of each transaction hash held, with a block that holds it: the record read says whether it does.
+    by_transaction: BTreeSet<(u64, u64)>,
     /// The parent of the lowest block of each run, by that block's number.
     bottoms: HashMap<u64, Hash>,
     /// The files read and written, oldest first, each with the highest block in it.
@@ -484,8 +496,7 @@ impl Log {
             dir: dir.to_owned(),
             segment: segment.max(1),
             retain: retain.max(1),
-            by_number: BTreeMap::new(),
-            by_hash: HashMap::new(),
+            by_number: Index::new(),
             by_transaction: BTreeSet::new(),
             bottoms: HashMap::new(),
             files: VecDeque::new(),
@@ -571,7 +582,7 @@ impl Log {
         self.files.push_back((sequence, 0));
         let count = records.len() as u64;
         for (stored, at, stated) in records {
-            match self.by_number.get(&stored.number) {
+            match self.by_number.get(stored.number) {
                 Some(held) if held.hash != stored.hash => {
                     return Err(Fault::Conflict(stored.number));
                 }
@@ -618,7 +629,7 @@ impl Log {
     /// Whether `stored`, whose number is not held, is on one chain with the neighbours held.
     fn fits(&self, stored: &Stored) -> Result<(), Fault> {
         let n = stored.number;
-        let below = n.checked_sub(1).and_then(|b| self.by_number.get(&b));
+        let below = n.checked_sub(1).and_then(|b| self.by_number.get(b));
         if below.is_some_and(|at| at.hash != stored.parent) {
             return Err(Fault::NotOnChain(n.saturating_sub(1)));
         }
@@ -632,9 +643,7 @@ impl Log {
     fn index(&mut self, stored: &Stored, file: u32, offset: u32, joined: bool) {
         let n = stored.number;
         self.bottoms.remove(&n.saturating_add(1));
-        if n.checked_sub(1)
-            .is_none_or(|b| !self.by_number.contains_key(&b))
-        {
+        if n.checked_sub(1).is_none_or(|b| !self.by_number.contains(b)) {
             self.bottoms.insert(n, stored.parent);
         }
         let at = At {
@@ -645,9 +654,8 @@ impl Log {
         };
         self.by_number.insert(n, at);
         self.unjoined += u64::from(!joined);
-        self.by_hash.insert(stored.hash, n);
         for hash in stored.transactions() {
-            self.by_transaction.insert((hash, n));
+            self.by_transaction.insert((start(&hash), n));
         }
         if let Some((_, highest)) = self.files.back_mut() {
             *highest = (*highest).max(n);
@@ -660,16 +668,16 @@ impl Log {
         let Some(mark) = mark else {
             return false;
         };
-        let held = self.by_number.get(&mark.number).is_some_and(|at| {
+        let held = self.by_number.get(mark.number).is_some_and(|at| {
             hex(&at.hash) == mark.hash
                 && self
-                    .digest_of(*at)
+                    .digest_of(at)
                     .is_ok_and(|digest| hex(&digest) == mark.digest)
         });
         if !held {
             return false;
         }
-        for (&n, at) in &mut self.by_number {
+        for (n, at) in self.by_number.entries_mut() {
             if !at.joined && !mark.unjoined.iter().any(|&(a, b)| a <= n && n <= b) {
                 at.joined = true;
                 self.unjoined -= 1;
@@ -683,7 +691,7 @@ impl Log {
         let (number, hash, digest) = self.last?;
         let mut unjoined: Vec<(u64, u64)> = Vec::new();
         if self.unjoined > 0 {
-            for (&n, _) in self.by_number.iter().filter(|(_, at)| !at.joined) {
+            for (n, _) in self.by_number.iter().filter(|(_, at)| !at.joined) {
                 match unjoined.last_mut() {
                     Some((_, last)) if *last + 1 == n => *last = n,
                     _ => unjoined.push((n, n)),
@@ -701,7 +709,7 @@ impl Log {
     /// Joins block `number` and, by their parent hashes, every block held below it without a gap.
     pub fn join(&mut self, mut number: u64) {
         while self.unjoined > 0 {
-            match self.by_number.get_mut(&number) {
+            match self.by_number.get_mut(number) {
                 Some(at) if !at.joined => {
                     at.joined = true;
                     self.unjoined -= 1;
@@ -720,19 +728,14 @@ impl Log {
         std::mem::take(&mut self.notes)
     }
 
-    /// Whether the log holds the block of this hash, joined or not.
-    pub fn holds(&self, hash: &str) -> bool {
-        unhex(hash).is_some_and(|h| self.by_hash.contains_key(&h))
-    }
-
     /// The highest block held.
     pub fn highest(&self) -> Option<u64> {
-        self.by_number.keys().next_back().copied()
+        self.by_number.last()
     }
 
     /// The block the log begins at: the one it was told to, else the lowest held.
     pub fn floor(&self) -> Option<u64> {
-        self.floor.or_else(|| self.by_number.keys().next().copied())
+        self.floor.or_else(|| self.by_number.first())
     }
 
     /// Tells an empty log the block it is to begin at.
@@ -750,7 +753,7 @@ impl Log {
 
     /// Whether nothing is held.
     pub fn is_empty(&self) -> bool {
-        self.by_number.is_empty()
+        self.by_number.first().is_none()
     }
 
     /// Whether a block from the floor up is missing or not joined: a file held back, more than one run, a floor below
@@ -759,7 +762,7 @@ impl Log {
         self.held_back
             || self.unjoined > 0
             || self.bottoms.len() > 1
-            || self.floor() < self.by_number.keys().next().copied()
+            || self.floor() < self.by_number.first()
     }
 
     /// Whether a file of the directory is held back, so nothing says what is below the lowest block held.
@@ -770,7 +773,7 @@ impl Log {
     /// The runs of block numbers held, lowest first.
     pub fn runs(&self) -> Vec<(u64, u64)> {
         let mut runs: Vec<(u64, u64)> = Vec::new();
-        for &n in self.by_number.keys() {
+        for (n, _) in self.by_number.iter() {
             match runs.last_mut() {
                 Some((_, last)) if *last + 1 == n => *last = n,
                 _ => runs.push((n, n)),
@@ -804,7 +807,7 @@ impl Log {
 
     /// The block `number`, if held, joined or not.
     pub fn block(&self, number: u64) -> Result<Option<Logged>, Fault> {
-        let Some(&at) = self.by_number.get(&number) else {
+        let Some(at) = self.by_number.get(number) else {
             return Ok(None);
         };
         self.stored(number, at)?
@@ -815,18 +818,30 @@ impl Log {
 
     /// The block `number`, if held and joined: what may be answered from.
     pub fn answerable(&self, number: u64) -> Result<Option<Logged>, Fault> {
-        if self.by_number.get(&number).is_some_and(|at| at.joined) {
+        if self.by_number.get(number).is_some_and(|at| at.joined) {
             self.block(number)
         } else {
             Ok(None)
         }
     }
 
-    /// The block of this hash, if held.
-    pub fn block_by_hash(&self, hash: &str) -> Result<Option<Logged>, Fault> {
-        match unhex(hash).and_then(|h| self.by_hash.get(&h)) {
-            Some(&number) => self.block(number),
-            None => Ok(None),
+    /// The number of the block of this hash, if held: block `number` where the caller knows which it must be, else one
+    /// of the [`NEWEST`] highest held.
+    pub fn number_of(&self, hash: &str, number: Option<u64>) -> Option<u64> {
+        let wanted = unhex(hash)?;
+        match number {
+            Some(n) => self
+                .by_number
+                .get(n)
+                .filter(|at| at.hash == wanted)
+                .map(|_| n),
+            None => self
+                .by_number
+                .iter()
+                .rev()
+                .take(NEWEST)
+                .find(|(_, at)| at.hash == wanted)
+                .map(|(n, _)| n),
         }
     }
 
@@ -836,8 +851,12 @@ impl Log {
             return Ok(None);
         };
         let mut found = None;
-        for &(_, number) in self.by_transaction.range((wanted, 0)..=(wanted, u64::MAX)) {
-            if let Some(block) = self.answerable(number)? {
+        let first = start(&wanted);
+        for &(_, number) in self.by_transaction.range((first, 0)..=(first, u64::MAX)) {
+            if let Some(block) = self.answerable(number)?
+                && (block.extrinsics.iter().any(|e| e.hash == hash)
+                    || block.transfers.iter().any(|t| t.transaction == hash))
+            {
                 found.get_or_insert_with(Vec::new).extend(
                     block
                         .transfers
@@ -855,7 +874,7 @@ impl Log {
         let n = block.number;
         let stored = Stored::of(block)
             .ok_or_else(|| Fault::Io(format!("block {n} has a hash that isn't one")))?;
-        if let Some(at) = self.by_number.get(&n) {
+        if let Some(at) = self.by_number.get(n) {
             if at.hash != stored.hash {
                 return Err(Fault::NotOnChain(n));
             }
@@ -941,24 +960,23 @@ impl Log {
                 .by_number
                 .iter()
                 .filter(|(_, at)| at.file == sequence)
-                .map(|(&n, _)| n)
+                .map(|(n, _)| n)
                 .collect();
             for &n in &numbers {
-                let Some(&at) = self.by_number.get(&n) else {
+                let Some(at) = self.by_number.get(n) else {
                     continue;
                 };
                 for hash in self.stored(n, at)?.transactions() {
-                    self.by_transaction.remove(&(hash, n));
+                    self.by_transaction.remove(&(start(&hash), n));
                 }
-                self.by_number.remove(&n);
-                self.by_hash.remove(&at.hash);
+                self.by_number.remove(n);
                 self.bottoms.remove(&n);
                 self.unjoined -= u64::from(!at.joined);
             }
             // A block left above a deleted one now begins its run.
             for &n in &numbers {
                 let above = n.saturating_add(1);
-                if let Some(&at) = self.by_number.get(&above) {
+                if let Some(at) = self.by_number.get(above) {
                     let parent = self.stored(above, at)?.parent;
                     self.bottoms.insert(above, parent);
                 }
