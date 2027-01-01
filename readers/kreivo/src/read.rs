@@ -257,6 +257,10 @@ impl Chain {
             .layout
             .decode(block.number, &block.events, &block.extrinsics)
             .map_err(|e| format!("block {}: {e}", block.number))?;
+        let time_ms = self
+            .layout
+            .time(&block.now, &block.extrinsics)
+            .map_err(|e| format!("block {}: {e}", block.number))?;
         let kept = Logged {
             number: block.number,
             hash: hash.to_owned(),
@@ -264,6 +268,7 @@ impl Chain {
             spec_version: spec,
             extrinsics: decoded.extrinsics,
             transfers: decoded.transfers,
+            time_ms,
         };
         // A block that can't be kept is not read: the walk ends at it, and the next refresh reads it again.
         if let Some(Err(fault)) = self.blocks.as_mut().map(|log| log.append(&kept)) {

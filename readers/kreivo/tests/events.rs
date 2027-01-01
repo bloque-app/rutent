@@ -460,3 +460,144 @@ fn a_block_whose_every_extrinsic_has_one_outcome_is_read() {
     assert_eq!(with_outcomes(&[success()]), Ok(()));
     assert_eq!(with_outcomes(&[failure()]), Ok(()));
 }
+
+/// Kreivo block 40163713, as its `chain_getBlock` answer has it.
+const BLOCK_40163713: &str = include_str!("fixtures/kreivo-upgrade-40163713/block-40163713.json");
+
+/// `Timestamp.set(now)` as a bare extrinsic of version byte `version`: the pallet's index and the call's are the pinned
+/// metadata's.
+fn set_time(version: u8, now: u64) -> Vec<u8> {
+    let mut call = vec![version, 2, 0];
+    call.extend(Compact(now).encode());
+    let mut out = Compact(call.len() as u32).encode();
+    out.extend(call);
+    out
+}
+
+fn time_of(now: u64, body: &[Vec<u8>]) -> Result<u64, Error> {
+    layout().time(&now.to_le_bytes(), body)
+}
+
+fn unread(why: &str) -> Result<u64, Error> {
+    Err(Error::Events(why.to_owned()))
+}
+
+// verifies: DEC-28
+#[test]
+fn both_real_bodies_set_the_time_the_block_has() {
+    let second: serde_json::Value = serde_json::from_str(BLOCK_40163714).unwrap();
+    let first: serde_json::Value = serde_json::from_str(BLOCK_40163713).unwrap();
+    let first = &first["result"]["block"];
+    for (block, now) in [(first, 1_793_086_878_000), (&second, 1_793_086_884_000)] {
+        let body: Vec<Vec<u8>> = block["extrinsics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(bytes)
+            .collect();
+        assert_eq!(time_of(now, &body), Ok(now));
+        assert_eq!(
+            time_of(now + 1, &body),
+            unread("the block's time is not the one its body sets")
+        );
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_time_is_read_only_where_one_bare_timestamp_set_states_the_same() {
+    let other = extrinsics(1).remove(0);
+    for version in [0x04, 0x05] {
+        let body = [other.clone(), set_time(version, 7)];
+        assert_eq!(time_of(7, &body), Ok(7), "version {version}");
+    }
+    assert_eq!(
+        time_of(8, &[set_time(0x05, 7)]),
+        unread("the block's time is not the one its body sets")
+    );
+    assert_eq!(
+        time_of(7, std::slice::from_ref(&other)),
+        unread("no Timestamp.set in the block's body")
+    );
+    // One that is signed is not the block's.
+    assert_eq!(
+        time_of(7, &[set_time(0x84, 7)]),
+        unread("no Timestamp.set in the block's body")
+    );
+    assert_eq!(
+        time_of(7, &[set_time(0x05, 7), set_time(0x04, 7)]),
+        unread("more than one Timestamp.set in the block's body")
+    );
+    let mut long = set_time(0x05, 7);
+    long.push(0);
+    long[0] += 4;
+    assert_eq!(
+        time_of(7, &[long]),
+        unread("a Timestamp.set that does not read")
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_time_of_other_than_eight_bytes_is_refused() {
+    let body = [set_time(0x05, 7)];
+    for now in [&[][..], &[7, 0, 0, 0], &[7, 0, 0, 0, 0, 0, 0, 0, 0]] {
+        assert_eq!(
+            layout().time(now, &body),
+            unread("the block's time is not eight bytes"),
+            "{now:?}"
+        );
+    }
+}
+
+/// The pinned metadata, its `Timestamp` pallet as `change` leaves it, read as pinned.
+fn with_timestamp(
+    change: impl FnOnce(&mut frame_metadata::v14::PalletMetadata<scale_info::form::PortableForm>),
+) -> Result<(), Error> {
+    use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
+    use parity_scale_codec::Decode;
+    let mut prefixed = RuntimeMetadataPrefixed::decode(&mut &METADATA[..]).unwrap();
+    let RuntimeMetadata::V14(metadata) = &mut prefixed.1 else {
+        panic!("not version 14");
+    };
+    change(
+        metadata
+            .pallets
+            .iter_mut()
+            .find(|p| p.name == "Timestamp")
+            .unwrap(),
+    );
+    let bytes = prefixed.encode();
+    Layout::from_metadata(&bytes, &sha256_hex(&bytes)).map(|_| ())
+}
+
+// verifies: DEC-28
+#[test]
+fn metadata_without_a_plain_u64_timestamp_now_is_refused() {
+    use frame_metadata::v14::StorageEntryType;
+    assert_eq!(with_timestamp(|_| {}), Ok(()));
+    let refused = |why: &str| Err(Error::Metadata(why.to_owned()));
+    assert_eq!(
+        with_timestamp(|p| p
+            .storage
+            .as_mut()
+            .unwrap()
+            .entries
+            .retain(|e| e.name != "Now")),
+        refused("no Timestamp.Now storage")
+    );
+    assert_eq!(
+        with_timestamp(|p| {
+            let entries = &mut p.storage.as_mut().unwrap().entries;
+            let other = entries.iter().find(|e| e.name != "Now").unwrap().ty.clone();
+            let now = entries.iter_mut().find(|e| e.name == "Now").unwrap();
+            assert!(matches!(other, StorageEntryType::Plain(_)));
+            now.ty = other;
+        }),
+        refused("Timestamp.Now is not a plain u64")
+    );
+    assert_eq!(
+        with_timestamp(|p| p.calls = None),
+        refused("no Timestamp.set call")
+    );
+}

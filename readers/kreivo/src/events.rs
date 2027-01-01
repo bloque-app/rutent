@@ -19,7 +19,8 @@
 //! confirmed with the Kreivo runtime developers (the question is on the alerts) before `T-031-02` closes. It is a
 //! tripwire: a `System.ExtrinsicFailed` event beside a transfer of the same extrinsic would show it wrong, and the
 //! block is then refused whole ([`Error::Events`]), never read. So is a block in which any extrinsic has no outcome
-//! event, or more than one.
+//! event, or more than one, and one whose time (`Timestamp.Now`) is not what its body's one bare `Timestamp.set`
+//! states ([`Layout::time`]).
 //!
 //! The position of a transfer is its event's index among **all** the events of its extrinsic (the contract's "own
 //! logs"); its movement id is the block's number, its extrinsic's index and its event's index among all the block's
@@ -29,7 +30,7 @@ use blake2_rfc::blake2b::blake2b;
 use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
 use parity_scale_codec::{Compact, Decode};
 use rutent_contracts::router_api::{Amount, Id};
-use scale_info::{PortableRegistry, TypeDef};
+use scale_info::{PortableRegistry, TypeDef, TypeDefPrimitive};
 use scale_value::{Composite, Primitive, Value, ValueDef};
 
 use crate::address;
@@ -91,12 +92,15 @@ pub struct Layout {
     registry: PortableRegistry,
     /// The type of `System.Events`: a sequence of event records.
     events: u32,
+    /// The pallet's and the call's index of `Timestamp.set`, as a call begins with them.
+    set_time: (u8, u8),
 }
 
 impl Layout {
     /// Reads the layout out of the metadata's raw bytes (what `state_getMetadata` gives): version 14, with a `System`
-    /// pallet whose `Events` storage names the event records' type, and an `Assets` pallet whose events include
-    /// `Transferred` with the four fields read here.
+    /// pallet whose `Events` storage names the event records' type, an `Assets` pallet whose events include
+    /// `Transferred` with the four fields read here, and a `Timestamp` pallet whose `Now` storage is a plain `u64` and
+    /// whose `set` call takes one compact `u64`.
     ///
     /// The bytes must be the pinned metadata: `pinned_sha256` (lower-case hex, `specs/METADATA`) is checked first, so
     /// the layout is only ever read from the metadata the decoding was written against.
@@ -159,9 +163,46 @@ impl Layout {
                 )));
             }
         }
+        let timestamp = metadata
+            .pallets
+            .iter()
+            .find(|p| p.name == "Timestamp")
+            .ok_or_else(|| bad("no Timestamp pallet"))?;
+        let now = timestamp
+            .storage
+            .as_ref()
+            .and_then(|s| s.entries.iter().find(|e| e.name == "Now"))
+            .ok_or_else(|| bad("no Timestamp.Now storage"))?;
+        let is_u64 = |id: u32| {
+            matches!(
+                metadata.types.resolve(id).map(|t| &t.type_def),
+                Some(TypeDef::Primitive(TypeDefPrimitive::U64))
+            )
+        };
+        if !matches!(&now.ty, frame_metadata::v14::StorageEntryType::Plain(ty) if is_u64(ty.id)) {
+            return Err(bad("Timestamp.Now is not a plain u64"));
+        }
+        let calls = timestamp.calls.as_ref().and_then(|c| {
+            match &metadata.types.resolve(c.ty.id)?.type_def {
+                TypeDef::Variant(calls) => calls.variants.iter().find(|v| v.name == "set"),
+                _ => None,
+            }
+        });
+        let set = calls.ok_or_else(|| bad("no Timestamp.set call"))?;
+        let compact_u64 = |id: u32| {
+            matches!(
+                metadata.types.resolve(id).map(|t| &t.type_def),
+                Some(TypeDef::Compact(inner)) if is_u64(inner.type_param.id)
+            )
+        };
+        if !matches!(set.fields.as_slice(), [now] if compact_u64(now.ty.id)) {
+            return Err(bad("Timestamp.set does not take one compact u64"));
+        }
+        let set_time = (timestamp.index, set.index);
         Ok(Layout {
             registry: metadata.types,
             events,
+            set_time,
         })
     }
 
@@ -175,6 +216,42 @@ impl Layout {
     ) -> Result<Vec<Transfer>, Error> {
         self.decode(block, events, extrinsics)
             .map(|decoded| decoded.transfers)
+    }
+
+    /// The block's time, in milliseconds since 1970: `now` is the raw value of `Timestamp.Now` at the block, which the
+    /// one bare `Timestamp.set` of its body must state too.
+    pub fn time(&self, now: &[u8], extrinsics: &[Vec<u8>]) -> Result<u64, Error> {
+        let bad = |why: &str| Err(Error::Events(why.to_owned()));
+        let Ok(now) = <[u8; 8]>::try_from(now).map(u64::from_le_bytes) else {
+            return bad("the block's time is not eight bytes");
+        };
+        let mut set = extrinsics.iter().filter_map(|e| self.time_set_by(e));
+        match (set.next(), set.next()) {
+            (Some(Some(stated)), None) if stated == now => Ok(now),
+            (Some(Some(_)), None) => bad("the block's time is not the one its body sets"),
+            (Some(None), None) => bad("a Timestamp.set that does not read"),
+            (None, _) => bad("no Timestamp.set in the block's body"),
+            _ => bad("more than one Timestamp.set in the block's body"),
+        }
+    }
+
+    /// `None` if `extrinsic` is not a bare call of `Timestamp.set`; `Some(None)` if it is one that does not read whole.
+    fn time_set_by(&self, extrinsic: &[u8]) -> Option<Option<u64>> {
+        let mut rest = extrinsic;
+        let Compact(length) = Compact::<u32>::decode(&mut rest).ok()?;
+        let [BARE_V4 | BARE_V5, pallet, call, argument @ ..] = rest else {
+            return None;
+        };
+        if (*pallet, *call) != self.set_time {
+            return None;
+        }
+        let whole = usize::try_from(length).is_ok_and(|length| length == rest.len());
+        let mut argument = argument;
+        let now = Compact::<u64>::decode(&mut argument)
+            .ok()
+            .map(|Compact(now)| now)
+            .filter(|_| whole && argument.is_empty());
+        Some(now)
     }
 
     /// The error of a `System.ExtrinsicFailed` event, encoded.

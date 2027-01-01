@@ -51,6 +51,8 @@ struct World {
     after: HashSet<u64>,
     /// Blocks whose second extrinsic is of the mandatory class.
     mandatory: HashSet<u64>,
+    /// Blocks whose `Timestamp.Now` is not what their body sets.
+    clocks: HashMap<u64, Vec<u8>>,
     /// Every block given, in order.
     fetched: Vec<u64>,
 }
@@ -131,8 +133,18 @@ fn extrinsic(version: u8, number: u64, branch: u8) -> Vec<u8> {
     out
 }
 
+/// The time of block `number`.
+fn time_of(number: u64) -> u64 {
+    1_700_000_000_000 + number * 6_000
+}
+
+/// The block's first inherent: `Timestamp.set`.
 fn inherent(number: u64) -> Vec<u8> {
-    extrinsic(0x05, number, 0)
+    let mut body = vec![0x05, 2, 0];
+    body.extend(Compact(time_of(number)).encode());
+    let mut out = Compact(body.len() as u32).encode();
+    out.extend(body);
+    out
 }
 
 fn signed(number: u64) -> Vec<u8> {
@@ -211,6 +223,11 @@ impl Node for Chain {
                 ),
             ],
             events,
+            now: world
+                .clocks
+                .get(&number)
+                .cloned()
+                .unwrap_or_else(|| time_of(number).to_le_bytes().to_vec()),
         })
     }
 }
@@ -898,7 +915,37 @@ fn logged(number: u64) -> Logged {
         spec_version: 1,
         extrinsics: Vec::new(),
         transfers: Vec::new(),
+        time_ms: time_of(number),
     }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_record_keeps_its_blocks_time() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    read_to_500(&dir, &chain);
+    let log = Log::open(&dir.0).unwrap();
+    for number in [500, 400] {
+        assert_eq!(log.block(number).unwrap().unwrap().time_ms, time_of(number));
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_whose_time_is_not_what_its_body_sets_is_not_kept() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    chain
+        .0
+        .lock()
+        .unwrap()
+        .clocks
+        .insert(450, 1u64.to_le_bytes().to_vec());
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    reader.stop();
+    let log = Log::open(&dir.0).unwrap();
+    assert_eq!(log.block(450).unwrap(), None);
+    assert!(log.block(451).unwrap().is_some());
 }
 
 // verifies: DEC-28

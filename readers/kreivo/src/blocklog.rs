@@ -1,5 +1,5 @@
 //! The log of the finalised blocks the reader read (`DEC-28`): what it read stays answerable after it leaves the
-//! window, and after a restart. It keeps, of each block, its number, hash, parent and runtime `spec_version`, its
+//! window, and after a restart. It keeps, of each block, its number, hash, parent, runtime `spec_version` and time, its
 //! extrinsics (index, hash, kind, class and outcome) and its transfers. An extrinsic is kept unless its class is
 //! mandatory, it carries no `Assets` transfer and its version byte is a known one: so inherents add nothing. The same
 //! bytes may be included twice; a hash is looked up in every block that holds it. Blocks are appended as they are
@@ -92,6 +92,8 @@ pub struct Logged {
     pub extrinsics: Vec<Extrinsic>,
     /// Its transfers, in the network's order.
     pub transfers: Vec<Transfer>,
+    /// Its time, as `Timestamp.Now` holds it: milliseconds since 1970.
+    pub time_ms: u64,
 }
 
 /// What an extrinsic's version byte says it is.
@@ -214,6 +216,7 @@ struct Stored {
     spec_version: u32,
     extrinsics: Vec<StoredExtrinsic>,
     transfers: Vec<StoredTransfer>,
+    time_ms: u64,
 }
 
 fn unhex(text: &str) -> Option<Hash> {
@@ -281,6 +284,7 @@ impl Stored {
             spec_version: block.spec_version,
             extrinsics,
             transfers,
+            time_ms: block.time_ms,
         })
     }
 
@@ -340,6 +344,7 @@ impl Stored {
                 })
                 .collect::<Option<Vec<_>>>()?,
             transfers,
+            time_ms: self.time_ms,
         })
     }
 

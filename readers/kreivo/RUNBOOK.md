@@ -112,6 +112,8 @@ concern one is answered `history_unavailable`, and Core waits.
 
 ## What the reader does not read
 
+- A block whose time it can't read: `Timestamp.Now` is read with the events, must be a `u64`, and must be what the one
+  bare `Timestamp.set` of the body states.
 - Transfers recorded outside any extrinsic: in a block's initialization or finalization phases, or at the index just
   past its last extrinsic.
 - So local assets arriving in block initialization (by a cross-chain message, a scheduled call or a governance call)
