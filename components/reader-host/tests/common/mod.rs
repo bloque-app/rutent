@@ -290,6 +290,7 @@ pub fn light_reader(
 /// The light client's rule in the tests: p2p on 30333 and wss on 443, at most `cap` connections.
 pub fn kreivo_rule(cap: u32) -> LightClientRule {
     LightClientRule {
+        read_from_block: None,
         ports: vec![
             PortRule {
                 protocol: Protocol::P2p,

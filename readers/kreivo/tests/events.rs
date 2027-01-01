@@ -1,5 +1,5 @@
 //! Decoding a block's transfers with the pinned metadata (`T-031-02` part 8): the events are built by hand in the
-//! SCALE encoding the metadata describes, since no real block is committed.
+//! SCALE encoding the metadata describes, but for one real block of the network.
 
 use parity_scale_codec::{Compact, Encode};
 use rutent_reader_kreivo::address;
@@ -7,6 +7,9 @@ use rutent_reader_kreivo::events::{Error, Layout, transaction_hash};
 use rutent_reader_kreivo::pins::{self, sha256_hex};
 
 const METADATA: &[u8] = include_bytes!("fixtures/kreivo-metadata-41816076.scale");
+
+/// Kreivo block 40163714: its `System.Events` and its body's extrinsics, as the network has them.
+const BLOCK_40163714: &str = include_str!("fixtures/kreivo-block-40163714.json");
 
 const ASSETS: u8 = 13;
 const ISSUED: u8 = 1;
@@ -100,6 +103,9 @@ fn a_transfer_is_read_with_its_ids_and_its_position_among_all_the_extrinsics_eve
         record(None, created(100, 9, 9)),
         record(Some(1), created(100, 9, 8)),
         record(Some(1), transferred(100, 1, 2, 500)),
+        record(Some(0), success()),
+        record(Some(1), success()),
+        record(Some(2), success()),
     ]);
     let got = layout().transfers(41_816_076, &block, &body).unwrap();
     assert_eq!(got.len(), 1);
@@ -128,6 +134,8 @@ fn transfers_come_in_the_networks_order_each_with_its_own_extrinsic() {
         record(Some(0), transferred(100, 1, 2, 7)),
         record(Some(1), transferred(100, 3, 4, 8)),
         record(Some(1), transferred(100, 3, 4, 9)),
+        record(Some(0), success()),
+        record(Some(1), success()),
     ]);
     let got = layout().transfers(10, &block, &body).unwrap();
     let ids: Vec<_> = got.iter().map(|t| (t.id.as_str(), t.position)).collect();
@@ -151,6 +159,7 @@ fn a_transfer_outside_an_extrinsic_or_of_a_foreign_asset_is_not_read() {
     let block = events(&[
         record(None, transferred(100, 1, 2, 7)),
         record(Some(0), foreign),
+        record(Some(0), success()),
     ]);
     assert_eq!(layout().transfers(10, &block, &body), Ok(Vec::new()));
 }
@@ -248,6 +257,7 @@ fn a_transfer_beside_its_extrinsics_failure_refuses_the_block() {
     let elsewhere = events(&[
         record(Some(0), transferred(100, 1, 2, 7)),
         record(Some(1), failed),
+        record(Some(0), success()),
     ]);
     assert_eq!(layout().transfers(1, &elsewhere, &body).unwrap().len(), 1);
 }
@@ -268,6 +278,7 @@ fn a_mint_has_no_sender_and_a_burn_no_destination() {
     let block = events(&[
         record(Some(0), issued(100, 5, 40)),
         record(Some(0), burned(100, 6, 30)),
+        record(Some(0), success()),
     ]);
     let got = layout().transfers(9, &block, &body).unwrap();
     assert_eq!(got.len(), 2);
@@ -292,4 +303,301 @@ fn a_mint_has_no_sender_and_a_burn_no_destination() {
     // A burn's answer names the burned account as where it went; a mint's, the account minted to.
     assert_eq!(burn.destination(), burn.from.as_ref());
     assert_eq!(mint.destination(), mint.to.as_ref());
+}
+
+fn bytes(text: &serde_json::Value) -> Vec<u8> {
+    let digits = text.as_str().unwrap().strip_prefix("0x").unwrap();
+    (0..digits.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap())
+        .collect()
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_with_an_event_after_its_extrinsics_is_read() {
+    let block: serde_json::Value = serde_json::from_str(BLOCK_40163714).unwrap();
+    let body: Vec<Vec<u8>> = block["extrinsics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(bytes)
+        .collect();
+    assert_eq!(body.len(), 2);
+    let number = block["number"].as_u64().unwrap();
+    // The last of its events is a migration's step, at the index after the second extrinsic.
+    assert_eq!(
+        layout().transfers(number, &bytes(&block["events"]), &body),
+        Ok(Vec::new())
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn an_event_past_the_index_after_the_extrinsics_refuses_the_block() {
+    let block = events(&[record(Some(3), transferred(100, 1, 2, 7))]);
+    assert!(matches!(
+        layout().transfers(1, &block, &extrinsics(2)),
+        Err(Error::Events(_))
+    ));
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transfer_at_the_index_after_the_extrinsics_belongs_to_none_of_them() {
+    let block = events(&[
+        record(Some(1), transferred(100, 1, 2, 7)),
+        record(Some(2), transferred(100, 3, 4, 8)),
+        record(Some(0), success()),
+        record(Some(1), success()),
+    ]);
+    let body = extrinsics(2);
+    let got = layout().transfers(1, &block, &body).unwrap();
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].transaction, transaction_hash(&body[1]));
+    assert_eq!(got[0].amount.as_str(), "7");
+}
+
+// verifies: DEC-28
+#[test]
+fn a_body_missing_its_last_extrinsic_refuses_the_block() {
+    // `System.ExtrinsicSuccess`, normal, paying its fee; and `System.ExtrinsicFailed`, with no more to say.
+    let succeeded = [
+        vec![0, 0],
+        Compact(1u64).encode(),
+        Compact(1u64).encode(),
+        vec![0, 0],
+    ]
+    .concat();
+    let failed = [
+        vec![0, 1, 0],
+        Compact(1u64).encode(),
+        Compact(1u64).encode(),
+        vec![0, 0],
+    ]
+    .concat();
+    for outcome in [succeeded.clone(), failed] {
+        let block = events(&[
+            record(Some(0), succeeded.clone()),
+            record(Some(1), transferred(100, 1, 2, 7)),
+            record(Some(1), outcome),
+        ]);
+        assert_eq!(
+            layout().transfers(1, &block, &extrinsics(1)),
+            Err(Error::Events(
+                "the outcome of an extrinsic the block does not have".to_owned()
+            ))
+        );
+    }
+}
+
+/// `System.ExtrinsicSuccess`, of the normal class.
+fn success() -> Vec<u8> {
+    let mut out = vec![0u8, 0];
+    out.extend(Compact(0u64).encode());
+    out.extend(Compact(0u64).encode());
+    out.extend([0u8, 0]);
+    out
+}
+
+/// `System.ExtrinsicFailed` with `DispatchError::Other`, of the normal class.
+fn failure() -> Vec<u8> {
+    let mut out = vec![0u8, 1, 0];
+    out.extend(Compact(0u64).encode());
+    out.extend(Compact(0u64).encode());
+    out.extend([0u8, 0]);
+    out
+}
+
+/// Whether a block of two extrinsics, the first succeeding and the second with `outcomes`, is read.
+fn with_outcomes(outcomes: &[Vec<u8>]) -> Result<(), Error> {
+    let mut records = vec![record(Some(0), success())];
+    records.extend(outcomes.iter().map(|o| record(Some(1), o.clone())));
+    layout()
+        .transfers(1, &events(&records), &extrinsics(2))
+        .map(|_| ())
+}
+
+fn not_one_outcome() -> Result<(), Error> {
+    Err(Error::Events(
+        "an extrinsic without exactly one outcome".to_owned(),
+    ))
+}
+
+// verifies: DEC-28
+#[test]
+fn an_extrinsic_with_no_outcome_refuses_the_block() {
+    assert_eq!(with_outcomes(&[]), not_one_outcome(), "no event at all");
+    assert_eq!(
+        with_outcomes(&[transferred(100, 1, 2, 7)]),
+        not_one_outcome(),
+        "other events only"
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn an_extrinsic_with_two_successes_refuses_the_block() {
+    assert_eq!(with_outcomes(&[success(), success()]), not_one_outcome());
+}
+
+// verifies: DEC-28
+#[test]
+fn an_extrinsic_with_two_failures_refuses_the_block() {
+    assert_eq!(with_outcomes(&[failure(), failure()]), not_one_outcome());
+}
+
+// verifies: DEC-28
+#[test]
+fn an_extrinsic_with_a_success_and_a_failure_refuses_the_block() {
+    assert_eq!(with_outcomes(&[success(), failure()]), not_one_outcome());
+    assert_eq!(with_outcomes(&[failure(), success()]), not_one_outcome());
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_whose_every_extrinsic_has_one_outcome_is_read() {
+    assert_eq!(with_outcomes(&[success()]), Ok(()));
+    assert_eq!(with_outcomes(&[failure()]), Ok(()));
+}
+
+/// Kreivo block 40163713, as its `chain_getBlock` answer has it.
+const BLOCK_40163713: &str = include_str!("fixtures/kreivo-upgrade-40163713/block-40163713.json");
+
+/// `Timestamp.set(now)` as a bare extrinsic of version byte `version`: the pallet's index and the call's are the pinned
+/// metadata's.
+fn set_time(version: u8, now: u64) -> Vec<u8> {
+    let mut call = vec![version, 2, 0];
+    call.extend(Compact(now).encode());
+    let mut out = Compact(call.len() as u32).encode();
+    out.extend(call);
+    out
+}
+
+fn time_of(now: u64, body: &[Vec<u8>]) -> Result<u64, Error> {
+    layout().time(&now.to_le_bytes(), body)
+}
+
+fn unread(why: &str) -> Result<u64, Error> {
+    Err(Error::Events(why.to_owned()))
+}
+
+// verifies: DEC-28
+#[test]
+fn both_real_bodies_set_the_time_the_block_has() {
+    let second: serde_json::Value = serde_json::from_str(BLOCK_40163714).unwrap();
+    let first: serde_json::Value = serde_json::from_str(BLOCK_40163713).unwrap();
+    let first = &first["result"]["block"];
+    for (block, now) in [(first, 1_793_086_878_000), (&second, 1_793_086_884_000)] {
+        let body: Vec<Vec<u8>> = block["extrinsics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(bytes)
+            .collect();
+        assert_eq!(time_of(now, &body), Ok(now));
+        assert_eq!(
+            time_of(now + 1, &body),
+            unread("the block's time is not the one its body sets")
+        );
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_time_is_read_only_where_one_bare_timestamp_set_states_the_same() {
+    let other = extrinsics(1).remove(0);
+    for version in [0x04, 0x05] {
+        let body = [other.clone(), set_time(version, 7)];
+        assert_eq!(time_of(7, &body), Ok(7), "version {version}");
+    }
+    assert_eq!(
+        time_of(8, &[set_time(0x05, 7)]),
+        unread("the block's time is not the one its body sets")
+    );
+    assert_eq!(
+        time_of(7, std::slice::from_ref(&other)),
+        unread("no Timestamp.set in the block's body")
+    );
+    // One that is signed is not the block's.
+    assert_eq!(
+        time_of(7, &[set_time(0x84, 7)]),
+        unread("no Timestamp.set in the block's body")
+    );
+    assert_eq!(
+        time_of(7, &[set_time(0x05, 7), set_time(0x04, 7)]),
+        unread("more than one Timestamp.set in the block's body")
+    );
+    let mut long = set_time(0x05, 7);
+    long.push(0);
+    long[0] += 4;
+    assert_eq!(
+        time_of(7, &[long]),
+        unread("a Timestamp.set that does not read")
+    );
+}
+
+// verifies: DEC-28
+#[test]
+fn a_time_of_other_than_eight_bytes_is_refused() {
+    let body = [set_time(0x05, 7)];
+    for now in [&[][..], &[7, 0, 0, 0], &[7, 0, 0, 0, 0, 0, 0, 0, 0]] {
+        assert_eq!(
+            layout().time(now, &body),
+            unread("the block's time is not eight bytes"),
+            "{now:?}"
+        );
+    }
+}
+
+/// The pinned metadata, its `Timestamp` pallet as `change` leaves it, read as pinned.
+fn with_timestamp(
+    change: impl FnOnce(&mut frame_metadata::v14::PalletMetadata<scale_info::form::PortableForm>),
+) -> Result<(), Error> {
+    use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
+    use parity_scale_codec::Decode;
+    let mut prefixed = RuntimeMetadataPrefixed::decode(&mut &METADATA[..]).unwrap();
+    let RuntimeMetadata::V14(metadata) = &mut prefixed.1 else {
+        panic!("not version 14");
+    };
+    change(
+        metadata
+            .pallets
+            .iter_mut()
+            .find(|p| p.name == "Timestamp")
+            .unwrap(),
+    );
+    let bytes = prefixed.encode();
+    Layout::from_metadata(&bytes, &sha256_hex(&bytes)).map(|_| ())
+}
+
+// verifies: DEC-28
+#[test]
+fn metadata_without_a_plain_u64_timestamp_now_is_refused() {
+    use frame_metadata::v14::StorageEntryType;
+    assert_eq!(with_timestamp(|_| {}), Ok(()));
+    let refused = |why: &str| Err(Error::Metadata(why.to_owned()));
+    assert_eq!(
+        with_timestamp(|p| p
+            .storage
+            .as_mut()
+            .unwrap()
+            .entries
+            .retain(|e| e.name != "Now")),
+        refused("no Timestamp.Now storage")
+    );
+    assert_eq!(
+        with_timestamp(|p| {
+            let entries = &mut p.storage.as_mut().unwrap().entries;
+            let other = entries.iter().find(|e| e.name != "Now").unwrap().ty.clone();
+            let now = entries.iter_mut().find(|e| e.name == "Now").unwrap();
+            assert!(matches!(other, StorageEntryType::Plain(_)));
+            now.ty = other;
+        }),
+        refused("Timestamp.Now is not a plain u64")
+    );
+    assert_eq!(
+        with_timestamp(|p| p.calls = None),
+        refused("no Timestamp.set call")
+    );
 }

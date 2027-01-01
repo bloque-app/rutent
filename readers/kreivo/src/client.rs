@@ -79,6 +79,9 @@ pub fn from_hex(text: &str) -> Result<Vec<u8>, String> {
 /// The storage key of `System.Events`: the two pallet and item names' 128-bit xxHashes, joined.
 const EVENTS_KEY: &str = "0x26aa394eea5630e07c48ae0c9558cef780d41e5e16056765bc8461851072c9d7";
 
+/// The storage key of `Timestamp.Now`, made the same way.
+const TIME_KEY: &str = "0xf0c365c3cf59d671eb72da0e7a4113c49f1f0515f462cdcf84e0f1d6045dfcbb";
+
 /// The light client, started.
 pub struct LightNode {
     client: Client<HostPlatform, ()>,
@@ -279,18 +282,44 @@ pub fn block_through(ask: &mut Ask, hash: &str) -> Result<Block, String> {
         .iter()
         .map(|e| from_hex(e.as_str().ok_or("an extrinsic is not a string")?))
         .collect::<Result<Vec<_>, _>>()?;
-    // `System.Events` at that block: null is an error, never an empty block, which would read as "no transfers".
-    let events = ask("state_getStorage", json!([EVENTS_KEY, hash]))?;
-    let events = from_hex(
-        events
-            .as_str()
-            .ok_or_else(|| format!("the client has no events of block {hash}"))?,
+    // `System.Events` and `Timestamp.Now` at that block, in one request, so in one proof. A value that is not given is
+    // an error, never an empty block, which would read as "no transfers".
+    let read = ask(
+        "state_queryStorageAt",
+        json!([[EVENTS_KEY, TIME_KEY], hash]),
     )?;
+    let read = read
+        .get(0)
+        .filter(|set| {
+            set.get("block")
+                .and_then(Value::as_str)
+                .is_some_and(|block| block.eq_ignore_ascii_case(hash))
+        })
+        .and_then(|set| set.get("changes"))
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("the client has no state of block {hash}"))?;
+    let value = |key: &str, what: &str| {
+        let value = read
+            .iter()
+            .find(|change| {
+                change
+                    .get(0)
+                    .and_then(Value::as_str)
+                    .is_some_and(|given| given.eq_ignore_ascii_case(key))
+            })
+            .and_then(|change| change.get(1))
+            .and_then(Value::as_str)
+            .ok_or_else(|| format!("the client has no {what} of block {hash}"))?;
+        from_hex(value)
+    };
+    let events = value(EVENTS_KEY, "events")?;
+    let now = value(TIME_KEY, "time")?;
     Ok(Block {
         number,
         parent,
         extrinsics,
         events,
+        now,
     })
 }
 

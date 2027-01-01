@@ -37,6 +37,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
+use crate::blocklog::Mark;
 use crate::header::{self, Header};
 use crate::pins::{
     self, Anchor, MAX_ANCHOR_AGE_SECONDS, MAX_CHECKPOINT_AGE_SECONDS, PinError, RELAY_SLOT_SECONDS,
@@ -266,6 +267,28 @@ pub fn save(
     kreivo_genesis: &str,
     sealer: &impl Sealer,
 ) -> Result<(), SaveError> {
+    save_marked(
+        dir,
+        relay,
+        kreivo,
+        relay_genesis,
+        kreivo_genesis,
+        None,
+        sealer,
+    )
+}
+
+/// [`save`], recording the top of the log of blocks (`blocklog.rs`) under `log_top`, which a reader that doesn't know
+/// it ignores: the format's version is the same.
+pub fn save_marked(
+    dir: &Path,
+    relay: &str,
+    kreivo: &str,
+    relay_genesis: &str,
+    kreivo_genesis: &str,
+    mark: Option<&Mark>,
+    sealer: &impl Sealer,
+) -> Result<(), SaveError> {
     let relay = of_genesis(relay, relay_genesis).map_err(SaveError::NotSavable)?;
     let number = finalised_header(&relay)
         .ok_or(SaveError::NotSavable(Discard::Undecodable))?
@@ -275,14 +298,17 @@ pub fn save(
     let kreivo = without_finality(kreivo, kreivo_genesis).map_err(SaveError::NotSavable)?;
     let kreivo: Value =
         serde_json::from_str(&kreivo).map_err(|_| SaveError::NotSavable(Discard::Undecodable))?;
-    let content = json!({
+    let mut content = json!({
         "v": VERSION,
         "checkpoint": record(&anchor),
         "root_number": number,
         "relay": relay,
         "kreivo": kreivo,
-    })
-    .to_string();
+    });
+    if let Some(mark) = mark {
+        content["log_top"] = json!(mark);
+    }
+    let content = content.to_string();
     let seal = sealer
         .seal(&sha256_hex(content.as_bytes()))
         .map_err(SaveError::NotSealed)?;
@@ -305,6 +331,18 @@ pub enum SaveError {
     NotSealed(String),
     /// The directory wouldn't take it.
     Io(io::Error),
+}
+
+/// The top of the log of blocks the state in `dir` records, if its seal holds. Only the seal is checked: the log's top
+/// is the log's, whatever checkpoint the state is of.
+pub fn log_mark(dir: &Path, sealer: &impl Sealer) -> Option<Mark> {
+    let content = fs::read_to_string(dir.join(STATE_FILE)).ok()?;
+    let seal = fs::read_to_string(dir.join(SEAL_FILE)).ok()?;
+    if !sealer.check(&sha256_hex(content.as_bytes()), seal.trim()) {
+        return None;
+    }
+    let mut all: Value = serde_json::from_str(&content).ok()?;
+    serde_json::from_value(all.get_mut("log_top")?.take()).ok()
 }
 
 /// The saved state in `dir`, if its seal holds, it descends from the compiled checkpoint and both its genesis hashes

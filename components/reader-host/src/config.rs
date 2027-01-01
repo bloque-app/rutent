@@ -138,6 +138,10 @@ pub struct LightClientRule {
     pub ports: Vec<PortRule>,
     /// The most connections it may hold open at once.
     pub max_connections: u32,
+    /// The first block the reader is to hold, used only when its log of blocks is empty; without it the log begins at
+    /// the first block the reader reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_from_block: Option<u64>,
 }
 
 /// One protocol and port a light client may connect to.

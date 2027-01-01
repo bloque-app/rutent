@@ -72,6 +72,15 @@ fn record(phase: Option<u32>, event: Vec<u8>) -> Vec<u8> {
     out
 }
 
+/// `System.ExtrinsicSuccess`, of the normal class.
+fn success() -> Vec<u8> {
+    let mut out = vec![0u8, 0];
+    out.extend(Compact(0u64).encode());
+    out.extend(Compact(0u64).encode());
+    out.extend([0u8, 0]);
+    out
+}
+
 fn events(records: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Compact(records.len() as u32).encode();
     for r in records {
@@ -148,6 +157,18 @@ impl Node for Fake {
     }
 }
 
+/// The time of every block here.
+const TIME: u64 = 1_700_000_000_000;
+
+/// `Timestamp.set(TIME)`, the extrinsic each block ends with.
+fn set_time() -> Vec<u8> {
+    let mut body = vec![0x05, 2, 0];
+    body.extend(Compact(TIME).encode());
+    let mut out = Compact(body.len() as u32).encode();
+    out.extend(body);
+    out
+}
+
 fn extrinsic_of(number: u64) -> Vec<u8> {
     number.to_le_bytes().to_vec()
 }
@@ -160,14 +181,17 @@ fn chain(from: u64, to: u64) -> Fake {
         let records = vec![
             record(Some(0), created(101, 1, 1)),
             record(Some(0), transferred(101, 1, (n % 200) as u8, u128::from(n))),
+            record(Some(0), success()),
+            record(Some(1), success()),
         ];
         blocks.insert(
             hash_of(n),
             Block {
                 number: n,
                 parent: hash_of(n.wrapping_sub(1)),
-                extrinsics: vec![extrinsic_of(n)],
+                extrinsics: vec![extrinsic_of(n), set_time()],
                 events: events(&records),
+                now: TIME.to_le_bytes().to_vec(),
             },
         );
     }
@@ -508,6 +532,7 @@ fn a_full_window_that_stops_below_the_head_cannot_say_no_movement() {
             parent: hash_of(110),
             extrinsics: vec![],
             events: vec![0xff],
+            now: TIME.to_le_bytes().to_vec(),
         },
     );
     let ask = of(None, "9999", Some(who(103)), Some(who(1)));
@@ -584,7 +609,7 @@ fn blocks_read_while_the_head_ran_ahead_are_never_thrown_away() {
     assert!(is_final(&status_of(49, &mut chain, &mut node)));
     assert_eq!(
         label(&status_of(35, &mut chain, &mut node)),
-        "window_filling"
+        "history_unavailable"
     );
     // The gap fills and the runs join, with no block read twice.
     for _ in 0..10 {
@@ -678,6 +703,8 @@ fn several_matches_are_ambiguous_with_the_candidates_named() {
     let records = vec![
         record(Some(0), transferred(101, 1, 4, 7)),
         record(Some(0), transferred(101, 1, 4, 7)),
+        record(Some(0), success()),
+        record(Some(1), success()),
     ];
     node.blocks.get_mut(&hash_of(104)).unwrap().events = events(&records);
     let mut chain = start(50);

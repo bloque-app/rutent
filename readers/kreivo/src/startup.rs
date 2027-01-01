@@ -31,7 +31,8 @@ pub trait Node {
         Err("this node does not read blocks".to_owned())
     }
     /// The block with the given hash: its number, its parent's hash, its extrinsics as the body carries them and the
-    /// raw value of `System.Events` at it. A block the client cannot give is an error, never an empty block.
+    /// raw values of `System.Events` and `Timestamp.Now` at it. A block the client cannot give is an error, never an
+    /// empty block.
     fn block(&mut self, _hash: &str) -> Result<Block, String> {
         Err("this node does not read blocks".to_owned())
     }
@@ -61,6 +62,8 @@ pub struct Block {
     pub extrinsics: Vec<Vec<u8>>,
     /// The raw value of `System.Events` at this block.
     pub events: Vec<u8>,
+    /// The raw value of `Timestamp.Now` at this block.
+    pub now: Vec<u8>,
 }
 
 /// What the reader was written against.

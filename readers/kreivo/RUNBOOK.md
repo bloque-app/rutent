@@ -54,6 +54,11 @@ a checkpoint not yet deployed could name it. So after **any** suspicion about th
 reader (its process, its binary or its host), **wipe its state directory before it starts again**. That start has no
 saved root, so it needs a compiled checkpoint under seven days old.
 
+To wipe is to move the whole directory aside and keep it, never to delete it: after a suspicion it is also the evidence.
+The directory holds the log of blocks too (below), which is no more trusted than the saved root, so it goes aside with
+it; the reader starts with an empty directory, and questions about older blocks are then not answered, and Core waits.
+If `blocks.stopped` is in the directory, nothing in it is moved before the person's decision (below).
+
 ## Going back to the previous release
 
 A saved state is used only by a reader compiled with the checkpoint it was saved under. Two releases with the same
@@ -74,14 +79,62 @@ Before going back, do step 0, then check the rest:
 2. Which checkpoint the saved state records: `checkpoint.generated` in the state directory's `state.json`, in seconds
    since the Unix epoch.
 3. Whether to wipe the state directory:
-   - After any suspicion about either reader, wipe it (above). The previous binary's checkpoint must then be under seven
-     days old.
+   - After any suspicion about either reader, wipe it (above): move it aside, with its log of blocks, and keep it;
+     never delete it. Questions about older blocks are then not answered, and Core waits. If `blocks.stopped` is in
+     it, nothing is moved before the person's decision (below). The previous binary's checkpoint must then be under
+     seven days old.
    - If the state is the previous release's own (the new one has not saved), keep it: with a checkpoint seven days old
      or more, it is what can still let that binary start, within the age bounds above.
    - If the new release has saved, wiping changes nothing for the start: the previous binary does not use that state.
 
 If the previous binary's checkpoint is seven days old or more and it has no usable state of its own, going back does not
 work: release the previous code with a new checkpoint instead.
+
+## The log of blocks
+
+The reader keeps, in its state directory, the finalised blocks it read (`blocks-*.log`, 30 days of them), and answers
+from them after they leave its window and after a restart. A block it never read is not held. A question that names a
+block or a transaction and may concern one is answered as unreadable, never as 'no movement', and Core waits;
+`src/read.rs` gives the label and says when each one is given. Nobody restarts the reader or touches its log for such
+an answer. Past its time the order is declared stuck and the operator is warned, and it is handled by its runbook
+(`operations/runbooks/stuck-order.md`); `ReaderUnreadable` fires too, but only if the reader's last three answers were
+all unreadable.
+
+- **`log_not_on_chain`, `log_conflict`.** A logged block is not on the chain, or two records of one block differ. The
+  reader answers every question with that label, says so every ten minutes, and `ReaderUnreadable` fires. Nobody
+  restarts it or deletes its log: it is escalated for a person's decision. The mark that keeps it stopped is
+  `blocks.stopped`; after that decision, the person moves it and the `blocks-*` files out of the directory.
+- **`log_unavailable`.** The disk won't give the log: the reader doesn't start. The alert that fires is
+  `ReaderUnreadable`; `ReaderNotStarted` is the entry in Core's log. Nothing is written over the sealed top. Restore the disk or the file it names, and restart it.
+- **A block that can't be written** is not read: it is read again at the next refresh, and while it lasts the answers
+  that need it are unreadable.
+- **A file set aside.** A record that fails its check, other than a last one cut short, or a format this version
+  doesn't know, moves its file to a name ending in `.set-aside`, whole. Its blocks are answered as unread, and
+  `history_unavailable` is the honest answer. Once 30 days have passed since it was set aside, move it out of the
+  directory and keep it; the reader notices at its next start.
+- **The top and the seal.** The log's top is written into `state.json` with the hourly seal, not at a stop. After a
+  restart, blocks written after the sealed one, or in files that no longer chain to it, are answered from only once the
+  reader has read them from the network again, which it does for the 200 below the finalised head. Until a later
+  version reads the gap, what came after the last seal and is more than 200 blocks back is not answered.
+- **`read_from_block`** (the host's `light_client` setting) names the block an empty log begins at; with a log that
+  holds blocks it is not used. It does not make the reader read older blocks.
+- **Going back to an earlier reader version.** It starts from the same `state.json` and leaves the log files alone.
+  Remove `read_from_block` from the host's settings first: an earlier version refuses a setting it doesn't know. Once
+  the earlier version has saved, `state.json` holds no top for the log, so on coming forward again no logged block is
+  taken on trust. The way out is the same as after any restart: what is not joined is answered again only once it has
+  been read from the network, which for now reaches the 200 blocks below the finalised head; until then a question
+  about it is answered as unreadable, and Core waits.
+
+## What the reader does not read
+
+- A block whose time it can't read: `Timestamp.Now` is read with the events, must be a `u64`, and must be what the one
+  bare `Timestamp.set` of the body states.
+- Transfers recorded outside any extrinsic: in a block's initialization or finalization phases, or at the index just
+  past its last extrinsic.
+- So local assets arriving in block initialization (by a cross-chain message, a scheduled call or a governance call)
+  are not read. The segment waits, nothing is credited falsely, and the stuck-order alert tells.
+- A transfer a runtime hook makes after the inherents carries the index of the first ordinary extrinsic, and is read as
+  that extrinsic's.
 
 ## The simulated reader, for a run against a local fork (TEST only)
 

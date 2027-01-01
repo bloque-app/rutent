@@ -1172,3 +1172,45 @@ fn test_ca_and_its_intermediate_are_the_same_in_every_process() {
         "another CA's intermediate is another"
     );
 }
+
+/// A reader whose log of blocks stopped it answers every question unreadable, and Core's signals then fire
+/// `ReaderUnreadable`: as not started where it was stopped before Core's start-up check, and by its streak where it
+/// stops under a running Core. This shows behaviour Core already has for any unreadable label, so it does not fail
+/// first.
+// verifies: DEC-28
+#[test]
+fn reader_stopped_by_its_log_raises_reader_unreadable_through_the_signals_core_already_keeps() {
+    let (mut core, _, listed) = bank_only();
+    let bank = bank();
+    core.plant_readers(&Plan::everywhere(&listed, "stopped"));
+    assert!(matches!(
+        core.readers().standing(&bank),
+        Standing::NotStarted(NotStarted::Unread(Unreadable::Reader(why)))
+            if why.as_str() == "log_not_on_chain"
+    ));
+    assert_eq!(
+        core.readers()
+            .reader_signals()
+            .get(&bank)
+            .map(|s| s.started),
+        Some(false),
+        "a reader that never started fires the alert by itself"
+    );
+
+    core.plant_readers(&Plan::everywhere(&listed, "unread-movements"));
+    assert_eq!(core.readers().standing(&bank), Standing::Started);
+    for _ in 0..3 {
+        let read = core
+            .public_records()
+            .status(&bank, &MovementId::new("any-movement").expect("an id"));
+        assert!(matches!(read, Err(Unreadable::Reader(_))), "{read:?}");
+    }
+    assert_eq!(
+        core.readers().reader_signals().get(bank.as_str()),
+        Some(&rutent_core_orch::closing::readers::ReaderSignal {
+            started: true,
+            streak: 3
+        }),
+        "three unreadable answers in a row fire the alert"
+    );
+}

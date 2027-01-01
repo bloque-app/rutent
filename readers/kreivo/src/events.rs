@@ -9,12 +9,18 @@
 //! read, so they never match a question about a local asset. A transfer's transaction is its extrinsic's hash,
 //! `blake2b-256` of the extrinsic's bytes as the block body carries them, length prefix included.
 //!
-//! **An extrinsic's outcome is not read.** A `Transferred` event is taken as a transfer that happened. In FRAME a
+//! Events outside any extrinsic, in a block's initialization or finalization or at the index just past its last
+//! extrinsic, are not read. A transfer a runtime hook makes after the inherents carries the index of the first ordinary
+//! extrinsic, and is read as that extrinsic's.
+//!
+//! **An extrinsic's outcome does not decide a transfer.** It is kept beside the extrinsic; a `Transferred` event is taken as a transfer that happened. In FRAME a
 //! call's storage writes, its events among them, are made in a transaction layer that a dispatch error rolls back,
 //! so an extrinsic that failed leaves no `Transferred`; this is the reading the reader rests on, and it is to be
 //! confirmed with the Kreivo runtime developers (the question is on the alerts) before `T-031-02` closes. It is a
 //! tripwire: a `System.ExtrinsicFailed` event beside a transfer of the same extrinsic would show it wrong, and the
-//! block is then refused whole ([`Error::Events`]), never read.
+//! block is then refused whole ([`Error::Events`]), never read. So is a block in which any extrinsic has no outcome
+//! event, or more than one, and one whose time (`Timestamp.Now`) is not what its body's one bare `Timestamp.set`
+//! states ([`Layout::time`]).
 //!
 //! The position of a transfer is its event's index among **all** the events of its extrinsic (the contract's "own
 //! logs"); its movement id is the block's number, its extrinsic's index and its event's index among all the block's
@@ -22,12 +28,13 @@
 
 use blake2_rfc::blake2b::blake2b;
 use frame_metadata::{RuntimeMetadata, RuntimeMetadataPrefixed};
-use parity_scale_codec::Decode;
+use parity_scale_codec::{Compact, Decode};
 use rutent_contracts::router_api::{Amount, Id};
-use scale_info::{PortableRegistry, TypeDef};
+use scale_info::{PortableRegistry, TypeDef, TypeDefPrimitive};
 use scale_value::{Composite, Primitive, Value, ValueDef};
 
 use crate::address;
+use crate::blocklog::{Class, Extrinsic, ExtrinsicKind};
 use crate::movement::{Kind, Transfer, movement_id};
 use crate::pins::sha256_hex;
 
@@ -51,17 +58,49 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// What is read of one block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Decoded {
+    /// Its extrinsics that are kept.
+    pub extrinsics: Vec<Extrinsic>,
+    /// Its transfers, in the network's order.
+    pub transfers: Vec<Transfer>,
+}
+
+/// A version byte: its two high bits are the extrinsic's type, its low six the format's version.
+const BARE_V4: u8 = 0x04;
+const BARE_V5: u8 = 0x05;
+const SIGNED_V4: u8 = 0x84;
+const GENERAL_V5: u8 = 0x45;
+
+/// The kind of the extrinsic as the body carries it (its length first), and whether its version byte is a known one.
+fn kind_of(extrinsic: &[u8]) -> (ExtrinsicKind, bool) {
+    let mut rest = extrinsic;
+    let version = Compact::<u32>::decode(&mut rest)
+        .ok()
+        .and_then(|_| rest.first().copied());
+    match version {
+        Some(SIGNED_V4) => (ExtrinsicKind::Signed, true),
+        Some(GENERAL_V5) => (ExtrinsicKind::General, true),
+        Some(BARE_V4 | BARE_V5) => (ExtrinsicKind::Other, true),
+        _ => (ExtrinsicKind::Other, false),
+    }
+}
+
 /// Where transfers sit in the pinned metadata.
 pub struct Layout {
     registry: PortableRegistry,
     /// The type of `System.Events`: a sequence of event records.
     events: u32,
+    /// The pallet's and the call's index of `Timestamp.set`, as a call begins with them.
+    set_time: (u8, u8),
 }
 
 impl Layout {
     /// Reads the layout out of the metadata's raw bytes (what `state_getMetadata` gives): version 14, with a `System`
-    /// pallet whose `Events` storage names the event records' type, and an `Assets` pallet whose events include
-    /// `Transferred` with the four fields read here.
+    /// pallet whose `Events` storage names the event records' type, an `Assets` pallet whose events include
+    /// `Transferred` with the four fields read here, and a `Timestamp` pallet whose `Now` storage is a plain `u64` and
+    /// whose `set` call takes one compact `u64`.
     ///
     /// The bytes must be the pinned metadata: `pinned_sha256` (lower-case hex, `specs/METADATA`) is checked first, so
     /// the layout is only ever read from the metadata the decoding was written against.
@@ -124,9 +163,46 @@ impl Layout {
                 )));
             }
         }
+        let timestamp = metadata
+            .pallets
+            .iter()
+            .find(|p| p.name == "Timestamp")
+            .ok_or_else(|| bad("no Timestamp pallet"))?;
+        let now = timestamp
+            .storage
+            .as_ref()
+            .and_then(|s| s.entries.iter().find(|e| e.name == "Now"))
+            .ok_or_else(|| bad("no Timestamp.Now storage"))?;
+        let is_u64 = |id: u32| {
+            matches!(
+                metadata.types.resolve(id).map(|t| &t.type_def),
+                Some(TypeDef::Primitive(TypeDefPrimitive::U64))
+            )
+        };
+        if !matches!(&now.ty, frame_metadata::v14::StorageEntryType::Plain(ty) if is_u64(ty.id)) {
+            return Err(bad("Timestamp.Now is not a plain u64"));
+        }
+        let calls = timestamp.calls.as_ref().and_then(|c| {
+            match &metadata.types.resolve(c.ty.id)?.type_def {
+                TypeDef::Variant(calls) => calls.variants.iter().find(|v| v.name == "set"),
+                _ => None,
+            }
+        });
+        let set = calls.ok_or_else(|| bad("no Timestamp.set call"))?;
+        let compact_u64 = |id: u32| {
+            matches!(
+                metadata.types.resolve(id).map(|t| &t.type_def),
+                Some(TypeDef::Compact(inner)) if is_u64(inner.type_param.id)
+            )
+        };
+        if !matches!(set.fields.as_slice(), [now] if compact_u64(now.ty.id)) {
+            return Err(bad("Timestamp.set does not take one compact u64"));
+        }
+        let set_time = (timestamp.index, set.index);
         Ok(Layout {
             registry: metadata.types,
             events,
+            set_time,
         })
     }
 
@@ -138,6 +214,78 @@ impl Layout {
         events: &[u8],
         extrinsics: &[Vec<u8>],
     ) -> Result<Vec<Transfer>, Error> {
+        self.decode(block, events, extrinsics)
+            .map(|decoded| decoded.transfers)
+    }
+
+    /// The block's time, in milliseconds since 1970: `now` is the raw value of `Timestamp.Now` at the block, which the
+    /// one bare `Timestamp.set` of its body must state too.
+    pub fn time(&self, now: &[u8], extrinsics: &[Vec<u8>]) -> Result<u64, Error> {
+        let bad = |why: &str| Err(Error::Events(why.to_owned()));
+        let Ok(now) = <[u8; 8]>::try_from(now).map(u64::from_le_bytes) else {
+            return bad("the block's time is not eight bytes");
+        };
+        let mut set = extrinsics.iter().filter_map(|e| self.time_set_by(e));
+        match (set.next(), set.next()) {
+            (Some(Some(stated)), None) if stated == now => Ok(now),
+            (Some(Some(_)), None) => bad("the block's time is not the one its body sets"),
+            (Some(None), None) => bad("a Timestamp.set that does not read"),
+            (None, _) => bad("no Timestamp.set in the block's body"),
+            _ => bad("more than one Timestamp.set in the block's body"),
+        }
+    }
+
+    /// `None` if `extrinsic` is not a bare call of `Timestamp.set`; `Some(None)` if it is one that does not read whole.
+    fn time_set_by(&self, extrinsic: &[u8]) -> Option<Option<u64>> {
+        let mut rest = extrinsic;
+        let Compact(length) = Compact::<u32>::decode(&mut rest).ok()?;
+        let [BARE_V4 | BARE_V5, pallet, call, argument @ ..] = rest else {
+            return None;
+        };
+        if (*pallet, *call) != self.set_time {
+            return None;
+        }
+        let whole = usize::try_from(length).is_ok_and(|length| length == rest.len());
+        let mut argument = argument;
+        let now = Compact::<u64>::decode(&mut argument)
+            .ok()
+            .map(|Compact(now)| now)
+            .filter(|_| whole && argument.is_empty());
+        Some(now)
+    }
+
+    /// The error of a `System.ExtrinsicFailed` event, encoded.
+    fn dispatch_error(&self, event: &Value<u32>) -> Result<Vec<u8>, Error> {
+        let bad = || Error::Events("a failure without its error".to_owned());
+        let ValueDef::Variant(pallet) = &event.value else {
+            return Err(bad());
+        };
+        let Composite::Unnamed(inner) = &pallet.values else {
+            return Err(bad());
+        };
+        let Some(ValueDef::Variant(failed)) = inner.first().map(|v| &v.value) else {
+            return Err(bad());
+        };
+        let Composite::Named(fields) = &failed.values else {
+            return Err(bad());
+        };
+        let (_, error) = fields
+            .iter()
+            .find(|(name, _)| name == "dispatch_error")
+            .ok_or_else(bad)?;
+        let mut out = Vec::new();
+        scale_value::scale::encode_as_type(error, error.context, &self.registry, &mut out)
+            .map_err(|e| Error::Events(format!("{e}")))?;
+        Ok(out)
+    }
+
+    /// [`transfers`](Self::transfers), with the block's kept extrinsics and their outcomes.
+    pub fn decode(
+        &self,
+        block: u64,
+        events: &[u8],
+        extrinsics: &[Vec<u8>],
+    ) -> Result<Decoded, Error> {
         let bad = |why: String| Error::Events(why);
         let mut cursor = events;
         let records = scale_value::scale::decode_as_type(&mut cursor, self.events, &self.registry)
@@ -149,7 +297,13 @@ impl Layout {
             return Err(bad("the events are not a sequence".to_owned()));
         };
         let mut seen_in_extrinsic: Vec<u32> = vec![0; extrinsics.len()];
-        let mut failed: Vec<bool> = vec![false; extrinsics.len()];
+        // The error of each extrinsic that failed, as the runtime encodes it.
+        let mut failed: Vec<Option<Vec<u8>>> = vec![None; extrinsics.len()];
+        let mut classes: Vec<Class> = vec![Class::Unseen; extrinsics.len()];
+        // How many outcomes each extrinsic has.
+        let mut outcomes: Vec<u32> = vec![0; extrinsics.len()];
+        // Whether an extrinsic has an `Assets` transfer, of an asset spelled here or not.
+        let mut moves: Vec<bool> = vec![false; extrinsics.len()];
         let mut out: Vec<(u32, Transfer)> = Vec::new();
         for (index, record) in records.iter().enumerate() {
             let index = u32::try_from(index).map_err(|_| bad("too many events".to_owned()))?;
@@ -164,6 +318,20 @@ impl Layout {
             let extrinsic = first_u128(&phase.values)
                 .and_then(|n| u32::try_from(n).ok())
                 .ok_or_else(|| bad("an extrinsic phase without its index".to_owned()))?;
+            // The index equal to the number of extrinsics is what comes after them all: no extrinsic's. Every extrinsic
+            // leaves an outcome and what comes after them none, so an outcome there says the body is short of one.
+            if extrinsic as usize == extrinsics.len() {
+                let outcome = field(record, "event").is_some_and(|event| {
+                    is_system_event(event, "ExtrinsicSuccess")
+                        || is_system_event(event, "ExtrinsicFailed")
+                });
+                if outcome {
+                    return Err(bad(
+                        "the outcome of an extrinsic the block does not have".to_owned()
+                    ));
+                }
+                continue;
+            }
             let slot = seen_in_extrinsic
                 .get_mut(extrinsic as usize)
                 .ok_or_else(
@@ -174,11 +342,18 @@ impl Layout {
             let event = field(record, "event")
                 .ok_or_else(|| bad("a record without its event".to_owned()))?;
             if is_system_event(event, "ExtrinsicFailed") {
-                failed[extrinsic as usize] = true;
+                failed[extrinsic as usize] = Some(self.dispatch_error(event)?);
+                classes[extrinsic as usize] = class_of(event);
+                outcomes[extrinsic as usize] += 1;
+            }
+            if is_system_event(event, "ExtrinsicSuccess") {
+                classes[extrinsic as usize] = class_of(event);
+                outcomes[extrinsic as usize] += 1;
             }
             let Some((kind, fields)) = asset_event_of(event) else {
                 continue;
             };
+            moves[extrinsic as usize] = true;
             if let Some(transfer) = transfer_of(
                 kind,
                 fields,
@@ -191,15 +366,41 @@ impl Layout {
                 out.push((extrinsic, transfer));
             }
         }
+        // Every applied extrinsic leaves exactly one outcome: otherwise these are not its block's events, or not all of
+        // them, and neither its class nor how it ended is known.
+        if outcomes.iter().any(|&n| n != 1) {
+            return Err(bad("an extrinsic without exactly one outcome".to_owned()));
+        }
         // The assumption the reader rests on (see the module's notes): a failed extrinsic leaves no transfer. A
         // transfer beside its own extrinsic's failure means the assumption is wrong, and the block is refused whole.
-        if out.iter().any(|(extrinsic, _)| failed[*extrinsic as usize]) {
+        if out
+            .iter()
+            .any(|(extrinsic, _)| failed[*extrinsic as usize].is_some())
+        {
             return Err(bad(
                 "a transfer in an extrinsic that failed: the reader's reading of failures is wrong"
                     .to_owned(),
             ));
         }
-        Ok(out.into_iter().map(|(_, transfer)| transfer).collect())
+        Ok(Decoded {
+            extrinsics: extrinsics
+                .iter()
+                .zip(failed)
+                .zip(classes.into_iter().zip(moves))
+                .zip(0u32..)
+                .filter_map(|(((bytes, error), (class, moves)), index)| {
+                    let (kind, known) = kind_of(bytes);
+                    (class != Class::Mandatory || moves || !known).then(|| Extrinsic {
+                        index,
+                        hash: transaction_hash(bytes),
+                        kind,
+                        class,
+                        error,
+                    })
+                })
+                .collect(),
+            transfers: out.into_iter().map(|(_, transfer)| transfer).collect(),
+        })
     }
 }
 
@@ -242,6 +443,35 @@ fn is_system_event<T>(event: &Value<T>, name: &str) -> bool {
         return false;
     };
     matches!(inner.first().map(|v| &v.value), Some(ValueDef::Variant(v)) if v.name == name)
+}
+
+/// The dispatch class a `System` outcome event states in its `dispatch_info`.
+fn class_of<T>(event: &Value<T>) -> Class {
+    let ValueDef::Variant(pallet) = &event.value else {
+        return Class::Unseen;
+    };
+    let Composite::Unnamed(inner) = &pallet.values else {
+        return Class::Unseen;
+    };
+    let Some(ValueDef::Variant(outcome)) = inner.first().map(|v| &v.value) else {
+        return Class::Unseen;
+    };
+    let class = match &outcome.values {
+        Composite::Named(fields) => fields
+            .iter()
+            .find(|(name, _)| name == "dispatch_info")
+            .and_then(|(_, info)| field(info, "class")),
+        Composite::Unnamed(_) => None,
+    };
+    match class.map(|c| &c.value) {
+        Some(ValueDef::Variant(class)) => match class.name.as_str() {
+            "Normal" => Class::Normal,
+            "Operational" => Class::Operational,
+            "Mandatory" => Class::Mandatory,
+            _ => Class::Unseen,
+        },
+        _ => Class::Unseen,
+    }
 }
 
 /// The kind and fields of an `Assets.Transferred`, `Issued` or `Burned` event, if the runtime event is one.
