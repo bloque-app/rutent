@@ -128,6 +128,7 @@ fn each_signal_the_host_keeps_crosses_its_own_alert() {
                     ReaderSignal {
                         started: true,
                         streak: metrics::READER_UNREADABLE_STREAK,
+                        last_unreadable: None,
                     },
                 )]
                 .into(),
@@ -817,11 +818,15 @@ fn the_test_profile_is_said_as_a_metric() {
 // verifies: REQ-OPS-2
 #[test]
 fn a_readers_alert_needs_a_streak_of_unreadable_answers_or_a_reader_that_never_started() {
-    let signal = |started: bool, streak: u32| ReaderSignal { started, streak };
+    let signal = |started: bool, streak: u32| ReaderSignal {
+        started,
+        streak,
+        last_unreadable: None,
+    };
     let with = |entries: &[(&str, ReaderSignal)]| Snapshot {
         reader_signals: entries
             .iter()
-            .map(|(network, signal)| ((*network).to_owned(), *signal))
+            .map(|(network, signal)| ((*network).to_owned(), signal.clone()))
             .collect(),
         ..healthy()
     };
@@ -862,6 +867,29 @@ fn a_readers_alert_needs_a_streak_of_unreadable_answers_or_a_reader_that_never_s
     let none = healthy().render();
     assert!(!none.contains("rutent_reader_last_answer_readable"));
     assert!(!none.contains("rutent_reader_unreadable_streak"));
+}
+
+// verifies: REQ-OPS-2, DEC-28
+#[test]
+fn the_reason_of_a_networks_last_unreadable_answer_is_written_while_it_is_unreadable() {
+    let signal = |last_unreadable: Option<&str>| ReaderSignal {
+        started: true,
+        streak: u32::from(last_unreadable.is_some()),
+        last_unreadable: last_unreadable.map(str::to_owned),
+    };
+    let text = Snapshot {
+        reader_signals: [
+            ("kreivo".to_owned(), signal(Some("history_gap_long"))),
+            ("base".to_owned(), signal(None)),
+        ]
+        .into(),
+        ..healthy()
+    }
+    .render();
+    assert!(text.contains(
+        "rutent_reader_last_unreadable_reason{network=\"kreivo\",reason=\"history_gap_long\"} 1"
+    ));
+    assert!(!text.contains("rutent_reader_last_unreadable_reason{network=\"base\""));
 }
 
 // verifies: REQ-OPS-2

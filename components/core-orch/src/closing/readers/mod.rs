@@ -257,7 +257,7 @@ pub struct Readers {
 }
 
 /// What Core knows of one listed network's reader for the host's metrics (`LAUNCH-ALARMS` (b)).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReaderSignal {
     /// Whether the reader passed Core's start-up check. One that did not (it never started, or a re-check has not
     /// started it yet) is held off every route, whatever the questions say.
@@ -265,7 +265,13 @@ pub struct ReaderSignal {
     /// How many of the last questions put to it in a row were unreadable: 0 once one was readable. Always 0 for a
     /// reader that has not started, which is asked nothing.
     pub streak: u32,
+    /// Why the last question was unreadable: the label the reader gave, or Core's own where Core could not read it.
+    /// None once one was readable.
+    pub last_unreadable: Option<String>,
 }
+
+/// Counts one question's result into a network's run of unreadable answers and its last reason.
+fn counted(_run: &mut (u32, Option<String>), _result: &Result<Answered, Unreadable>) {}
 
 /// How long the re-check waits after a network's first failed attempt, in seconds; each failure after doubles the wait
 /// up to [`RECHECK_AT_MOST`] (`T-030-17`).
@@ -877,11 +883,13 @@ impl Readers {
                     ReaderSignal {
                         started: false,
                         streak: 0,
+                        last_unreadable: None,
                     }
                 } else {
                     ReaderSignal {
                         started: true,
                         streak: *streaks.get(network)?,
+                        last_unreadable: None,
                     }
                 };
                 Some((network.clone(), signal))
@@ -1369,5 +1377,30 @@ mod tests {
             drawn, 1,
             "one draw, from Core's random source, makes every request id"
         );
+    }
+}
+
+#[cfg(test)]
+mod signal_tests {
+    use super::*;
+
+    // verifies: DEC-28
+    #[test]
+    fn the_last_unreadable_reason_is_the_readers_and_is_gone_once_an_answer_is_readable() {
+        let mut run = (0, None);
+        let reader = Err(Unreadable::Reader(
+            Reason::new("history_gap_long").expect("a label"),
+        ));
+        counted(&mut run, &reader);
+        assert_eq!(run, (1, Some("history_gap_long".to_owned())));
+        counted(&mut run, &Err(Unreadable::NoAnswer));
+        assert_eq!(run, (2, Some("no_answer".to_owned())));
+        counted(
+            &mut run,
+            &Ok(Answered::MovementStatus {
+                standing: rutent_contracts::reader::Standing::Unknown(NoDetail {}),
+            }),
+        );
+        assert_eq!(run, (0, None));
     }
 }
