@@ -124,7 +124,8 @@ all unreadable.
   read from the network takes the light client's word for it; one from a history source takes its
   `System.LastRuntimeUpgrade`, proven with its events. Where the light client doesn't answer for the parent (the lowest
   of the 200 may be below what it holds), the block is decoded with the runtime of its own state and the reader says so
-  in its log. That is another runtime only for a block that applied an upgrade.
+  in its log. That is another runtime only for a block that installed one: where its events say so (`CodeUpdated`), it is
+  not kept, and is read again at the next refresh.
 - **The top and the seal.** The log's top is written into `state.json` with the hourly seal and on the host's stop.
   After a restart, blocks written after the sealed one, or in files that no longer chain to it, are answered from only
   once the reader has read them from the network again: the 200 below the finalised head by itself, older ones only
@@ -147,8 +148,9 @@ all unreadable.
 - **Limits.** The host's egress layer takes no answer over 512 KiB, so a block whose body is larger is not filled and
   stays unread: a question about it is answered `history_unavailable`, and the gap stays open. The same goes for a block
   whose body is not the header's, or that the reader can't decode. The blocks around it are read, since its header
-  proves its parent, and it is asked for again, later and later up to every 10 minutes. A block whose state proof is not
-  given is different: the block below it needs that proof, so the reading does not go past it.
+  proves its parent, and it is asked for again, later and later up to every 10 minutes. A state proof that is not given is
+  another matter: it is a source not answering, not a bad block. The reading stops at that block, since the one below it
+  needs the proof, and asks again with the usual wait between tries; if it lasts, the long-gap alert says so.
 - **Going back to an earlier reader version.** It starts from the same `state.json` and leaves the log files alone.
   Remove `read_from_block`, `history_in_flight`, `history_calls_per_window` and the trust rule's `history` from the
   host's settings first: an earlier version refuses a setting it doesn't know. Once the earlier version has saved,

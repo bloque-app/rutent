@@ -387,12 +387,23 @@ impl Chain {
         let block: Block = node.block(hash)?;
         chained(block.number)?;
         // The client may not answer for the parent: at the low edge of the window it is a block below the ones it still
-        // holds. The block is then, wherever in the walk it is, decoded with the runtime of its own state, which is the one that ran it unless it applied an upgrade. A block
-        // that applied one and is read that way is decoded with the new layout: it is not decoded at all, or it is kept
-        // as the new layout reads it.
+        // holds. The block is then, wherever in the walk it is, decoded with the runtime of its own state, which is the
+        // one that ran it unless it installed a runtime. One whose events say it did (`System.CodeUpdated`) is not read.
         let ran = match (block.number > 0).then(|| self.runtime_after(node, &block.parent)) {
             Some(Ok(ran)) => ran,
             Some(Err(why)) => {
+                // A block that installed a runtime is the one its own state's runtime did not run: it is not kept, and
+                // is read again at the next refresh.
+                let installs = self
+                    .layouts
+                    .of(spec)
+                    .is_some_and(|layout| layout.installs_runtime(&block.events));
+                if installs {
+                    return Err(format!(
+                        "block {} installed a runtime and the runtime of its parent can't be read ({why}): not kept",
+                        block.number
+                    ));
+                }
                 self.log.push(format!(
                     "block {}: the runtime of its parent can't be read ({why}): decoded with its own",
                     block.number
