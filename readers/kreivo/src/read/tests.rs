@@ -363,3 +363,52 @@ fn a_conflict_found_during_the_refresh_keeps_a_search_from_tying_a_movement() {
         to: Some(account(1)),
     }]);
 }
+
+/// A log that lacks nothing, blocks 1 to 3, the first holding `extrinsics`.
+fn whole_log(dir: &Dir, extrinsics: Vec<Extrinsic>) -> Chain {
+    reader(
+        dir,
+        &[
+            block(1, extrinsics),
+            block(2, Vec::new()),
+            block(3, Vec::new()),
+        ],
+    )
+}
+
+/// A run of the window of one block.
+fn run(number: u64) -> Segment {
+    Segment {
+        blocks: BTreeMap::from([(number, (hash_of(number), Vec::new()))]),
+        below: Some(hash_of(number - 1)),
+    }
+}
+
+/// What the log holds would be `not_seen`, or `final` failed; `lacking` has the window alone say a block is missing.
+fn neither_not_seen_nor_failed(lacking: impl Fn(&mut Chain)) {
+    for extrinsics in [Vec::new(), included(true)] {
+        let dir = Dir::new();
+        let mut chain = whole_log(&dir, extrinsics);
+        assert!(matches!(
+            chain.read_of(&the_extrinsic()),
+            Answered::TransactionRead { .. }
+        ));
+        lacking(&mut chain);
+        assert_eq!(
+            label(&chain.read_of(&the_extrinsic())),
+            "history_unavailable"
+        );
+    }
+}
+
+// verifies: DEC-28
+#[test]
+fn a_head_not_reached_is_a_missing_block_though_the_log_lacks_none() {
+    neither_not_seen_nor_failed(|chain| chain.head = Some(hash_of(4)));
+}
+
+// verifies: DEC-28
+#[test]
+fn two_runs_of_the_window_are_a_missing_block_though_the_log_lacks_none() {
+    neither_not_seen_nor_failed(|chain| chain.segments = vec![run(3), run(1)]);
+}
