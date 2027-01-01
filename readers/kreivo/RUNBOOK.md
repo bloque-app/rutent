@@ -138,9 +138,9 @@ all unreadable.
   has checked each header's hash, each body against its header and each block's events against its state root. An
   endpoint is no quorum. The light client rule's `history_in_flight` (1 where not given, at most 8) bounds the requests
   in flight, and the reader limit `history_calls_per_window` (3000 a minute) the calls; past it a call is refused, and
-  the reader waits 30 s and goes on, holding that against no block and no source. After five slow answers in a row it
-  sends nothing for 30 s and then one request at a time, and fast good answers raise that again; an error raises
-  nothing. It waits from 60 s up to 10 minutes after every source has failed on a block. While the log lacks blocks it says `history gap open: blocks a..b, for T s` every
+  the reader waits 30 s and goes on, holding that against no block and no source. After five slow answers in a row, errors
+  and timeouts of over 1 s among them, it sends nothing for 30 s and then one request at a time, and fast good answers
+  raise that again; a fast error raises nothing. What it had checked before a pause it keeps, and goes on from there. It waits from 60 s up to 10 minutes after every source has failed on a block. While the log lacks blocks it says `history gap open: blocks a..b, for T s` every
   ten minutes, and after an hour answers a question about them `history_gap_long`. Pass one of a gap keeps
   `gap-<top>.hashes` beside the log and removes it once filled; `gap.since` says since when a gap has been open. Both
   may be deleted with the reader stopped: they are only progress. After a restart a `gap-<top>.hashes` is used only as

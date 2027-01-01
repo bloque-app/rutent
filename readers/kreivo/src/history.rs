@@ -107,8 +107,7 @@ impl Pacer {
         self.paused_until = self.paused_until.max(Some(now + PAUSE));
     }
 
-    /// Takes the time one good answer took, the answer having come at `now`. An error is not an answer here: however
-    /// fast, it says nothing of what the source can take.
+    /// Takes the time one good answer took, the answer having come at `now`.
     pub fn record(&mut self, took: Duration, now: Instant) {
         if took > SLOW {
             self.fast = 0;
@@ -129,6 +128,14 @@ impl Pacer {
         if self.fast >= FAST_PER_STEP {
             self.fast = 0;
             self.limit = (self.limit + 1).min(self.max);
+        }
+    }
+
+    /// Takes the time a call that failed took. One that ran slow, as a timeout does, counts as a slow answer; a fast
+    /// refusal counts neither way.
+    pub fn failed(&mut self, took: Duration, now: Instant) {
+        if took > SLOW {
+            self.record(took, now);
         }
     }
 

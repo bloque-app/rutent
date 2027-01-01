@@ -12,7 +12,7 @@
 //! A block of runtime upgrade is decoded with the runtime that ran it (its `LastRuntimeUpgrade`), and its record holds
 //! the runtime of the code after it (the child's).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,7 @@ use smoldot::header::{extrinsics_root, hash_from_scale_encoded_header};
 use smoldot::trie::proof_decode::{Config, decode_and_verify_proof};
 
 use crate::blocklog::{Fault, GapMark, Log, Logged};
-use crate::history::{Archive, BODY_MAX, Call, HEADER_MAX, PROOF_MAX, Pacer};
+use crate::history::{Archive, BODY_MAX, Call, HEADER_MAX, MAX_IN_FLIGHT, PROOF_MAX, Pacer};
 use crate::read::Layouts;
 
 mod gap;
@@ -78,7 +78,7 @@ struct Proven {
 /// A block of a pass, ready to be taken.
 struct Read {
     header: Header,
-    proven: Proven,
+    proven: Arc<Proven>,
     /// The runtime of the code after the block: what its child ran.
     after: u32,
 }
@@ -136,6 +136,39 @@ fn checked<T>(
     check(&reply?).map_err(source)
 }
 
+/// The most blocks a step reads, and the child of the highest: what [`Checked`] holds.
+const CHECKED: usize = MAX_IN_FLIGHT * STRETCH + 1;
+
+/// The headers and proofs already checked, by block hash: what a wait must not lose. A pause can come before a step
+/// has all it needs, so the next one goes on from these instead of asking for them again. The oldest give way.
+#[derive(Default)]
+struct Checked {
+    blocks: HashMap<String, (Option<Header>, Option<Arc<Proven>>)>,
+    order: VecDeque<String>,
+}
+
+impl Checked {
+    fn header(&self, hash: &str) -> Option<Header> {
+        self.blocks.get(hash)?.0.clone()
+    }
+
+    fn proof(&self, hash: &str) -> Option<Arc<Proven>> {
+        self.blocks.get(hash)?.1.clone()
+    }
+
+    fn entry(&mut self, hash: &str) -> &mut (Option<Header>, Option<Arc<Proven>>) {
+        if !self.blocks.contains_key(hash) {
+            if self.order.len() >= CHECKED
+                && let Some(oldest) = self.order.pop_front()
+            {
+                self.blocks.remove(&oldest);
+            }
+            self.order.push_back(hash.to_owned());
+        }
+        self.blocks.entry(hash.to_owned()).or_default()
+    }
+}
+
 /// The filler.
 pub struct Filler {
     layouts: Arc<Layouts>,
@@ -147,8 +180,7 @@ pub struct Filler {
     known: HashMap<u64, (Header, Option<u32>)>,
     /// The blocks that couldn't be filled, by number.
     skipped: BTreeMap<u64, Skipped>,
-    /// The proof of the lowest block pass 2 has not taken yet.
-    lookahead: Option<(String, Proven)>,
+    checked: Checked,
     gap: Option<GapFile>,
     /// How far each headers file may be believed, by its top: sealed at the start, or written by this process.
     marks: BTreeMap<u64, GapMark>,
@@ -174,7 +206,7 @@ impl Filler {
             backoff: HashMap::new(),
             known: HashMap::new(),
             skipped: BTreeMap::new(),
-            lookahead: None,
+            checked: Checked::default(),
             gap: None,
             marks: BTreeMap::new(),
             clock: None,
@@ -245,7 +277,6 @@ impl Filler {
                 Step::Progress
             }
             Err(Failure::Wait) => {
-                self.lookahead = None;
                 let clock = self.clock.unwrap_or(now);
                 self.pacer.paused(clock).map_or(Step::Progress, Step::Wait)
             }
@@ -269,7 +300,6 @@ impl Filler {
                     // Taken above.
                     Failure::Wait => return Step::Progress,
                 };
-                self.lookahead = None;
                 let failed = self.backoff.get(&top).map_or(0, |(n, _)| *n) + 1;
                 self.backoff.insert(
                     top,
@@ -369,6 +399,9 @@ impl Filler {
         {
             return Ok(header.clone());
         }
+        if let Some(header) = self.checked.header(&hash) {
+            return Ok(header);
+        }
         let header = checked(
             self.ask(archive, &[header_call(&hash)]).remove(0),
             |value| checked_header(value, number, &hash),
@@ -396,10 +429,17 @@ impl Filler {
         {
             return Ok(*upgrade);
         }
-        let proven = checked(
-            self.ask(archive, &[proof_call(&header.hash)]).remove(0),
-            |value| checked_proof(value, &header.state_root),
-        )?;
+        let proven = match self.checked.proof(&header.hash) {
+            Some(proven) => proven,
+            None => {
+                let proven = Arc::new(checked(
+                    self.ask(archive, &[proof_call(&header.hash)]).remove(0),
+                    |value| checked_proof(value, &header.state_root),
+                )?);
+                self.checked.entry(&header.hash).1 = Some(proven.clone());
+                proven
+            }
+        };
         self.know(header.clone(), Some(proven.upgrade));
         Ok(proven.upgrade)
     }
@@ -433,7 +473,10 @@ impl Filler {
                     self.pacer.wait(reply.at);
                     Err(Unanswered::Wait)
                 }
-                Err(why) => Err(Unanswered::Failed(why)),
+                Err(why) => {
+                    self.pacer.failed(reply.took, reply.at);
+                    Err(Unanswered::Failed(why))
+                }
             };
             if let Some(slot) = out.get_mut(id) {
                 *slot = Some(result);
@@ -486,23 +529,57 @@ impl Filler {
         // The hashes held are the chain's only if each is the parent of the one above.
         let calls: Vec<Call> = numbers
             .iter()
-            .flat_map(|(_, hash)| [header_call(hash), proof_call(hash)])
+            .flat_map(|(_, hash)| {
+                let header = self.checked.header(hash).is_none();
+                let proof = self.checked.proof(hash).is_none();
+                [
+                    header.then(|| header_call(hash)),
+                    proof.then(|| proof_call(hash)),
+                ]
+            })
+            .flatten()
             .collect();
         let mut replies = self.ask(archive, &calls).into_iter();
+        // Every reply is checked and kept, whatever a block above it lacks.
+        let mut answers = Vec::new();
+        for (number, hash) in &numbers {
+            let header = match self.checked.header(hash) {
+                Some(header) => Ok(header),
+                None => {
+                    let reply = replies.next().unwrap_or(Err(Unanswered::Wait));
+                    checked(reply, |v| checked_header(v, *number, hash))
+                }
+            };
+            if let Ok(header) = &header {
+                self.checked.entry(hash).0 = Some(header.clone());
+            }
+            let proof = match self.checked.proof(hash) {
+                Some(proof) => Ok(proof),
+                None => {
+                    let reply = replies.next().unwrap_or(Err(Unanswered::Wait));
+                    // A proof is checked against the header's root: without the header it waits for the next step.
+                    match &header {
+                        Ok(header) => {
+                            checked(reply, |v| checked_proof(v, &header.state_root)).map(Arc::new)
+                        }
+                        Err(_) => Err(Failure::Wait),
+                    }
+                }
+            };
+            if let Ok(proof) = &proof {
+                self.checked.entry(hash).1 = Some(proof.clone());
+            }
+            answers.push((header, proof));
+        }
         let mut parent = above.parent;
         let mut read = Vec::new();
         let mut broke = None;
-        for (number, hash) in &numbers {
+        for ((number, hash), (header, proof)) in numbers.iter().zip(answers) {
             if *hash != parent {
                 broke = Some(Failure::Fault(Fault::NotOnChain(*number)));
                 break;
             }
-            let (Some(header), Some(proof)) = (replies.next(), replies.next()) else {
-                break;
-            };
-            let both = checked(header, |v| checked_header(v, *number, hash))
-                .and_then(|h| Ok((checked(proof, |v| checked_proof(v, &h.state_root))?, h)));
-            let (proven, header) = match both {
+            let (header, proven) = match header.and_then(|h| Ok((h, proof?))) {
                 Ok(both) => both,
                 Err(failure) => {
                     broke = Some(failure);
@@ -759,11 +836,6 @@ impl Filler {
         todo.push(child);
         let headers: Vec<Header> = todo.iter().map(Entry::header).collect();
         let (gap_top, gap_bottom) = (gap.top(), gap.lowest().number);
-        let cached = self
-            .lookahead
-            .take()
-            .filter(|(hash, _)| *hash == headers[0].hash)
-            .map(|(_, proven)| proven);
         // The joined block the file began at may be known from the pass that ended at it.
         let child = &headers[headers.len() - 1];
         let known = self
@@ -772,19 +844,32 @@ impl Filler {
             .filter(|(known, _)| child.number == gap_top && known.hash == child.hash)
             .and_then(|(_, upgrade)| *upgrade);
         let wanted = headers.len() - usize::from(known.is_some());
-        let calls: Vec<Call> = headers[usize::from(cached.is_some())..wanted]
+        let calls: Vec<Call> = headers[..wanted]
             .iter()
+            .filter(|h| self.checked.proof(&h.hash).is_none())
             .map(|h| proof_call(&h.hash))
             .collect();
-        let replies = self.ask(archive, &calls);
-        let mut proofs: Vec<Proven> = cached.into_iter().collect();
+        let mut replies = self.ask(archive, &calls).into_iter();
+        let mut proofs: Vec<Arc<Proven>> = Vec::new();
         let mut broke = None;
-        for (reply, header) in replies.into_iter().zip(headers.iter().skip(proofs.len())) {
-            match checked(reply, |v| checked_proof(v, &header.state_root)) {
-                Ok(proven) => proofs.push(proven),
+        // Every proof that came is checked and kept; those in order are read.
+        for header in &headers[..wanted] {
+            let proof = match self.checked.proof(&header.hash) {
+                Some(proof) => Ok(proof),
+                None => {
+                    let reply = replies.next().unwrap_or(Err(Unanswered::Wait));
+                    checked(reply, |v| checked_proof(v, &header.state_root)).map(Arc::new)
+                }
+            };
+            match proof {
+                Ok(proof) => {
+                    self.checked.entry(&header.hash).1 = Some(proof.clone());
+                    if broke.is_none() {
+                        proofs.push(proof);
+                    }
+                }
                 Err(failure) => {
-                    broke = Some(failure);
-                    break;
+                    broke.get_or_insert(failure);
                 }
             }
         }
@@ -809,11 +894,6 @@ impl Filler {
             self.know(lowest.header.clone(), Some(lowest.proven.upgrade));
         }
         self.take(log, archive, now, &read)?;
-        if proofs.len() > read.len()
-            && let Some(proven) = proofs.pop()
-        {
-            self.lookahead = Some((headers[read.len()].hash.clone(), proven));
-        }
         if let Some(broke) = broke {
             return Err(broke);
         }
