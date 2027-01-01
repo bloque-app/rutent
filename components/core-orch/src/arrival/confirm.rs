@@ -14,6 +14,7 @@
 
 use std::collections::BTreeSet;
 
+use rutent_contracts::core_internal::calls::AppendFailure;
 use rutent_contracts::core_internal::{About, Actor, ActorKind, Entry, Receipt, Role};
 use rutent_contracts::provider_role::BalanceRefusal;
 use rutent_contracts::provider_role::{
@@ -184,22 +185,29 @@ impl Confirming {
                 transaction: Some(self.transaction.clone()),
                 node: None,
             };
-            self.answer_entry = Some(
-                journal::stated(
-                    &mut *desk.parts.evidence,
-                    desk.parts.clock,
-                    answer,
-                    maker,
-                    &presenter,
-                    Some(about),
-                )?
-                .0,
-            );
+            match journal::stated(
+                &mut *desk.parts.evidence,
+                desk.parts.clock,
+                answer,
+                maker,
+                &presenter,
+                Some(about),
+            ) {
+                Ok((entry, _)) => self.answer_entry = Some(entry),
+                Err(ArrivalError::Unrecordable | ArrivalError::Log(AppendFailure::Refused(_))) => {
+                    return Ok(dropped(&self.reserve, answer));
+                }
+                Err(why) => return Err(why),
+            }
         }
         let Some(entry) = &self.answer_entry else {
             return Ok(Confirmation::Unanswered);
         };
-        let receipt = journal::once(&mut *desk.parts.log, entry, &mut self.answer_receipt)?;
+        let receipt = match journal::once(&mut *desk.parts.log, entry, &mut self.answer_receipt) {
+            Ok(receipt) => receipt,
+            Err(AppendFailure::Refused(_)) => return Ok(dropped(&self.reserve, answer)),
+            Err(why) => return Err(why.into()),
+        };
         let verdict = match &self.verdict {
             Some(verdict) => verdict.clone(),
             None => {
@@ -223,6 +231,17 @@ impl Confirming {
             Verdict::Refused(_) | Verdict::NotKnown => Confirmation::Unanswered,
         })
     }
+}
+
+/// An answer that can never be recorded is no answer: it says nothing of the funds, and the question is asked again
+/// as after silence. One the store or the log can't take now is held instead, and recorded later.
+fn dropped(reserve: &Id, answer: &[u8]) -> Confirmation {
+    eprintln!(
+        "rutent: an answer of reserve {} to a balance verification can never be recorded and is dropped: sha-256 {}",
+        reserve.as_str(),
+        rutent_prov::module::wire::sha256(answer)
+    );
+    Confirmation::Unanswered
 }
 
 /// The question in its envelope, made by the operator at Core's clock for the bounds' deployment and protocol
