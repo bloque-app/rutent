@@ -56,7 +56,8 @@ fn block(number: u64, extrinsics: Vec<Extrinsic>) -> Logged {
     }
 }
 
-/// The one extrinsic these tests ask about, unsigned, so that it can be in two blocks.
+/// The one extrinsic these tests ask about, which they put in two blocks. Any extrinsic can be: an unsigned one, and a
+/// signed one too, once its emptied account's nonce starts again.
 fn included(failed: bool) -> Vec<Extrinsic> {
     vec![Extrinsic {
         index: 1,
@@ -180,7 +181,7 @@ fn a_report_filled_while_answering_is_not_said_to_be_outside_what_is_held() {
 #[test]
 fn a_report_that_moved_nothing_is_not_none_while_a_block_that_may_have_it_again_is_missing() {
     let dir = Dir::new();
-    // The same unsigned extrinsic in blocks 1 and 2: in the first it moved nothing, and the second is not held.
+    // The same extrinsic in blocks 1 and 2: in the first it moved nothing, and the second is not held.
     let mut chain = reader(&dir, &[block(1, included(true)), block(3, Vec::new())]);
     assert_eq!(
         label(&chain.answer_refreshed(&report())),

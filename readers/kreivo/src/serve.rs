@@ -7,8 +7,9 @@
 //! it found ([`FromReader::Checked`]); failing, it logs why and stays up **refusing**: every question is answered
 //! unreadable with the failed check's label, which settles nothing and grades nothing down (ADR-0007 as amended).
 //!
-//! Once checked it answers `network_rules`, and `movement_status` and `movement_of` from the finalised blocks it reads
-//! ([`crate::read`]); what it can't stand behind it answers unreadable, with a label, never a guess.
+//! Once checked it answers `network_rules`, and `movement_status`, `movement_of` and `transaction_read` from the
+//! finalised blocks it reads ([`crate::read`]); what it can't stand behind it answers unreadable, with a label, never a
+//! guess.
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};

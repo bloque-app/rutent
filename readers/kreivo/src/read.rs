@@ -1,5 +1,5 @@
 //! Reading finalised blocks and answering movement questions from them (`T-031-02` part 8): the walk over the light
-//! client's finalised blocks, the bounded window of decoded transfers it keeps, and the two questions it answers.
+//! client's finalised blocks, the bounded window of decoded transfers it keeps, and the three questions it answers.
 //!
 //! Only **finalised** blocks are read: the walk starts at the client's finalised head and goes back by parent hashes,
 //! and a block's transfers are kept by its hash, so a finalised block is decoded once. The window is the last
@@ -10,8 +10,14 @@
 //!   nothing it is not sure of, so it does not say "pending" or "unknown" of a block it has not read; of one below all
 //!   that is kept it is `outside_window`, and of one missing above that `history_unavailable`.
 //! - `movement_of` with a reported transaction that no block held has is `history_unavailable` (unreadable) where
-//!   blocks are missing, and `report_not_in_window` where none is; never "no movement". With no report, the fallback's
-//!   contract is itself a bounded window, so no match is "no movement", and it searches the window alone.
+//!   blocks are missing, and `report_not_in_window` where none is; never "no movement". One that a held block has, and
+//!   that ties nothing while a block is missing, is `history_unavailable` too. With no report, the fallback's contract
+//!   is itself a bounded window, so no match is "no movement", and it searches the window alone.
+//! - `transaction_read` is answered from the log. While a block is missing only one that succeeded is `final`: one
+//!   that failed, and one the log does not hold, are `history_unavailable`, never `not_seen`.
+//!
+//! Where one of these is `history_unavailable`, it is `history_gap_long` once the log has lacked blocks for long
+//! ([`GAP_LONG`]).
 //!
 //! A window is filled [`BUDGET`] blocks at a time, from the head down, and is never holed: a block the client can't
 //! give ends the walk, and what was read down to it is kept. Until it is full, a fallback search that finds nothing is
@@ -807,7 +813,7 @@ impl Chain {
         let missing = self.window_gap() || seen.has_gap;
         let read = match seen.included.as_slice() {
             [] => match seen.floor.zip(seen.highest) {
-                // Told to begin above the head: no block is in the range it would name.
+                // Told to begin above the highest block held: no block is in the range it would name.
                 Some((from, to)) if from > to => return unreadable("read_from_block_not_reached"),
                 Some((from, to)) if !missing => Reading::NotSeen { from, to },
                 _ => return unreadable(self.history_label()),

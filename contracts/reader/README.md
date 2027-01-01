@@ -41,7 +41,7 @@ only Core asks. Each question is read-only:
   the runtime's error) and the transfers it made, which may be none. An empty `transfers` does not mean no value
   moved: the native currency and assets with no spelling here are not listed. `not_seen` says no extrinsic of that
   hash is in the blocks from one to another, or it is an inherent; it is never final and grades nothing. A hash is
-  taken as unique within the reader's window: where two extrinsics the reader holds have it, the answer is unreadable
+  taken as unique among the extrinsics the log holds: where two of them have it, the answer is unreadable
   (`hash_not_unique`). While blocks are missing, `final` is given only for one that succeeded: a failure is answered
   as missing history (`history_unavailable` or `history_gap_long`), since the missing blocks may hold the same hash
   having succeeded. `final` names at most 256 transfers; a transaction with more is unreadable (`too_many_transfers`),

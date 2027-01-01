@@ -194,11 +194,11 @@ block's time (`block_time_ms`), outcome and its transfers; the native currency a
 among them, so an empty list does not mean no value moved. While any block from the log's floor to the head is missing,
 only one that succeeded is `final`: one that failed, and one the log doesn't hold, are answered `history_unavailable` or
 `history_gap_long`. The same goes for a `movement_of` that reports a transaction: while a block is missing it ties a
-movement or names candidates, and is never answered "none". Where `read_from_block` is above the finalised head, one the
-log doesn't hold is `read_from_block_not_reached`: no block is in the range asked about yet. With no block missing, one
-the log doesn't hold is `not_seen`. A hash is taken as unique within the reader's window: where two extrinsics the log
-holds have it, the answer is `hash_not_unique`. A transaction with more than 256 transfers is `too_many_transfers`, and
-stays so: there is nothing to wait for.
+movement or names candidates, and is never answered "none". Where `read_from_block` is above the highest block held, one
+the log doesn't hold is `read_from_block_not_reached`: no block is in the range asked about yet. With no block missing,
+one the log doesn't hold is `not_seen`. A hash is taken as unique among the extrinsics the log holds: where two of them
+have it, the answer is `hash_not_unique`. A transaction with more than 256 transfers is `too_many_transfers`, and stays
+so: there is nothing to wait for.
 
 ## What the reader does not read
 
