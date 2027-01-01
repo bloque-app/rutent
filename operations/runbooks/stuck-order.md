@@ -185,7 +185,7 @@ statement that is not taken (not a statement, not the provider's, outside the or
 
 When Core declares a part stuck, its schedule reports the outcome of a stuck segment's move, from the provider's answer it
 kept, to the segment's mover (`AC-6`). That report settles nothing until another actor confirms it. The call that does it
-is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `operator-transport` 1.2.0).
+is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `operator-transport` 3.0.0).
 
 - **A report that rests on a refusal.** A provider's refusal of a move left unknown settles nothing and reads as
   unknown: an answer doesn't say which run of the operation made it, and a provider may refuse only a repeat.
@@ -216,7 +216,9 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   movement a `done` should rest on. One settled only on terms Core doesn't accept has no way out where the value did
   move either, until its provider sends a result that counts: a `done` is reported only on such a result. **Stop and
   escalate.** Nobody declines or confirms to gain time. Declining a report that rests on a final refusal doesn't get it
-  made again: the same refusal is the same kept statement, and a final refusal ends the repeats.
+  made again: the same refusal is the same kept statement, and a final refusal ends the repeats. A move refused with a
+  refusal that lifts at a known time, by a provider with no safe retry and no status query, has no way out either: Core
+  can't ask again, so it stays unknown, with no report. **Stop and escalate.**
 - **Who may call it.** An operator login, listed in the register of actors, that holds `ConfirmOutcome` for that login.
   The confirmer is another actor than the mover (another party and another login) and than the segment's provider (not
   the provider's module, and not an actor of the party that publishes it).
@@ -231,6 +233,9 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   that does not grade yet, or grades below the evidence floor on the segment's tuple, settles nothing (`Ungraded`): no confirmation, result or settlement is recorded (the statements
   the grading read stay in the log, as any grading keeps them) and the report stands, to be confirmed again once it
   grades.
+- **Done after a key was retired.** The statement a `done` report names is judged at the confirmation as it was for the
+  report: with the key as it was, where the log verified it as the provider's when it took it. A key the provider has
+  retired since holds no confirmation back. A statement the confirmer hands in is judged with today's keys.
 - **Done on the provider's own statement.** The confirmer's `statement` may be the report's own evidence, the moving
   provider's settled answer, for a done only (`REQ-AUZ-4`). It settles the segment only where the provider declares a
   public record, the answer grades at grade 1 on the network's record, and the movement went to the registered holding
@@ -272,6 +277,10 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
     The control of #721's upgrade test (CI run 51255721908, head `f903fa382d910c8f05b7ae15201ab553d57d566c`) recorded Core `318191bb`
     opening such a log with the same state, asking no status question and moving no value over six ticks, keeping the
     segment settled once, and refusing a second confirmation (`Resolve(NotUnknown)`).
+- **The report's statement not held**: a `done` answers `ReportStatementNotHeld`, with why, where the statement the
+  report names can't be held as evidence now, and nothing is confirmed. `Append`: the log didn't take an entry; confirm
+  again once it takes entries. Any other reason (`Unattributable`, say: it doesn't verify, and the log didn't verify it
+  when it took it): **stop and escalate**.
 - **Refused**: the same actor as the mover (`SameParty`, `SameLogin`) or the segment's provider
   (`ConfirmerIsProvider`), on the provider's own statement too; no grant (`not_permitted`); a version or evidence other than the report's now standing
   (`NotTheReport`); a segment whose outcome is not unknown, which a settled one is (`NotUnknown`); an order Core did not

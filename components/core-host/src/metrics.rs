@@ -78,7 +78,8 @@ pub struct Snapshot {
     /// What Core knows of each listed network's reader: whether it started, and how many of the last questions to it
     /// in a row were unreadable. A network started and not asked yet is left out.
     pub reader_signals: std::collections::BTreeMap<String, ReaderSignal>,
-    /// Moves left unknown, since the host started, of which the provider said both `failed` and `settled`.
+    /// Moves left unknown, since the host started, of which the provider said `failed` and also has a result that is
+    /// `settled`, not accepted, or can't be verified or read back.
     pub contradictory_answers: usize,
     /// How many records the providers' state journal holds, where the settings name one.
     pub state_journal_records: Option<usize>,
@@ -140,7 +141,7 @@ pub const ALERTS: [Alert; 11] = [
     },
     Alert {
         name: "ContradictoryAnswers",
-        says: "A provider answered both failed and settled of one move: check the movement outside the provider before anything is confirmed (see the stuck-order runbook).",
+        says: "A provider answered failed of one move and also has a result of it that is settled, not accepted, or can't be verified or read back: check the movement outside the provider before anything is confirmed (see the stuck-order runbook).",
     },
 ];
 
@@ -289,7 +290,7 @@ impl Snapshot {
         }
         let _ = writeln!(
             out,
-            "# HELP rutent_contradictory_answers_total Moves left unknown, since the host started, whose provider answered both failed and settled."
+            "# HELP rutent_contradictory_answers_total Moves left unknown, since the host started, whose provider answered failed and also has a result that is settled, not accepted, or can't be verified or read back."
         );
         let _ = writeln!(out, "# TYPE rutent_contradictory_answers_total counter");
         let _ = writeln!(

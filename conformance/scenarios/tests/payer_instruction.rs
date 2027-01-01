@@ -895,8 +895,8 @@ fn instructions(told: &[PartPayerInstruction]) -> Vec<&PayerInstruction> {
     told.iter().map(|one| &one.instruction).collect()
 }
 
-/// Reopened past a statement it can't read back, a Core holds no instruction older than the lost one. The report job of
-/// the part, stuck afterwards, only reads what is kept: it never gives the payer an instruction the reopening dropped.
+/// Reopened past a statement it can't read back, a Core holds no instruction older than the lost one. The reporting step
+/// of the part, stuck afterwards, only reads what is kept: it never gives the payer an instruction the reopening dropped.
 // verifies: REQ-ORD-40, NFR-6, REQ-ORD-1
 #[test]
 fn a_stuck_parts_report_job_never_gives_the_payer_a_dropped_instruction_again() {

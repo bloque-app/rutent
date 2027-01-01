@@ -84,7 +84,7 @@ groups:
         labels:
           route: incident
         annotations:
-          summary: "A provider answered both failed and settled of one move: check the movement outside the provider before anything is confirmed. See the stuck-order runbook."
+          summary: "A provider answered failed of one move and also has a result of it that is settled, not accepted, or can't be verified or read back: check the movement outside the provider before anything is confirmed. See the stuck-order runbook."
 
       # Raised here, not by the host: a file that stops advancing. Three tick periods; the example settings' period is
       # 1 s, so write the operator's own period here if the setting differs.

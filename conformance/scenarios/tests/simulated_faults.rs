@@ -3048,25 +3048,19 @@ fn operations_asked(core: &mut Core) -> usize {
         .sum()
 }
 
-/// A kept answer Core can't take again: after a reopen, the provider retires the key it signed its answer with, so the
-/// tick's retake of the kept answer (`report_kept_for`, `late_kept`) is, by the code, refused and skipped with nothing
-/// said. What an operator sees of it:
+/// A kept answer and a key since retired: after a reopen, the provider retires the key it signed its answer with, and a
+/// tick runs. What an operator sees of it:
 ///
 /// - The tick: nothing an error is made of (`rutent_core_host::timer::errors` reads `late[].kept`, `pairs`, `notified`
 ///   and `checkpoints`): no `Err` in any of them. `late` holds nothing for the segment, but `late` is filled by the
-///   late answers the platform holds (`Job::LateAnswers`), not by this retake, so that says nothing of it. The tick's
-///   stuck reports ran (`Job::StuckReports`, the job whose `report_kept_for` makes the retake), and so did the
-///   comparison of pairs, the notices and the checkpoints, each clean. The core host writes no tick error for it, and
-///   a clean tick doesn't prove the kept answer was taken again.
-///
-/// What this test doesn't prove: that the retake ran and was refused. A retake that succeeded would leave the round
-/// the same, since the move is already reported (`report_kept_for` goes on past it), and the confirmation below is
-/// refused on the key by itself (`judged_late`), whether the retake ran or not. Putting the original key back to show
-/// it isn't possible: the log's key register keeps a dropped statements key dropped (`components/core-audit/src/log/keys.rs`
-/// 762-783, `check_key_history`), so Core's entry point answers `NotAccepted` to an advertisement that lists it again.
-/// - The confirmation on the provider's own statement: refused as no evidence, the statement unattributable
-///   (`NotConfirmed::NotEvidence(LateRefused::Unattributable)`), since the same check refuses it as refused the retake
-///   (`judged_late`). No entry is written, no value moves, and the move's outcome stays unknown.
+///   late answers the platform holds (`Job::LateAnswers`), so that says nothing of the kept answer. The tick's stuck
+///   reports ran (`Job::StuckReports`), and so did the comparison of pairs, the notices and the checkpoints, each clean.
+///   The core host writes no tick error for it.
+/// - The confirmation on the provider's own statement, handed in now: refused as no evidence, the statement
+///   unattributable (`NotConfirmed::NotEvidence(LateRefused::Unattributable)`). A statement handed in is judged with
+///   today's keys, though the one the report names is judged with the key as it was. No entry is written, no value
+///   moves, and the move's outcome stays unknown. Putting the original key back isn't possible: the log's key register
+///   keeps a dropped statements key dropped (`check_key_history` in `components/core-audit/src/log/keys.rs`).
 // verifies: REQ-AUZ-4, INV-4
 #[test]
 fn own_statement_kept_answer_not_taken_again_after_its_key_is_retired_leaves_no_tick_error_and_the_confirmation_refused()
