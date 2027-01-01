@@ -79,11 +79,33 @@ pub const CLOUD_METADATA: &[(&str, u8)] = &[
     // Scaleway, IPv6, as Scaleway's own SDK reaches it:
     // https://github.com/scaleway/scaleway-sdk-go/blob/master/api/instance/v1/instance_metadata_sdk.go
     ("fd00:42::42", 128),
+    // Scaleway, IPv4, from the same file of Scaleway's SDK.
+    ("169.254.42.42", 32),
     // Azure's platform address: https://learn.microsoft.com/en-us/azure/virtual-network/what-is-ip-address-168-63-129-16
     // It is a public address, in no special-purpose range, so this list is the only thing here that stops a written
     // range from reaching it.
     ("168.63.129.16", 32),
 ];
+
+/// The NAT64 prefixes, the well-known one (RFC 6052) and the local-use one (RFC 8215). A connect to an address in
+/// either is refused, so a written range that overlaps one could never work there: it refuses the host's settings
+/// ([`overlaps_nat64_prefix`]), whatever layout the embedded address takes.
+const NAT64_PREFIXES: &[(&str, u8)] = &[("64:ff9b::", 96), ("64:ff9b:1::", 48)];
+
+/// Whether `block` and the range `address/len` share any address.
+fn overlaps(block: &AddressBlock, address: IpAddr, len: u8) -> bool {
+    let (start, block_len) = block.parts();
+    within(start, address, len) || within(address, start, block_len)
+}
+
+/// Whether `block` overlaps a NAT64 prefix (`64:ff9b::/96` or `64:ff9b:1::/48`), in whole or in part.
+pub fn overlaps_nat64_prefix(block: &AddressBlock) -> bool {
+    NAT64_PREFIXES.iter().any(|(prefix, len)| {
+        prefix
+            .parse::<IpAddr>()
+            .is_ok_and(|prefix| overlaps(block, prefix, *len))
+    })
+}
 
 /// [`CLOUD_METADATA`] as ranges, each IPv4 address with the IPv6 addresses that embed it: IPv4-mapped,
 /// IPv4-compatible, the well-known and local-use NAT64 prefixes, and 6to4.
@@ -111,11 +133,8 @@ fn metadata_ranges() -> impl Iterator<Item = (IpAddr, u8)> {
 
 /// A listed address `block` covers, in whole or in part, if it covers any ([`CLOUD_METADATA`]).
 pub fn metadata_address_covered_by(block: &AddressBlock) -> Option<IpAddr> {
-    let (start, len) = block.parts();
     metadata_ranges()
-        .find(|(metadata, metadata_len)| {
-            within(start, *metadata, *metadata_len) || within(*metadata, start, len)
-        })
+        .find(|(metadata, metadata_len)| overlaps(block, *metadata, *metadata_len))
         .map(|(metadata, _)| metadata)
 }
 

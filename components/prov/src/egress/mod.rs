@@ -47,7 +47,7 @@ pub use layer::{
 pub use names::{MappedDialer, MappedNames, NameMap, NameMapRefused};
 pub use private::{
     CLOUD_METADATA, InvalidPrivateDestination, NEVER_OPENED, OpenedDestination, PRIVATE_USE,
-    PrivateDestination, metadata_address_covered_by,
+    PrivateDestination, metadata_address_covered_by, overlaps_nat64_prefix,
 };
 pub use resolve::{
     Lookup, LookupRefused, MAX_LOOKUPS_IN_FLIGHT, NameResolver, SystemResolver, ThreadedResolver,
