@@ -447,9 +447,10 @@ pub struct Late {
     pub receipt: Receipt,
     /// What it says of the move.
     pub says: Says,
-    /// Whether it is the move's own provider's refusal, final or lifting at a known time. It says nothing of what
-    /// became of the move ([`Says::Unknown`]), yet a report of the move as failed may rest on it, so that a move that
-    /// was really refused can still be closed by a second actor ([`REFUSED_REPEAT`]).
+    /// Whether it is the move's own provider's final refusal. It says nothing of what became of the move
+    /// ([`Says::Unknown`]), yet a report of the move as failed may rest on it where no answer says more, so that a move
+    /// that was really refused can still be closed by a second actor ([`REFUSED_REPEAT`]). A refusal that lifts at a
+    /// known time is a pause, and backs no report.
     pub refused: bool,
 }
 
@@ -659,6 +660,9 @@ struct Judged {
     says: Says,
     /// [`Late::refused`].
     refused: bool,
+    /// Whether it retires the payer instruction held for a withdrawal: a settled or failed result, and a refusal final
+    /// or lifting at a known time, after which the payer is asked for nothing more.
+    retires: bool,
     /// What it counted for, where it says settled.
     counted: Option<Counted>,
     /// Whether it is the reserve's own word about the part's withdrawal.
@@ -710,8 +714,6 @@ struct LateKept {
     receipt: Option<Receipt>,
     bytes: Vec<u8>,
     says: Says,
-    /// [`Late::refused`].
-    refused: bool,
     counted: Option<Counted>,
 }
 
@@ -3952,12 +3954,11 @@ impl Segments {
         let at = (live.order.as_str().to_owned(), segment.as_str().to_owned());
         match self.judged_late(parts, live, segment, bytes) {
             Ok(Judged {
-                says,
-                refused,
+                retires,
                 withdrawal: true,
                 ..
             }) => {
-                self.take_payer_instruction(live, &at, bytes, refused || says != Says::Unknown);
+                self.take_payer_instruction(live, &at, bytes, retires);
                 true
             }
             _ => false,
@@ -4005,6 +4006,7 @@ impl Segments {
             return Ok(Judged {
                 says: Says::Nothing,
                 refused: false,
+                retires: false,
                 counted: None,
                 withdrawal: false,
             });
@@ -4014,6 +4016,7 @@ impl Segments {
         let cited = sign::cited(live.record, operation).ok_or(LateRefused::NotCounted)?;
         let withdrawal =
             place == 0 && operation.kind == rutent_contracts::router_api::OperationKind::Withdrawal;
+        let mut retires = true;
         let (says, refused, counted) = match judge(
             parts.catalogue,
             (at_instant, &began),
@@ -4031,29 +4034,20 @@ impl Segments {
             Ok(Counted::Failed) => (Says::Failed, false, None),
             // The provider may refuse only the repeat (a rate limit, a maintenance window), and its answer doesn't
             // say which run made it: the original may have moved the value.
-            Ok(Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_))) => {
-                (Says::Unknown, true, None)
+            Ok(Counted::Refused(Refusal::Final(_))) => (Says::Unknown, true, None),
+            Ok(Counted::Refused(Refusal::LiftsAtKnownTime(_))) => (Says::Unknown, false, None),
+            Ok(_) => {
+                retires = false;
+                (Says::Unknown, false, None)
             }
-            Ok(_) => (Says::Unknown, false, None),
             Err(_) => return Err(LateRefused::NotCounted),
         };
         Ok(Judged {
             says,
             refused,
+            retires,
             counted,
             withdrawal,
-        })
-    }
-
-    /// Whether the statement kept at `receipt`, about the move of `segment` of `order` left unknown, is its provider's
-    /// refusal ([`Late::refused`]): what a confirmer of a report resting on it is told ([`REFUSED_REPEAT`]).
-    pub fn rests_on_a_refusal(&self, order: &Id, segment: &Id, receipt: &Receipt) -> bool {
-        let at = (order.as_str().to_owned(), segment.as_str().to_owned());
-        self.flights.get(&at).is_some_and(|flight| {
-            flight
-                .late
-                .values()
-                .any(|kept| kept.refused && kept.receipt.as_ref() == Some(receipt))
         })
     }
 
@@ -4068,6 +4062,7 @@ impl Segments {
         let Judged {
             says,
             refused,
+            retires,
             counted,
             withdrawal,
         } = self.judged_late(parts, live, segment, bytes)?;
@@ -4082,7 +4077,7 @@ impl Segments {
         if withdrawal {
             // A final or lifting refusal retires the instruction held, whatever it says of the move: the payer is
             // asked for nothing more.
-            self.take_payer_instruction(live, &at, bytes, refused || says != Says::Unknown);
+            self.take_payer_instruction(live, &at, bytes, retires);
         }
         let flight = self.flights.get_mut(&at).ok_or(LateRefused::NotUnknown)?;
         if !flight.late.contains_key(bytes)
@@ -4095,7 +4090,6 @@ impl Segments {
                     receipt: Some(kept.clone()),
                     bytes: bytes.to_vec(),
                     says,
-                    refused,
                     counted: counted.clone(),
                 },
             );
@@ -4129,7 +4123,6 @@ impl Segments {
                     receipt: None,
                     bytes: bytes.to_vec(),
                     says,
-                    refused,
                     counted,
                 },
             );

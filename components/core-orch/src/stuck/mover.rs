@@ -274,7 +274,7 @@ pub struct Stated {
     /// `Unknown` for one that says it doesn't know. `None` of another provider's statement, which bears out
     /// nothing of the move itself, and only backs a confirmation as another maker's.
     outcome: Option<Resolved>,
-    /// Whether it is that provider's refusal of a segment's move left unknown
+    /// Whether it is that provider's final refusal of a segment's move left unknown
     /// ([`crate::segments::Late::refused`]): its outcome stays [`Resolved::Unknown`], and a report of the move as
     /// failed may still rest on it.
     refused: bool,
@@ -291,7 +291,7 @@ impl Stated {
         self.outcome
     }
 
-    /// Whether it is the provider's refusal of a move left unknown.
+    /// Whether it is the provider's final refusal of a move left unknown.
     pub(crate) fn refused(&self) -> bool {
         self.refused
     }
@@ -568,6 +568,9 @@ impl Delivering<'_> {
                     bytes,
                 ) {
                     Ok(Counted::Succeeded { .. }) => Resolved::Done,
+                    // A refusal read as failed here holds only while nothing repeats a stuck resolution's move: a
+                    // repeat's refusal says nothing of the original (`segments::REFUSED_REPEAT`). Whoever adds a
+                    // repeat of these moves must change this first.
                     Ok(Counted::Failed)
                     | Ok(Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_))) => {
                         Resolved::Failed
