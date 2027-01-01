@@ -94,7 +94,7 @@ below. `T-032-05` makes the simulated ones runnable from outside; the order ones
 | `person_records.rs` | 2 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `person_records.rs` | 2 | internal | the 2 named below: Core's internals read or tampered with directly (the log, the disk, the registers or the engine): no transport equivalent; covered in-process |
 | `presence.rs` | 3 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
-| `private_nodes.rs` | 18 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
+| `private_nodes.rs` | 19 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `protocol_cutover.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `publishers_binding.rs` | 5 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
 | `publishers_record.rs` | 19 | sim | simulated providers, readers or faults, or a simulated clock, set up from outside (`T-032-05`) |
