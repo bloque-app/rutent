@@ -36,6 +36,7 @@ use rutent_prov::catalogue::Instant;
 use rutent_prov::egress::{
     DirectDialer, MappedDialer, MappedNames, NameMap, OpenedDestination, PrivateDestination,
     SystemResolver, ThreadedResolver, TlsConnector, metadata_address_covered_by,
+    overlaps_nat64_prefix,
 };
 use rutent_prov::module::children::Paths;
 use rutent_prov::module::lifecycle::{LifecycleRefusal, SegmentRecord, Staging};
@@ -120,7 +121,7 @@ pub fn egress_roots(settings: &settings::Platform) -> Result<Vec<u8>, PlatformRe
 ///
 /// Where the destination's settings are malformed: a provider that isn't an identifier, a host that isn't one exact
 /// name, port 0, no range, or a range that isn't a block; or where a range covers a listed metadata or platform address
-/// (`rutent_prov::egress::CLOUD_METADATA`).
+/// (`rutent_prov::egress::CLOUD_METADATA`) or overlaps a NAT64 prefix.
 pub fn private_destination(
     settings: &settings::Platform,
 ) -> Result<Option<OpenedDestination>, PlatformRefused> {
@@ -144,6 +145,9 @@ pub fn private_destination(
         return Err(refused(&format!(
             "a range covers a listed address, {address}"
         )));
+    }
+    if ranges.iter().any(overlaps_nat64_prefix) {
+        return Err(refused("a range overlaps a NAT64 prefix"));
     }
     let destination =
         PrivateDestination::new(provider, setting.program.clone(), host, port, ranges)

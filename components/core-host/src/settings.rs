@@ -409,7 +409,8 @@ pub struct PrivateDestination {
     /// The address blocks every address the name resolves to must fall inside, `address/prefix length`. Loopback,
     /// link-local and the listed metadata and platform addresses (`rutent_prov::egress::CLOUD_METADATA`) are never
     /// reached, whatever a block covers, and a block that covers a listed address, `0.0.0.0/0` and `::/0` among them,
-    /// refuses the host's start.
+    /// refuses the host's start. So does a block that overlaps a NAT64 prefix (`64:ff9b::/96`, `64:ff9b:1::/48`),
+    /// where no connect is ever allowed.
     pub ranges: Vec<String>,
     /// The PEM file of the certificate authorities its peer must chain to: this destination's alone, trusted for no
     /// other. Missing or empty, the destination doesn't open.
