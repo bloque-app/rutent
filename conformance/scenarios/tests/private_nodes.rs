@@ -1597,7 +1597,7 @@ fn private_rail_deposit_stuck_unread_settles_once_read_and_nothing_is_decided() 
 
     core.clock.advance(86_400);
     core.tick();
-    let part = id("p1");
+    let part = core.first_part(&order).expect("a started order");
     assert!(core.is_stuck(&order, &part));
     assert_eq!(told(&core), [RailNotTied::NoMatchingTransfer]);
     core.clock.advance(86_400);

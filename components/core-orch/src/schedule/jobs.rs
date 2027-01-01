@@ -2235,7 +2235,10 @@ mod tests {
             self.0.push(entry.entry().clone());
             Ok(serde_json::from_value(serde_json::json!({
                 "log": "log-1", "index": self.0.len() - 1,
-                "entry": { "algorithm": "sha-256", "value": format!("{:064x}", self.0.len() - 1) },
+                "entry": { "algorithm": "sha-256", "value": rutent_prov::module::wire::sha256(
+                    &rutent_contracts::provider_role::to_canonical(entry.entry())
+                        .expect("canonical bytes"),
+                ) },
             }))
             .expect("a receipt"))
         }
@@ -2548,7 +2551,7 @@ mod tests {
             then("rec-bound", serde_json::json!({ "kind": "provider_bound" })),
             then(
                 "rec-settled",
-                serde_json::json!({ "kind": "segment_settled", "evidence": ["ev-1"] }),
+                serde_json::json!({ "kind": "segment_settled", "evidence": "ev-1" }),
             ),
         ];
         let rutent_contracts::state_machine::Observed::RouteChosen { parts, .. } =
@@ -2593,7 +2596,7 @@ mod tests {
         );
         let watched = Jobs::new(&mut deployment).watch();
         assert!(
-            matches!(&watched[0].found, Err(why) if why.contains("declared stuck")),
+            matches!(&watched[0].found, Err(why) if why.contains("declared stuck on")),
             "{watched:?}"
         );
         assert!(
