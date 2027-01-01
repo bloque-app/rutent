@@ -5965,3 +5965,31 @@ fn copies_signed_again_add_one_entry_beside_the_first() {
         .count();
     assert_eq!(kept, 2);
 }
+
+/// A confirmation that verifies a statement holds the `failed` for good: its key retired before any round, a second
+/// confirmation is refused too.
+// verifies: REQ-AUD-2, REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_statement_a_confirmation_verified_holds_a_failed_after_its_key_is_retired() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let key = core.other_statements_key(0);
+    let first = signed_now(&core, &good, &key);
+    // It arrives before Core lists its key, and neither a round nor a copy comes after.
+    core.late_delivery(&order, &deposit, &first).expect("kept");
+    core.catalogue_takes_statements_key(OUT_UNTRACKED, 0)
+        .expect("listed");
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+    confirm.core.clock.advance(10);
+    confirm
+        .core
+        .take_statements_key(OUT_UNTRACKED, 1)
+        .expect("listed");
+    confirm.core.clock.advance(10);
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+}
