@@ -2557,6 +2557,32 @@ impl Core {
         self.receive_advertisement(&bytes, &spec)
     }
 
+    /// The catalogue alone takes the advertisement listing the `nth` of the other keys, and the log doesn't yet: a
+    /// stand-in for Core verifying a statement the log takes unverified. Answers the advertisement, which
+    /// [`Core::append_advertisement`] gives the log.
+    ///
+    /// # Errors
+    ///
+    /// Where the catalogue refuses it.
+    pub fn catalogue_takes_statements_key(
+        &mut self,
+        provider: &str,
+        nth: usize,
+    ) -> Result<Vec<u8>, AssemblyError> {
+        let made_at = self
+            .clock
+            .instant()
+            .rfc3339()
+            .ok_or_else(|| AssemblyError::Listing("the clock reads no time".to_owned()))?;
+        let (bytes, _) = self
+            .fleet
+            .advertisement_with_statements_key(provider, &made_at, nth);
+        self.catalogue
+            .join(&bytes, self.clock.instant())
+            .map_err(|e| AssemblyError::Listing(format!("{e:?}")))?;
+        Ok(bytes)
+    }
+
     /// [`Core::retire_statements_key`], listing the `nth` of the other keys.
     ///
     /// # Errors

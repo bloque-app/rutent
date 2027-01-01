@@ -5664,3 +5664,257 @@ fn a_report_naming_the_earlier_entry_of_a_statement_is_confirmed() {
     core.clock.advance(10);
     confirmed_done(to_confirm(core, &order, &deposit, &report, Resolved::Done));
 }
+
+// ---- A spent statement, a declined report, another shape -------------------------------------------------------------------
+
+/// Core verifies the provider's `succeeded` while the log takes it unverified, and stating it again once doesn't help.
+/// A copy that the log does verify, arriving after, is kept beside it: it holds a `failed` after a restart and the
+/// key's retiring.
+// verifies: REQ-AUD-2, REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_copy_arriving_after_the_attempt_is_spent_is_kept_beside_and_holds_a_failed() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let key = core.other_statements_key(0);
+    let first = signed_now(&core, &good, &key);
+    core.late_delivery(&order, &deposit, &first).expect("kept");
+    core.clock.advance(10);
+    let advertisement = core
+        .catalogue_takes_statements_key(OUT_UNTRACKED, 0)
+        .expect("listed");
+    core.clock.advance(10);
+    // The round states it again, and the log takes it unverified once more.
+    core.tick();
+    core.append_advertisement(&advertisement).expect("taken");
+    core.clock.advance(10);
+    let second = signed_now(&core, &good, &key);
+    core.late_delivery(&order, &deposit, &second).expect("kept");
+    core.clock.advance(10);
+    core.take_statements_key(OUT_UNTRACKED, 1).expect("listed");
+    core = reopened_untracked(core);
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+}
+
+/// A report of the deposit resting on `word`, made while the log could not take it again under a key accepted since.
+fn reported_on_the_earlier_entry(
+    word: fn(&mut Core, &Id, &Id, &ed25519_dalek::SigningKey) -> Vec<u8>,
+) -> (Core, Id, Id, Vec<u8>, rutent_core_orch::schedule::Reported) {
+    use rutent_contracts::provider_role::RESULT_SHAPE;
+    let (mut core, order, deposit) =
+        carried_out_again(ran_unanswered(), Behaviour::act(Act::RefuseLifting));
+    core.clock.advance(2 * kit::DECLARED + 5);
+    core.tick();
+    let key = core.other_statements_key(0);
+    let bytes = word(&mut core, &order, &deposit, &key);
+    let earlier = core.late_delivery(&order, &deposit, &bytes).expect("kept");
+    core.take_statements_key(OUT_UNTRACKED, 0).expect("listed");
+    core.clock.advance(10);
+    core.refuse_log_appends(RESULT_SHAPE, 1_000);
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, 1);
+    let report = reported_once(&mut core, &deposit);
+    assert_eq!(report.statement, earlier);
+    core.refuse_log_appends(RESULT_SHAPE, 0);
+    (core, order, deposit, bytes, report)
+}
+
+/// A report declined before its statement was stated again is not made again on the new entry.
+// verifies: REQ-AUD-2, REQ-AUZ-1, REQ-AUZ-4
+#[test]
+fn a_declined_report_is_not_made_again_once_its_statement_is_stated_again() {
+    use rutent_core_orch::stuck::{Moved, Resolved};
+    let (mut core, order, deposit, _, report) = reported_on_the_earlier_entry(settled_signed);
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    core.registers()
+        .permit(&bob, rutent_core_authz::roles::Permission::DeclineOutcome);
+    let other = by_maker(&mut core, &order, &deposit, IN);
+    let declined = core
+        .decline_reported_outcome(
+            &order,
+            &deposit,
+            &bob,
+            rutent_core_orch::schedule::ReportNamed {
+                outcome: Resolved::Done,
+                version: report.taken.clone().expect("taken"),
+                evidence: &report.statement,
+            },
+            &other,
+        )
+        .expect("fed");
+    assert!(
+        matches!(declined, Ok(Moved::Declined { .. })),
+        "{declined:?}"
+    );
+    core.clock.advance(10);
+    let again: Vec<_> = core
+        .tick()
+        .reported
+        .into_iter()
+        .filter(|r| r.taken.is_ok() && r.unknown.segment == deposit)
+        .collect();
+    assert!(again.is_empty(), "declined already: {again:?}");
+}
+
+/// The provider's settled answer saying instead that it failed, signed with `key`.
+fn failed_signed(
+    core: &mut Core,
+    order: &Id,
+    deposit: &Id,
+    key: &ed25519_dalek::SigningKey,
+) -> Vec<u8> {
+    let mut word: serde_json::Value =
+        serde_json::from_slice(&settled_signed(core, order, deposit, key)).expect("JSON");
+    let evidence = word["statement"]["outcome"]["evidence"].clone();
+    word["statement"]["outcome"] = serde_json::json!({ "status": "failed", "evidence": evidence });
+    rutent_conformance::signing::sign_value(&mut word, key);
+    serde_json::to_vec(&word).unwrap()
+}
+
+/// Nobody confirms a `failed` on the report's own statement, handed in once it is kept under another entry than the
+/// report names.
+// verifies: REQ-AUZ-4, INV-4
+#[test]
+fn a_failed_is_not_confirmed_on_the_reports_own_statement_under_its_other_entry() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, own, report) = reported_on_the_earlier_entry(failed_signed);
+    core.clock.advance(10);
+    core.tick();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    failed_stays_unconfirmed(&mut confirm, &own);
+}
+
+/// The ramp's answer to Core's status question, its result under the operation's shape.
+fn under_the_operation_shape(world: &rutent_scenarios::sim::SimWorld, bytes: Vec<u8>) -> Vec<u8> {
+    nested_changed(world, bytes, QUICK, |r| {
+        r["shape"] = rutent_contracts::provider_role::OPERATION_SHAPE.into();
+    })
+}
+
+/// A status answer whose result says it settled under another shape settles nothing by itself and is no `done` to
+/// report; it stands against the `failed` the ramp said before it, after a restart too.
+// verifies: REQ-ORD-1, REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_status_answer_under_another_shape_stands_against_failed_and_settles_nothing() {
+    let Failed {
+        mut core,
+        order,
+        ramp,
+        ..
+    } = ramp_unknown_then_answering("req-other-shape", Behaviour::act(Act::Unknown));
+    core.faults.status_answer = Some(saying_failed);
+    let failed = asked_again(&mut core, &ramp);
+    assert!(failed.kept.is_some(), "{failed:?}");
+    core.faults.status_answer = Some(under_the_operation_shape);
+    let other = asked_again(&mut core, &ramp);
+    assert!(other.kept.is_some(), "{other:?}");
+    assert_eq!(other.settled, None, "{other:?}");
+    assert!(core.is_unknown(&order, &ramp), "{other:?}");
+    assert_eq!(settled_inputs(&core, &ramp), 0);
+    core.faults.status_answer = None;
+    let given = execution_support::given(&[IN, EXCHANGE, QUICK, OUT]);
+    let mut core = Scenario::new("execution", "AC-5", given).restart(core, 1, &mut Reference);
+    core.set_status_cadence(QUICK, u64::MAX);
+    core.clock.advance(2 * kit::DECLARED + 5);
+    let round = core.tick();
+    assert!(
+        round.reported.iter().all(|r| r.taken.is_err()),
+        "{:?}",
+        round.reported
+    );
+    assert!(core.is_unknown(&order, &ramp), "nothing closes it");
+}
+
+/// Another maker's statement that reads as a result under another shape is not read back as one of the move's.
+// verifies: REQ-AUD-2, NFR-6, INV-4
+#[test]
+fn another_makers_statement_under_another_shape_is_not_read_back() {
+    let (mut core, order, deposit, _) = reported_failed_by_its_repeat();
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let mut word: serde_json::Value = serde_json::from_slice(&good).expect("JSON");
+    word["shape"] = rutent_contracts::provider_role::OPERATION_SHAPE.into();
+    word["maker"] = IN.into();
+    rutent_conformance::signing::sign_value(&mut word, &statements_key(IN));
+    let other = serde_json::to_vec(&word).unwrap();
+    core.late_delivery(&order, &deposit, &other).expect("kept");
+    let mut core = reopened_untracked(core);
+    use rutent_core_orch::schedule::Ports as _;
+    let read_back = core
+        .ports()
+        .reversals()
+        .kept_statement_receipts(&order, &deposit)
+        .iter()
+        .any(|(bytes, _)| *bytes == other.as_slice());
+    assert!(!read_back);
+}
+
+/// The provider's statement under another shape, its bytes unreadable on reopening, still holds a `failed`.
+// verifies: REQ-AUD-2, REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn an_unreadable_statement_of_the_provider_under_another_shape_holds_a_failed() {
+    use rutent_contracts::core_internal::Entry;
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let mut word: serde_json::Value = serde_json::from_slice(&good).expect("JSON");
+    word["shape"] = rutent_contracts::provider_role::OPERATION_SHAPE.into();
+    rutent_conformance::signing::sign_value(&mut word, &statements_key(OUT_UNTRACKED));
+    let other = serde_json::to_vec(&word).unwrap();
+    let kept = core.late_delivery(&order, &deposit, &other).expect("kept");
+    use rutent_core_orch::schedule::Ports as _;
+    let commitment = core
+        .ports()
+        .history()
+        .iter()
+        .find_map(|(receipt, entry)| match entry {
+            Entry::Stated(stated) if *receipt == kept => Some(stated.commitment.clone()),
+            _ => None,
+        })
+        .expect("stated");
+    core.unreadable_on_reopen(&commitment);
+    core = reopened_untracked(core);
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+}
+
+/// A statement dated ahead of the clock is not stated again until Core verifies it; once the clock passes it is, and
+/// holds a `failed` after a restart.
+// verifies: REQ-AUD-2, REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_statement_dated_ahead_is_stated_again_once_the_clock_passes_it() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let key = core.other_statements_key(0);
+    let mut word: serde_json::Value = serde_json::from_slice(&good).expect("JSON");
+    // Dated beyond the skew ahead of Core's clock.
+    let later = rutent_prov::catalogue::Instant(core.clock.instant().0 + 1_000);
+    word["made_at"] = later.rfc3339().expect("a time").into();
+    rutent_conformance::signing::sign_value(&mut word, &key);
+    let ahead = serde_json::to_vec(&word).unwrap();
+    core.late_delivery(&order, &deposit, &ahead).expect("kept");
+    core.take_statements_key(OUT_UNTRACKED, 0).expect("listed");
+    core.clock.advance(10);
+    core.tick();
+    core.clock.advance(1_200);
+    core.tick();
+    core.take_statements_key(OUT_UNTRACKED, 1).expect("listed");
+    core = reopened_untracked(core);
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+}

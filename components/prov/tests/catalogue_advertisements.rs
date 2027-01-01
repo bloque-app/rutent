@@ -1058,3 +1058,17 @@ fn segment_begun_before_a_cutover_resolves_the_same_whether_its_result_lands_bef
         Err(StatementRefusal::WrongContext)
     );
 }
+
+/// What verifies can change without anything being added: the count moves then too.
+// verifies: REQ-PRT-4
+#[test]
+fn the_revision_moves_when_a_cutover_date_is_replaced_or_the_skew_changes() {
+    let mut catalogue = Catalogue::default();
+    catalogue.set_cutover("1.0.0", "2026-12-01T00:00:00Z");
+    let first = catalogue.revision();
+    catalogue.set_cutover("1.0.0", "2027-01-01T00:00:00Z");
+    let replaced = catalogue.revision();
+    assert!(replaced > first, "{first} then {replaced}");
+    catalogue.set_clock_skew(0);
+    assert!(catalogue.revision() > replaced);
+}
