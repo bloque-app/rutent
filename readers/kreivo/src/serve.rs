@@ -424,16 +424,22 @@ fn serve_inner<N: Node>(
                                 Some(spec_version) => {
                                     let window = Chain::new(layout, spec_version, WINDOW, BUDGET);
                                     // Opened before `Checked`: no question waits on it.
-                                    chain = Some(with_block_log(&link, settings, &start, window));
-                                    node = Some(up);
-                                    let genesis = GenesisHash::new(expected.genesis_hash.clone())
-                                        .expect("a pinned genesis is canonical");
-                                    link.send(&FromReader::Checked {
-                                        identity: NetworkIdentity::GenesisHash {
-                                            hash: genesis.clone(),
-                                        },
-                                    })?;
-                                    Ok(genesis)
+                                    match with_block_log(&link, settings, &start, window) {
+                                        Err(label) => Err(label),
+                                        Ok(opened) => {
+                                            chain = Some(opened);
+                                            node = Some(up);
+                                            let genesis =
+                                                GenesisHash::new(expected.genesis_hash.clone())
+                                                    .expect("a pinned genesis is canonical");
+                                            link.send(&FromReader::Checked {
+                                                identity: NetworkIdentity::GenesisHash {
+                                                    hash: genesis.clone(),
+                                                },
+                                            })?;
+                                            Ok(genesis)
+                                        }
+                                    }
                                 }
                             },
                         }
@@ -525,11 +531,19 @@ fn serve_inner<N: Node>(
     Ok(())
 }
 
-/// `chain` over the log of blocks in the reader's directory: stopped where the directory is marked or the log stops it,
-/// and without a log, said in the reader's log, where it can't be opened.
-fn with_block_log(link: &Arc<Link>, settings: &Settings, start: &Start, mut chain: Chain) -> Chain {
+/// The label of a reader whose log of blocks the disk won't give.
+const LOG_UNAVAILABLE: &str = "log_unavailable";
+
+/// `chain` over the log of blocks in the reader's directory, stopped where the directory is marked or the log stops it.
+/// Where the disk won't give the log, `Err`: the reader doesn't start, and saves nothing over the top it sealed.
+fn with_block_log(
+    link: &Arc<Link>,
+    settings: &Settings,
+    start: &Start,
+    mut chain: Chain,
+) -> Result<Chain, &'static str> {
     let Some(dir) = settings.state_dir.as_deref() else {
-        return chain;
+        return Ok(chain);
     };
     let mark = Log::exists(dir)
         .then(|| state::log_mark(dir, &LinkSealer(link.clone())))
@@ -540,15 +554,15 @@ fn with_block_log(link: &Arc<Link>, settings: &Settings, start: &Start, mut chai
     } else {
         match Log::open(dir) {
             Ok(mut log) => {
-                for line in log.take_notes() {
-                    link.log(line);
-                }
                 if !log.trust(mark.as_ref()) && !log.is_empty() {
                     link.log(
                         "block log: found without a seal that holds its top: kept, and answered from only as the \
                          finalised head's chain reaches it"
                             .to_owned(),
                     );
+                }
+                for line in log.take_notes() {
+                    link.log(line);
                 }
                 let runs = log.runs();
                 link.log(match (runs.first(), runs.last()) {
@@ -562,6 +576,7 @@ fn with_block_log(link: &Arc<Link>, settings: &Settings, start: &Start, mut chai
                     Some(number) if log.is_empty() => {
                         if let Err(why) = log.set_floor(number) {
                             link.log(format!("block log: read_from_block not kept: {why}"));
+                            return Err(LOG_UNAVAILABLE);
                         }
                     }
                     Some(number) if log.floor() != Some(number) => link.log(format!(
@@ -579,14 +594,17 @@ fn with_block_log(link: &Arc<Link>, settings: &Settings, start: &Start, mut chai
                     chain.carry(mark);
                     chain.stop(label, &fault.to_string());
                 }
-                None => link.log(format!("block log: not used: {fault}")),
+                None => {
+                    link.log(format!("{LOG_UNAVAILABLE}: the log of blocks: {fault}"));
+                    return Err(LOG_UNAVAILABLE);
+                }
             },
         }
     }
     for line in chain.take_log() {
         link.log(line);
     }
-    chain
+    Ok(chain)
 }
 
 /// Says which relay root the reader started from, and how old the compiled checkpoint (the anchor) is now.

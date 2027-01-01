@@ -268,11 +268,16 @@ impl Chain {
             extrinsics: decoded.extrinsics,
             transfers: decoded.transfers,
         };
+        // A block that can't be kept is not read: the walk ends at it, and the next refresh reads it again.
         if let Some(Err(fault)) = self.blocks.as_mut().map(|log| log.append(&kept)) {
-            self.faulted(&fault);
-            if fault.label().is_some() {
-                return Err(fault.to_string());
+            if fault.label().is_none() {
+                return Err(format!("block {} not kept: {fault}", kept.number));
             }
+            self.faulted(&fault);
+            return Err(fault.to_string());
+        }
+        if let Some(log) = self.blocks.as_mut() {
+            self.log.extend(log.take_notes());
         }
         Ok(Taken {
             number: kept.number,
@@ -511,7 +516,10 @@ impl Chain {
             } => {
                 let transfers = match reported {
                     // A report is answered from every block held that has its transaction, however old.
-                    Some(r) => match self.of_transaction(&r.hash) {
+                    Some(r) => match match self.of_transaction(&r.hash) {
+                        Ok(held) => held,
+                        Err(why) => return Ok(unreadable(why)),
+                    } {
                         Some(transfers) => transfers,
                         // No block held has it. Where blocks are missing, it may be in one of them; where none is, it is
                         // not in what the reader holds.
@@ -560,16 +568,22 @@ impl Chain {
     }
 
     /// The transfers of the transaction `hash` in the blocks held, in the log or the window; `None` if no block held
-    /// has it.
-    fn of_transaction(&mut self, hash: &str) -> Option<Vec<Transfer>> {
+    /// has it. `Err` is the label where the log couldn't be read: nothing is said then.
+    fn of_transaction(&mut self, hash: &str) -> Result<Option<Vec<Transfer>>, &'static str> {
         match self.blocks.as_ref().map(|log| log.transaction(hash)) {
-            Some(Ok(Some(transfers))) => return Some(transfers),
-            Some(Err(why)) => self.log.push(format!("block log: not read: {why}")),
+            Some(Ok(Some(transfers))) => return Ok(Some(transfers)),
+            Some(Err(fault)) => return Err(self.unread(&fault)),
             _ => {}
         }
         let mut transfers = self.transfers();
         transfers.retain(|t| t.transaction == hash);
-        (!transfers.is_empty()).then_some(transfers)
+        Ok((!transfers.is_empty()).then_some(transfers))
+    }
+
+    /// Takes a fault met while answering, and gives the label to answer with.
+    fn unread(&mut self, fault: &Fault) -> &'static str {
+        self.faulted(fault);
+        fault.label().unwrap_or("history_unavailable")
     }
 
     /// Where the movement with this id stands: final if a block held has it, unknown if its block is held and has no
@@ -580,10 +594,7 @@ impl Chain {
         };
         let logged = match self.blocks.as_ref().map(|log| log.answerable(number)) {
             Some(Ok(held)) => held,
-            Some(Err(why)) => {
-                self.log.push(format!("block log: not read: {why}"));
-                None
-            }
+            Some(Err(fault)) => return unreadable(self.unread(&fault)),
             None => None,
         };
         let held = self

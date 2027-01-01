@@ -16,8 +16,9 @@
 //! held. So is a file of another format.
 //!
 //! **What is answered from.** A block is *joined* once it is known to be on the chain: read in this process, or reached
-//! by parent hashes from one that was. A log whose top the host's seal holds is joined whole at a start, but for the
-//! blocks the seal lists as not joined; any other is joined only as the walk from the finalised head meets it.
+//! by parent hashes from one that was. At a start the host's seal joins what was written up to the record it names, in
+//! files each starting where the one before ends, but for the blocks it lists as not joined. Anything else is joined
+//! only as the walk from the finalised head meets it.
 //!
 //! **What stops the reader.** A logged block that is not on the chain, or two records of one block that differ
 //! ([`Fault::label`]): the reader says so, marks its directory ([`Log::stop`]) and answers nothing until a person has
@@ -438,6 +439,17 @@ fn write_new(dir: &Path, name: &str, text: &str) -> io::Result<()> {
     sync_directory(dir)
 }
 
+/// A file of the log, as the chain between files sees it.
+struct Held {
+    sequence: u32,
+    /// The highest block in it.
+    highest: u64,
+    /// The digest its header starts from.
+    starts: Hash,
+    /// The digest of its last record, its header's if it has none.
+    ends: Hash,
+}
+
 /// Where a block's record is.
 #[derive(Clone, Copy)]
 struct At {
@@ -466,8 +478,8 @@ pub struct Log {
     by_transaction: BTreeSet<(u64, u64)>,
     /// The parent of the lowest block of each run, by that block's number.
     bottoms: HashMap<u64, Hash>,
-    /// The files read and written, oldest first, each with the highest block in it.
-    files: VecDeque<(u32, u64)>,
+    /// The files read and written, oldest first.
+    files: VecDeque<Held>,
     current: Option<Current>,
     next_sequence: u32,
     /// The digest of the last record.
@@ -525,8 +537,15 @@ impl Log {
         }
         sequences.sort_unstable();
         for (at, &sequence) in sequences.iter().enumerate() {
-            log.read_file(sequence, at + 1 == sequences.len())?;
-            log.next_sequence = sequence.saturating_add(1);
+            let newest = at + 1 == sequences.len();
+            // The newest file with its header unfinished is removed, and leaves its number free: a number skipped says
+            // a file was lost.
+            let unfinished =
+                newest && fs::metadata(dir.join(file_name(sequence)))?.len() < HEADER as u64;
+            log.read_file(sequence, newest)?;
+            if !unfinished {
+                log.next_sequence = sequence.saturating_add(1);
+            }
         }
         Ok(log)
     }
@@ -549,6 +568,7 @@ impl Log {
         }
         let mut tip: Hash = [0; 32];
         tip.copy_from_slice(&head[5..]);
+        let starts = tip;
         let mut records = Vec::new();
         let mut offset = HEADER;
         let mut cut = false;
@@ -579,7 +599,12 @@ impl Log {
             ));
         }
         file.seek(SeekFrom::Start(offset as u64))?;
-        self.files.push_back((sequence, 0));
+        self.files.push_back(Held {
+            sequence,
+            highest: 0,
+            starts,
+            ends: tip,
+        });
         let count = records.len() as u64;
         for (stored, at, stated) in records {
             match self.by_number.get(stored.number) {
@@ -657,28 +682,53 @@ impl Log {
         for hash in stored.transactions() {
             self.by_transaction.insert((start(&hash), n));
         }
-        if let Some((_, highest)) = self.files.back_mut() {
-            *highest = (*highest).max(n);
+        if let Some(held) = self.files.back_mut() {
+            held.highest = held.highest.max(n);
         }
     }
 
-    /// Takes the host's sealed record of the log's top. Where the log holds that record, every block but those it lists
-    /// as not joined is joined; else none is, and this answers `false`.
+    /// Takes the host's sealed record of the log's top. Where the log holds that record, it joins what was written up
+    /// to it, in the files that chain to it, but for the blocks it lists as not joined. Where the log doesn't, this
+    /// joins nothing and answers `false`.
     pub fn trust(&mut self, mark: Option<&Mark>) -> bool {
         let Some(mark) = mark else {
             return false;
         };
-        let held = self.by_number.get(mark.number).is_some_and(|at| {
+        let Some(sealed) = self.by_number.get(mark.number).filter(|at| {
             hex(&at.hash) == mark.hash
                 && self
-                    .digest_of(at)
+                    .digest_of(*at)
                     .is_ok_and(|digest| hex(&digest) == mark.digest)
-        });
-        if !held {
+        }) else {
             return false;
+        };
+        let Some(mut first) = self.files.iter().position(|f| f.sequence == sealed.file) else {
+            return false;
+        };
+        // Back while each file starts where the one before it ends: the seal covers nothing beyond a break.
+        while let (Some(below), Some(above)) = (
+            first.checked_sub(1).and_then(|b| self.files.get(b)),
+            self.files.get(first),
+        ) && below.sequence.checked_add(1) == Some(above.sequence)
+            && below.ends == above.starts
+        {
+            first -= 1;
+        }
+        let Some(lowest) = self.files.get(first) else {
+            return false;
+        };
+        let lowest = lowest.sequence;
+        if first > 0 {
+            self.notes.push(format!(
+                "block log: the chain of its files breaks before {}: the seal joins nothing older",
+                file_name(lowest)
+            ));
         }
         for (n, at) in self.by_number.entries_mut() {
-            if !at.joined && !mark.unjoined.iter().any(|&(a, b)| a <= n && n <= b) {
+            // In the order written: the file, then the place in it.
+            let sealed_then =
+                at.file >= lowest && (at.file, at.offset) <= (sealed.file, sealed.offset);
+            if !at.joined && sealed_then && !mark.unjoined.iter().any(|&(a, b)| a <= n && n <= b) {
                 at.joined = true;
                 self.unjoined -= 1;
             }
@@ -802,7 +852,10 @@ impl Log {
 
     fn stored(&self, number: u64, at: At) -> Result<Stored, Fault> {
         let (body, _) = self.body_and_digest(at)?;
-        Stored::decode(&mut &body[..]).map_err(|_| Fault::Conflict(number))
+        Stored::decode(&mut &body[..])
+            .ok()
+            .filter(|stored| stored.number == number && stored.hash == at.hash)
+            .ok_or(Fault::Conflict(number))
     }
 
     /// The block `number`, if held, joined or not.
@@ -906,8 +959,13 @@ impl Log {
             .ok_or_else(|| Fault::Io("the log has no file to append to".to_owned()))?;
         if let Err(e) = current.file.write_all(&bytes) {
             // A part written record would be a bad one once more were written after it.
-            current.file.set_len(current.length)?;
-            current.file.seek(SeekFrom::Start(current.length))?;
+            let cut = current
+                .file
+                .set_len(current.length)
+                .and_then(|()| current.file.seek(SeekFrom::Start(current.length)));
+            if cut.is_err() {
+                self.current = None;
+            }
             return Err(e.into());
         }
         let (sequence, offset) = (current.sequence, current.length as u32);
@@ -916,12 +974,23 @@ impl Log {
         self.tip = next;
         self.last = Some((n, stored.hash, next));
         self.unsynced = true;
+        if let Some(held) = self.files.back_mut() {
+            held.ends = next;
+        }
         self.index(&stored, sequence, offset, true);
         // Its parent is proven with it.
         if let Some(below) = n.checked_sub(1) {
             self.join(below);
         }
-        self.prune()
+        // The block is written: only a fault that stops the reader is this append's.
+        match self.prune() {
+            Err(fault) if fault.label().is_some() => Err(fault),
+            Err(fault) => {
+                self.notes.push(format!("block log: not pruned: {fault}"));
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
     }
 
     /// Syncs the file being appended to, and starts the next.
@@ -929,15 +998,26 @@ impl Log {
         self.sync()?;
         let sequence = self.next_sequence;
         let path = self.dir.join(file_name(sequence));
-        let mut file = private().create_new(true).open(path)?;
+        let mut file = private().create_new(true).open(&path)?;
         let mut head = MAGIC.to_vec();
         head.push(FORMAT);
         head.extend_from_slice(&self.tip);
-        file.write_all(&head)?;
-        file.sync_all()?;
-        sync_directory(&self.dir)?;
+        let written = file
+            .write_all(&head)
+            .and_then(|()| file.sync_all())
+            .and_then(|()| sync_directory(&self.dir));
+        if let Err(e) = written {
+            // Made again at the next append.
+            fs::remove_file(&path)?;
+            return Err(e.into());
+        }
         self.next_sequence = sequence.saturating_add(1);
-        self.files.push_back((sequence, 0));
+        self.files.push_back(Held {
+            sequence,
+            highest: 0,
+            starts: self.tip,
+            ends: self.tip,
+        });
         self.current = Some(Current {
             sequence,
             file,
@@ -953,7 +1033,9 @@ impl Log {
             .highest()
             .map_or(0, |top| (top.saturating_add(1)).saturating_sub(self.retain));
         while self.files.len() > 1
-            && let Some(&(sequence, highest)) = self.files.front()
+            && let Some(&Held {
+                sequence, highest, ..
+            }) = self.files.front()
             && highest < floor
         {
             let numbers: Vec<u64> = self
@@ -983,6 +1065,12 @@ impl Log {
             }
             fs::remove_file(self.dir.join(file_name(sequence)))?;
             self.files.pop_front();
+            // A floor that was set follows what is deleted for age: nothing below the lowest held is a gap then.
+            if let (Some(set), Some(lowest)) = (self.floor, self.by_number.first())
+                && lowest > set
+            {
+                self.set_floor(lowest)?;
+            }
         }
         Ok(())
     }

@@ -93,10 +93,15 @@ concern one is answered `history_unavailable`, and Core waits.
   reader answers every question with that label, says so every ten minutes, and `ReaderUnreadable` fires. Nobody
   restarts it or deletes its log: it is escalated for a person's decision. The mark that keeps it stopped is
   `blocks.stopped`; after that decision, the person moves it and the `blocks-*` files out of the directory.
+- **`log_unavailable`.** The disk won't give the log: the reader doesn't start, and `ReaderNotStarted` is raised.
+  Nothing is written over the sealed top. Restore the disk or the file it names, and restart it.
+- **A block that can't be written** is not read: it is read again at the next refresh, and while it lasts the answers
+  that need it are unreadable.
 - **A file set aside.** A record that fails its check, other than a last one cut short, or a format this version
   doesn't know, moves its file to a name ending in `.set-aside`, whole. Its blocks are answered as unread. Keep the file.
 - **The top and the seal.** The log's top is written into `state.json` with the hourly seal, not at a stop. After a
-  restart, blocks above the last sealed top are answered from only once the finalised head's chain reaches them.
+  restart, blocks written after the sealed one, or in files that no longer chain to it, are answered from only once the
+  finalised head's chain reaches them.
 - **`read_from_block`** (the host's `light_client` setting) names the block an empty log begins at; with a log that
   holds blocks it is not used. It does not make the reader read older blocks.
 - **Going back to an earlier reader version.** It starts from the same `state.json` and leaves the log files alone.
