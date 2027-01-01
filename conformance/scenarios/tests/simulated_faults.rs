@@ -5413,8 +5413,10 @@ fn a_done_naming_a_statement_not_kept_says_it_is_not_kept() {
     let bob = desk("desk-b", "bob");
     listed(&core, &bob, true);
     let by_in = by_maker(&mut core, &order, &deposit, IN);
-    // The first entry of the log is no statement of the move.
-    let another = core.log().entries()[0].0.clone();
+    // The settled answer's receipt, of an entry the log doesn't hold.
+    let mut another = receipt.clone();
+    another.entry.value = rutent_contracts::module_interface::DigestValue::new("0".repeat(64))
+        .expect("a digest's value");
     let named = rutent_core_orch::schedule::ReportNamed {
         outcome: Resolved::Done,
         version: report.taken.clone().expect("taken"),
