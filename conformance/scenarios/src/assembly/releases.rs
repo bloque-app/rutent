@@ -175,6 +175,8 @@ impl Core {
             &mut releases,
             &self.clock,
             &mut self.fresh,
+            &mut self.life.reversals,
+            &mut self.mover,
             &ReleaseAsked {
                 provider: &provider,
                 change,

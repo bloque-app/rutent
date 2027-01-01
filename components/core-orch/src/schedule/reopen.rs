@@ -425,6 +425,8 @@ pub fn reopen(
         arrivals: Some(&mut arrivals),
         segments: None,
         reversals: Some(&mut reversals),
+        // A reopened Core holds no statement waiting for the log.
+        mover: None,
         // The adapter took the confirmations before its start-up check (step 2), which refuses a light client's.
         readers: None,
         // A cadence taken earlier is the operator's: the deployment's own start-up check holds its timer to it.

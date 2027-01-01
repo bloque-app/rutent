@@ -941,6 +941,10 @@ impl Segments {
     /// it holds the action to what the platform holds, records the effect before it calls the platform, and records its
     /// result after, `done` where the platform took it (unrecorded on its side included) and `failed` where it
     /// refused. An effect is marked acted on only once the platform took it.
+    ///
+    /// Before a revocation or an acceptance, which can retire a key, the provider's statements still waiting for the
+    /// log are written ([`crate::pending::write`]), `reversals` and `mover` holding theirs: where the log can't take
+    /// one now, no effect is recorded. A release declared exploited is the exception: they go in after it.
     pub fn change_release(
         &mut self,
         log: &mut dyn Journal,
@@ -948,6 +952,8 @@ impl Segments {
         releases: &mut dyn Releases,
         clock: &dyn Clock,
         fresh: &mut dyn Fresh,
+        reversals: &mut crate::reversal::Reversals,
+        mover: &mut crate::stuck::Mover,
         asked: &ReleaseAsked<'_>,
     ) -> Result<Changed, ReleaseRefused> {
         let action = asked.change.action(asked.provider);
@@ -974,6 +980,17 @@ impl Segments {
             for (restriction, by) in restrictions(&history, asked.provider) {
                 let by = by.unwrap_or_else(|| request.caller.acts.clone());
                 retake_restriction(releases, &restriction, &by, clock)?;
+            }
+        }
+        if matches!(
+            asked.change,
+            ReleaseChange::Accept { .. } | ReleaseChange::Revoke { .. }
+        ) {
+            let provider = asked.provider.as_str();
+            for why in crate::pending::write(Some(provider), self, reversals, mover, log)? {
+                eprintln!(
+                    "rutent: a statement of {provider} waiting for the log is refused for good: {why:?}"
+                );
             }
         }
         let receipt = journal::append(

@@ -2031,6 +2031,7 @@ impl Core {
                 arrivals: Some(&mut self.arrivals),
                 segments: Some(&mut self.segments),
                 reversals: Some(&mut self.life.reversals),
+                mover: Some(&mut self.mover),
                 readers: Some(&mut self.readers),
                 // The scenarios call Core's schedule on Core's clock, with no timer to hold a cadence to (`T-030-04`).
                 tick_period_ms: None,
