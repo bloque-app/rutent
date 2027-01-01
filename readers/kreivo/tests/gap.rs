@@ -73,6 +73,8 @@ struct Source {
     sources: usize,
     /// Whether it answers at all.
     down: bool,
+    /// How long each set of calls made at once takes to come back.
+    latency: Duration,
 }
 
 impl Source {
@@ -86,6 +88,7 @@ impl Source {
             source: 0,
             sources: 1,
             down: false,
+            latency: Duration::ZERO,
         }
     }
 
@@ -152,6 +155,7 @@ impl Source {
 impl Archive for Source {
     fn request(&mut self, calls: &[Call]) -> Vec<Reply> {
         self.widest = self.widest.max(calls.len());
+        std::thread::sleep(self.latency);
         calls
             .iter()
             .map(|call| {
@@ -1156,4 +1160,28 @@ fn the_archive_over_the_link_gives_each_call_its_own_result_and_turns_to_another
         archive.request(&calls[..1])[0].result.is_err(),
         "a closed wire"
     );
+}
+
+/// Blocks a second the filler fills, with the real checks of each header, body and proof: against an archive that
+/// answers at once (the cost of the checks and the log) and one that takes 250 ms for the calls made at once. The
+/// synthetic blocks are small, so a real chain's bodies and proofs cost more to fetch and hash. Run with
+/// `cargo test --release --test gap -- --ignored --nocapture`.
+#[test]
+#[ignore = "a measurement, not a check"]
+fn measure_the_filling_rate() {
+    for (blocks, latency) in [(10_000, 0), (400, 250)] {
+        let (mut rig, mut archive) = gap(blocks);
+        archive.latency = Duration::from_millis(latency);
+        let began = Instant::now();
+        assert!(rig.run(&mut archive, 10_000));
+        let took = began.elapsed().as_secs_f64();
+        assert_eq!(rig.joined(1..=blocks).len() as u64, blocks);
+        println!(
+            "{blocks} blocks, {latency} ms a round: {took:.1} s, {:.1} blocks/s, {} header, {} proof, {} body calls",
+            (blocks - 2) as f64 / took,
+            archive.of("chain_getHeader"),
+            archive.of("state_getReadProof"),
+            archive.of("chain_getBlock"),
+        );
+    }
 }
