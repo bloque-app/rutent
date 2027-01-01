@@ -27,7 +27,8 @@ use rutent_contracts::module_interface::{
     widening,
 };
 use rutent_contracts::provider_role::{
-    Operation, RESULT_SHAPE, ResultBody, Signature, SignatureScheme, Statement, StatusQuery,
+    ConversionOutcome, Operation, RESULT_SHAPE, Refusal, ReserveMovementOutcome, ResultBody,
+    Signature, SignatureScheme, Statement, StatusQuery, TransferOutcome,
 };
 use serde_json::Value;
 
@@ -247,6 +248,57 @@ struct Carried {
     /// Whether its answer came late, after the platform handed the operation over and had none, and its taker hasn't
     /// said it kept it ([`Platform::late_answers`], [`Platform::late_kept`], `T-020-63`). Kept in the record.
     late: bool,
+    /// Where its answer is a refusal that lifts: when, in seconds of the world's clock, it is next asked about, the
+    /// time it states or a day after the answer, whichever is first. Kept in the record.
+    ask_after: Option<u64>,
+}
+
+/// The longest a refusal that lifts holds back the next question, whatever time it states.
+const LONGEST_WAIT: u64 = 86_400;
+
+/// A movement's result's refusal or unknown, where `answer` is one.
+fn outcome_of(answer: &Statement<ResultBody>) -> Option<(bool, Option<&Refusal>)> {
+    let (unknown, refused) = match &answer.statement {
+        ResultBody::Withdrawal(r) | ResultBody::Deposit(r) => match &r.outcome {
+            ReserveMovementOutcome::Unknown(_) => (true, None),
+            ReserveMovementOutcome::Refused(r) => (false, Some(&r.refusal)),
+            _ => (false, None),
+        },
+        ResultBody::Transfer(r) => match &r.outcome {
+            TransferOutcome::Unknown(_) => (true, None),
+            TransferOutcome::Refused(r) => (false, Some(&r.refusal)),
+            _ => (false, None),
+        },
+        ResultBody::Conversion(r) => match &r.outcome {
+            ConversionOutcome::Unknown(_) => (true, None),
+            ConversionOutcome::Refused(r) => (false, Some(&r.refusal)),
+            _ => (false, None),
+        },
+        _ => return None,
+    };
+    Some((unknown, refused))
+}
+
+/// Whether `answer` decides what became of a movement, so the operation is not carried out again: everything but
+/// `unknown` and a refusal that is not final.
+fn decides(answer: &Statement<ResultBody>) -> bool {
+    !matches!(
+        outcome_of(answer),
+        Some((true, _))
+            | Some((
+                _,
+                Some(Refusal::LiftsAtKnownTime(_) | Refusal::WaitsOnPerson(_))
+            ))
+    )
+}
+
+/// [`Carried::ask_after`] of `answer`, given at `now`.
+fn ask_after(answer: &Statement<ResultBody>, now: Option<u64>) -> Option<u64> {
+    let Some((_, Some(Refusal::LiftsAtKnownTime(lifts)))) = outcome_of(answer) else {
+        return None;
+    };
+    let ceiling = now?.saturating_add(LONGEST_WAIT);
+    Some(Stamp::parse(&lifts.lifts_at).map_or(ceiling, |at| at.secs.min(ceiling)))
 }
 
 impl Carried {
@@ -260,6 +312,7 @@ impl Carried {
             free_at: self.free_at,
             version: self.version.clone(),
             late: self.late,
+            ask_after: self.ask_after,
         }
     }
 }
@@ -616,7 +669,7 @@ pub struct Platform<W: World> {
     /// name for a call a module made into it. A second one in a scope is a repeat, whatever its kind (`INV-8`,
     /// `REQ-CAT-10`, `T-013-09`). Kept in the platform's record too (`T-013-10`).
     carried: BTreeMap<String, BTreeMap<String, Carried>>,
-    /// Whether the operation being handled is Core's repeat of one that had no answer ([`Platform::repeat_operation`]).
+    /// Whether the operation being handled is Core's repeat of one with no deciding answer ([`Platform::repeat_operation`]).
     repeating: bool,
     /// The callees' versions whose process ended during a top-level operation, started again at the platform's
     /// next call, after that operation's answer was handed back ([`Platform::restart_ended`]).
@@ -814,6 +867,7 @@ impl<W: World> Platform<W> {
                             free_at: None,
                             version: None,
                             late: false,
+                            ask_after: None,
                         });
                 }
             }
@@ -942,6 +996,7 @@ impl<W: World> Platform<W> {
                 free_at: carried.free_at,
                 version: carried.version,
                 late: carried.late,
+                ask_after: carried.ask_after,
             },
         );
     }
@@ -3518,6 +3573,7 @@ impl<W: World> Platform<W> {
         // Only an operation the version's process ran counts towards a staging: not one refused as not handled,
         // nor one that found its process gone.
         let key = (provider.to_owned(), version.clone());
+        let provider_key = provider.to_owned();
         let before = self.runs.get(&key).copied().unwrap_or_default();
         let handled = self.handle_on(provider, operation, declaration, version.clone());
         if self.runs.get(&key).copied().unwrap_or_default() > before {
@@ -3535,39 +3591,62 @@ impl<W: World> Platform<W> {
             // The module ran: whatever it came to, the operation was carried out (`T-013-09`). A first outcome
             // unknown is the case a repeat is least safe in.
             let mut kept = None;
+            // An answer that decided nothing, which this one takes the place of.
+            let mut replaced = None;
             if let Some((transaction, scope)) = repeat {
                 let answer = match &handled {
                     Handled::Answered(result) => Some(result.clone()),
                     Handled::Refused(_) => None,
                 };
                 let answer_held = answer.is_some();
-                let free_at = self.free_at(provider, &transaction);
+                let free_at = self.free_at(&provider_key, &transaction);
+                let now = self.world_secs();
+                let ask_after = answer.as_deref().and_then(|a| ask_after(a, now));
+                let again = self.repeating && scope == TOP_LEVEL && answer_held;
                 let carried = self.carried.entry(transaction.clone()).or_default();
-                // The first answer stays the record, whoever asks again.
-                if carried
-                    .get(&scope)
-                    .is_none_or(|first| first.answer.is_none())
-                {
+                // An answer that decides stays the record, whoever asks again; one that decides nothing gives way only
+                // to the answer to Core's repeat, and only once Core has kept it.
+                let takes_its_place = carried.get(&scope).is_none_or(|first| {
+                    first
+                        .answer
+                        .as_deref()
+                        .is_none_or(|a| again && !decides(a) && !first.late)
+                });
+                if takes_its_place {
                     let first = Carried {
-                        provider: provider.to_owned(),
+                        provider: provider_key.clone(),
                         operation: operation.clone(),
                         answer,
                         free_at,
                         version: Some(version.clone()),
                         late: late_mark(self.repeating, answer_held, &scope),
+                        ask_after,
                     };
                     kept = Some(Box::new(first.entry(&transaction, &scope)));
-                    carried.insert(scope, first);
+                    replaced = carried
+                        .insert(scope.clone(), first)
+                        .filter(|old| old.answer.is_some())
+                        .map(|old| (transaction, scope, old));
                 }
             }
             // A record that can't be written holds the operation as handed over with no answer, if it was one carried
             // out once: a restarted platform refuses its repeat, or runs it again where that's declared safe.
-            let _ = self.write(&Entry::Ran {
-                provider: provider.to_owned(),
+            let written = self.write(&Entry::Ran {
+                provider: provider_key,
                 version,
                 carried: kept,
                 answered: counted,
             });
+            // The answer that takes another's place is in the record before anyone is handed it.
+            if written.is_err()
+                && let Some((transaction, scope, old)) = replaced
+            {
+                self.carried
+                    .entry(transaction)
+                    .or_default()
+                    .insert(scope, old);
+                return Handled::Refused(PlatformRefusal::Unavailable);
+            }
         } else if written_ahead && let Some((transaction, scope)) = repeat {
             // Nothing of it ran: the record lets it go, and the transaction is free, as it was. One that can't be
             // written keeps it carried out with no answer, which fails closed.
@@ -3619,28 +3698,45 @@ impl<W: World> Platform<W> {
         if scope != TOP_LEVEL {
             return None;
         }
-        first.answer.clone().map(Handled::Answered)
+        // Core's own repeat runs the module again over an answer that decides nothing.
+        first
+            .answer
+            .clone()
+            .filter(|answer| !self.repeating || decides(answer))
+            .map(Handled::Answered)
     }
 
-    /// Carries out again the operation the platform handed over under `transaction` to `provider` and got no answer to,
-    /// as [`Platform::handle`] does a repeat, where the provider declares a repeat safe (`REQ-CAT-10`, `AC-5`,
-    /// `T-020-63`). It is the move's first carrying-out where the first run was ended before it took effect, so Core
+    /// Carries out again the operation the platform handed over under `transaction` to `provider` and holds no deciding
+    /// answer to, where the provider declares a repeat safe (`REQ-CAT-10`, `AC-5`, `T-020-63`): none at all, `unknown`,
+    /// or a refusal that is not final. [`Platform::handle`] answers such a repeat from the record; only this runs the
+    /// module again. It is the move's first carrying-out where the first run was ended before it took effect, so Core
     /// takes it only as a decided effect lets it (`Modules::repeat_operation`), on its provider's status cadence. The
     /// answer, where there is one, is held as late in the same record entry that holds the answer, so a stop between
-    /// the two loses neither: [`Platform::late_answers`] hands it over until [`Platform::late_kept`]. The run counts
-    /// for nothing towards a staging (`T-013-11`): it is Core's retry, not traffic. Refused as `DuplicateTransaction`,
-    /// the module not run, where the platform holds no unanswered operation of that provider's under the transaction.
+    /// the two loses neither: [`Platform::late_answers`] hands it over until [`Platform::late_kept`], and until then the
+    /// module is not run again, refused as `Unavailable`; so too before the time a lifting refusal states, a day at
+    /// most. The run counts for nothing towards a staging (`T-013-11`): it is Core's retry, not traffic. Refused as
+    /// `DuplicateTransaction`, the module not run, where the platform holds no such operation of that provider's under
+    /// the transaction.
     pub fn repeat_operation(&mut self, provider: &str, transaction: &str) -> Handled {
         self.restart_ended();
         self.free_spent();
+        let now = self.world_secs();
         let Some(first) = self
             .carried
             .get(transaction)
             .and_then(|scopes| scopes.get(TOP_LEVEL))
-            .filter(|first| first.provider == provider && first.answer.is_none())
+            .filter(|first| {
+                first.provider == provider && !first.answer.as_deref().is_some_and(decides)
+            })
         else {
             return Handled::Refused(PlatformRefusal::DuplicateTransaction);
         };
+        let too_soon = first
+            .ask_after
+            .is_some_and(|at| now.is_none_or(|now| now < at));
+        if first.answer.is_some() && (first.late || too_soon) {
+            return Handled::Refused(PlatformRefusal::Unavailable);
+        }
         let operation = first.operation.clone();
         self.repeating = true;
         let handled = self.handle(provider, &operation);
@@ -4163,6 +4259,7 @@ mod tests {
                     free_at: None,
                     version: None,
                     late: false,
+                    ask_after: None,
                 },
             );
         }
