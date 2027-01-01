@@ -243,21 +243,20 @@ impl Run {
         self.carry_out(action, GRANTED_AT);
         let bytes = advertised(name);
         let envelope: Value = serde_json::from_slice(&bytes).unwrap();
-        let made_at = envelope["made_at"].as_str().unwrap();
-        let _ = made_at;
-        // Received a second after it was made.
+        // The log's own receive takes no advertisement: its entry is appended as Core's listing states it.
         self.set_now(ADVERTISED_RECEIVED_AT);
-        let received_at = Timestamp::new(ADVERTISED_RECEIVED_AT).unwrap();
-        self.statements
-            .receive(&Presented {
-                bytes,
-                maker: provider(name),
-                presented_by: provider(name),
-                received_at,
-                order: None,
-                segment: None,
-            })
-            .unwrap();
+        let kept = self.keeper.keep(&bytes).unwrap();
+        self.append_json(json!({
+            "kind": "stated",
+            "attribution": {"signature": "unverified", "claimed_by": provider(name)},
+            "what": {"statement": envelope["shape"]},
+            "when": {"at": envelope["made_at"], "source": "party_stated"},
+            "received_at": ADVERTISED_RECEIVED_AT,
+            "outcome": {"status": "stated"},
+            "signed_with": {"scheme": "ed25519", "key": envelope["signature"]["key"]},
+            "commitment": kept.commitment,
+        }))
+        .unwrap();
         self.set_now(RECEIVED_AT);
     }
 
@@ -857,4 +856,19 @@ fn unproven_holds_the_deployment_and_the_transaction_the_append_does() {
     let places: Vec<u64> = found.found.iter().map(|(r, _)| r.index.get()).collect();
     assert_eq!(places, vec![before, before + 1, before + 2], "{found:?}");
     assert!(found.unread.is_empty());
+}
+
+/// An advertisement is stated by Core's listing alone: handed to the log's receive, it is refused and nothing is
+/// appended.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn the_logs_receive_refuses_the_advertisements_shape() {
+    let mut run = Run::new();
+    let before = run.entries().len();
+    let received = run.present(&advertised("acme"), &provider("acme"), &provider("acme"));
+    assert!(
+        matches!(received, Err(AppendFailure::Refused(_))),
+        "{received:?}"
+    );
+    assert_eq!(run.entries().len(), before);
 }

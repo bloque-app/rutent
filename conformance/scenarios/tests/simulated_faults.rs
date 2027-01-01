@@ -6164,3 +6164,77 @@ fn a_done_is_not_confirmed_on_the_receipt_of_another_moves_statement() {
         "nothing closes it"
     );
 }
+
+/// How many entries of the advertisement's shape the log holds, and the advertisement its register accepted last from
+/// `provider`.
+fn advertisements_on_the_log(
+    core: &Core,
+    provider: &str,
+) -> (usize, Option<rutent_contracts::module_interface::Digest>) {
+    use rutent_contracts::provider_role::ADVERTISEMENT_SHAPE;
+    let stated = core
+        .log()
+        .entries()
+        .iter()
+        .filter(|(_, e)| {
+            matches!(e, rutent_contracts::core_internal::Entry::Stated(s)
+                if s.what.statement.as_str() == ADVERTISEMENT_SHAPE)
+        })
+        .count();
+    let accepted = core
+        .log()
+        .accepted_advertisement(provider)
+        .map(|a| a.commitment);
+    (stated, accepted)
+}
+
+/// The status answer under the advertisement's shape, signed again by the provider asked.
+fn advertisement_shaped_answer(world: &rutent_scenarios::sim::SimWorld, bytes: Vec<u8>) -> Vec<u8> {
+    let mut answer: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON");
+    answer["shape"] = rutent_contracts::provider_role::ADVERTISEMENT_SHAPE.into();
+    assert!(world.sign_as(QUICK, &mut answer));
+    serde_json::to_vec(&answer).expect("JSON")
+}
+
+/// A provider that answers under the advertisement's shape has said nothing: the move stays unknown, no entry of the
+/// shape reaches the log, and its next answer is taken.
+// verifies: REQ-AUD-2, REQ-ORD-1, INV-4
+#[test]
+fn an_answer_of_the_advertisements_shape_is_unknown_and_reaches_no_log() {
+    let Failed {
+        mut core,
+        order,
+        ramp,
+        ..
+    } = ramp_unknown_then_answering("req-advertisement-shaped", Behaviour::act(Act::Unknown));
+    let before = advertisements_on_the_log(&core, QUICK);
+    core.faults.status_answer = Some(advertisement_shaped_answer);
+    asked_again(&mut core, &ramp);
+    assert!(core.is_unknown(&order, &ramp), "it says nothing");
+    assert_eq!(advertisements_on_the_log(&core, QUICK), before);
+    core.faults.status_answer = None;
+    let good = asked_again(&mut core, &ramp);
+    assert!(
+        !core.is_unknown(&order, &ramp),
+        "the answer after it: {good:?}"
+    );
+}
+
+/// A statement handed in under the advertisement's shape is refused and reaches no log; the result handed in after it
+/// is taken.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_handed_in_statement_of_the_advertisements_shape_is_refused_and_reaches_no_log() {
+    let (mut core, order, deposit, _) = unknown_at(3);
+    let before = advertisements_on_the_log(&core, OUT_UNTRACKED);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let mut word: serde_json::Value = serde_json::from_slice(&good).expect("JSON");
+    word["shape"] = rutent_contracts::provider_role::ADVERTISEMENT_SHAPE.into();
+    rutent_conformance::signing::sign_value(&mut word, &statements_key(OUT_UNTRACKED));
+    let word = serde_json::to_vec(&word).expect("JSON");
+    let taken = core.late_delivery(&order, &deposit, &word);
+    assert!(taken.is_err(), "{taken:?}");
+    assert_eq!(advertisements_on_the_log(&core, OUT_UNTRACKED), before);
+    core.late_delivery(&order, &deposit, &good)
+        .expect("the result after it");
+}

@@ -5703,3 +5703,26 @@ fn a_built_refiling_is_reused_only_by_the_filer_it_was_built_for() {
     assert_eq!(v.who, operator());
     assert_admitted(&env);
 }
+
+/// A notice under the advertisement's shape, signed by the reserve's own statements key, is taken for nothing and no
+/// entry of that shape reaches the log.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_notice_of_the_advertisements_shape_reaches_no_log() {
+    let mut env = crate::env();
+    let mut providers = Reserve::new(&env);
+    let mut arrivals = Arrivals::new();
+    let mut open = Open::default();
+    let report = reported(Credit::new(1000, 0).notice_as(
+        rutent_contracts::provider_role::ADVERTISEMENT_SHAPE,
+        RESERVE,
+        START,
+    ));
+    let taken = arrive(&mut env, &mut providers, &mut arrivals, &mut open, &report);
+    assert!(taken.is_err(), "{taken:?}");
+    assert!(
+        entries(&env).iter().all(|e| !matches!(e, Entry::Stated(s)
+            if s.what.statement.as_str() == rutent_contracts::provider_role::ADVERTISEMENT_SHAPE)),
+        "no entry of the shape"
+    );
+}
