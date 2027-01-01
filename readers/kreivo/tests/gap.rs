@@ -892,37 +892,16 @@ fn upgraded(differ_at: u64) -> (Rig, Source) {
 
 // verifies: DEC-28
 #[test]
-fn a_difference_at_an_upgrade_block_is_a_replacement_record_and_the_reader_goes_on() {
+fn a_difference_at_an_upgrade_block_stops_the_reader_like_any_other() {
     let (mut rig, mut archive) = upgraded(4);
-    let first = std::fs::read(rig.dir.0.join("blocks-00000000.log")).unwrap();
-    assert!(rig.run(&mut archive, 100), "no stop");
-    let notes = rig.filler.take_notes();
-    assert!(
-        notes
-            .iter()
-            .any(|n| n.contains("block 4") && n.contains("upgrade")),
-        "{notes:?}"
-    );
-    assert_eq!(rig.joined(1..=6).len(), 6);
-    assert_eq!(rig.block(4), Some(logged(&archive.chain, 4)));
-    // Only a new file of the second format holds the replacement.
+    let stopped = (0..50).find_map(|_| match rig.step(&mut archive) {
+        Step::Stopped(fault) => Some(fault),
+        _ => None,
+    });
     assert_eq!(
-        std::fs::read(rig.dir.0.join("blocks-00000000.log")).unwrap(),
-        first
+        stopped.as_ref().and_then(Fault::label),
+        Some("log_conflict")
     );
-    let second = std::fs::read(rig.dir.0.join("blocks-00000001.log")).unwrap();
-    assert_eq!(&second[..5], b"RKBL\x02");
-    // It is the one taken on load, and appends go on in the first format.
-    rig.log.lock().unwrap().sync().unwrap();
-    rig.restart();
-    assert_eq!(
-        rig.log.lock().unwrap().block(4).unwrap(),
-        Some(logged(&archive.chain, 4))
-    );
-    let bigger = Chain::with(8, usual, |n| if n <= 4 { PREVIOUS } else { SPEC }, |_| 0);
-    rig.hold(&bigger, [7, 8]);
-    let third = std::fs::read(rig.dir.0.join("blocks-00000002.log")).unwrap();
-    assert_eq!(&third[..5], b"RKBL\x01");
 }
 
 // verifies: DEC-28
@@ -1048,7 +1027,7 @@ fn the_block_that_applies_an_upgrade_is_decoded_with_the_runtime_that_ran_it() {
 
 // verifies: DEC-28
 #[test]
-fn a_difference_at_an_upgrade_block_the_walk_reads_again_is_a_replacement_too() {
+fn a_difference_at_an_upgrade_block_the_walk_reads_again_stops_the_reader() {
     let lru = |n| if n <= 4 { PREVIOUS } else { SPEC };
     let chain = Chain::with(6, usual, lru, |_| 0);
     let dir = Dir::new();
@@ -1068,13 +1047,8 @@ fn a_difference_at_an_upgrade_block_the_walk_reads_again_is_a_replacement_too() 
         .with_previous(layout(), PREVIOUS)
         .with_log(Log::open(&dir.0).unwrap());
     window.refresh(&mut Walk(chain, 6)).unwrap();
-    assert_eq!(window.stopped(), None);
-    drop(window);
-    let chain = Chain::with(6, usual, lru, |_| 0);
-    assert_eq!(
-        Log::open(&dir.0).unwrap().block(4).unwrap(),
-        Some(logged(&chain, 4))
-    );
+    let stopped = window.stopped().map(|(label, _)| label);
+    assert_eq!(stopped, Some("log_conflict"));
 }
 
 // A gap's answers.
