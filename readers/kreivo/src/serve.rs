@@ -557,7 +557,7 @@ fn with_block_log(
                 if !log.trust(mark.as_ref()) && !log.is_empty() {
                     link.log(
                         "block log: found without a seal that holds its top: kept, and answered from only as the \
-                         finalised head's chain reaches it"
+                         reader reads its blocks from the network again"
                             .to_owned(),
                     );
                 }

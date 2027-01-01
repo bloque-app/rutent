@@ -15,10 +15,11 @@
 //! other failure is not: the file is set aside whole under another name, never cut or deleted, and its blocks are not
 //! held. So is a file of another format.
 //!
-//! **What is answered from.** A block is *joined* once it is known to be on the chain: read in this process, or reached
-//! by parent hashes from one that was. At a start the host's seal joins what was written up to the record it names, in
+//! **What is answered from.** A block is *joined* once what its record holds is proven: read from the network by this
+//! process, or covered by the host's seal. At a start the host's seal joins what was written up to the record it names, in
 //! files each starting where the one before ends, but for the blocks it lists as not joined. Anything else is joined
-//! only as the walk from the finalised head meets it.
+//! only when it is read from the network again and reads the same; reading otherwise is a conflict. A block's hash
+//! chain joins nothing.
 //!
 //! **What stops the reader.** A logged block that is not on the chain, or two records of one block that differ
 //! ([`Fault::label`]): the reader says so, marks its directory ([`Log::stop`]) and answers nothing until a person has
@@ -756,20 +757,13 @@ impl Log {
         })
     }
 
-    /// Joins block `number` and, by their parent hashes, every block held below it without a gap.
-    pub fn join(&mut self, mut number: u64) {
-        while self.unjoined > 0 {
-            match self.by_number.get_mut(number) {
-                Some(at) if !at.joined => {
-                    at.joined = true;
-                    self.unjoined -= 1;
-                }
-                _ => break,
-            }
-            let Some(below) = number.checked_sub(1) else {
-                break;
-            };
-            number = below;
+    /// Joins block `number` alone: a parent's hash says which block is below it, not what that block's record holds.
+    fn join(&mut self, number: u64) {
+        if let Some(at) = self.by_number.get_mut(number)
+            && !at.joined
+        {
+            at.joined = true;
+            self.unjoined -= 1;
         }
     }
 
@@ -873,9 +867,14 @@ impl Log {
             .ok_or(Fault::Conflict(number))
     }
 
+    /// Whether block `number` is held and joined.
+    pub fn is_joined(&self, number: u64) -> bool {
+        self.by_number.get(number).is_some_and(|at| at.joined)
+    }
+
     /// The block `number`, if held and joined: what may be answered from.
     pub fn answerable(&self, number: u64) -> Result<Option<Logged>, Fault> {
-        if self.by_number.get(number).is_some_and(|at| at.joined) {
+        if self.is_joined(number) {
             self.block(number)
         } else {
             Ok(None)
@@ -982,10 +981,6 @@ impl Log {
             held.ends = next;
         }
         self.index(&stored, sequence, offset, true);
-        // Its parent is proven with it.
-        if let Some(below) = n.checked_sub(1) {
-            self.join(below);
-        }
         // The block is written: only a fault that stops the reader is this append's.
         match self.prune() {
             Err(fault) if fault.label().is_some() => Err(fault),

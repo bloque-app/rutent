@@ -793,7 +793,8 @@ fn a_last_record_cut_short_is_truncated_and_the_log_goes_on() {
     assert_eq!(tied(&reader.ask(report_of(signed(520)))), "520-1-1");
     assert_eq!(tied(&reader.ask(report_of(signed(301)))), "301-1-1");
     reader.stop();
-    assert_eq!(fetched(&chain).len(), 220, "nothing was read again");
+    // Blocks 501 to 520, written after the seal, are read again; what the seal covers is not.
+    assert_eq!(fetched(&chain).len(), 240);
 }
 
 // verifies: DEC-28

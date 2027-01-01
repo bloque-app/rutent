@@ -201,15 +201,16 @@ impl Chain {
         })
     }
 
-    /// Whether the log holds the block of this hash, which is block `number` if that is known.
+    /// Whether the log holds, joined, the block of this hash, which is block `number` if that is known.
     fn logged(&self, hash: &str, number: Option<u64>) -> bool {
-        self.blocks
-            .as_ref()
-            .is_some_and(|log| log.number_of(hash, number).is_some())
+        self.blocks.as_ref().is_some_and(|log| {
+            log.number_of(hash, number)
+                .is_some_and(|number| log.is_joined(number))
+        })
     }
 
-    /// The block at `hash`, which must be block `expected` if that is known: from the log if it holds it, else read
-    /// from the node, decoded and appended to the log.
+    /// The block at `hash`, which must be block `expected` if that is known: from the log if it holds it joined, else read
+    /// from the node, decoded and appended to the log, which compares it with a record it holds.
     fn take(
         &mut self,
         node: &mut impl Node,
@@ -223,15 +224,11 @@ impl Chain {
         };
         let held = self.blocks.as_ref().map(|log| {
             log.number_of(hash, expected)
-                .map_or(Ok(None), |number| log.block(number))
+                .map_or(Ok(None), |number| log.answerable(number))
         });
         match held {
             Some(Ok(Some(held))) => {
                 chained(held.number)?;
-                // The walk from the head reached it by parent hashes.
-                if let Some(log) = self.blocks.as_mut() {
-                    log.join(held.number);
-                }
                 return Ok(Taken {
                     number: held.number,
                     parent: held.parent,

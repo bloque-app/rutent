@@ -103,7 +103,8 @@ concern one is answered `history_unavailable`, and Core waits.
   directory and keep it; the reader notices at its next start.
 - **The top and the seal.** The log's top is written into `state.json` with the hourly seal, not at a stop. After a
   restart, blocks written after the sealed one, or in files that no longer chain to it, are answered from only once the
-  finalised head's chain reaches them.
+  reader has read them from the network again, which it does for the 200 below the finalised head. Until a later
+  version reads the gap, what came after the last seal and is more than 200 blocks back is not answered.
 - **`read_from_block`** (the host's `light_client` setting) names the block an empty log begins at; with a log that
   holds blocks it is not used. It does not make the reader read older blocks.
 - **Going back to an earlier reader version.** It starts from the same `state.json` and leaves the log files alone.
