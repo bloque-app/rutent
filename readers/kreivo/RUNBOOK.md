@@ -112,18 +112,36 @@ all unreadable.
   doesn't know, moves its file to a name ending in `.set-aside`, whole. Its blocks are answered as unread, and
   `history_unavailable` is the honest answer. Once 30 days have passed since it was set aside, move it out of the
   directory and keep it; the reader notices at its next start.
-- **The top and the seal.** The log's top is written into `state.json` with the hourly seal, not at a stop. After a
-  restart, blocks written after the sealed one, or in files that no longer chain to it, are answered from only once the
-  reader has read them from the network again, which it does for the 200 below the finalised head. Until a later
-  version reads the gap, what came after the last seal and is more than 200 blocks back is not answered.
+- **The top and the seal.** The log's top is written into `state.json` with the hourly seal and on the host's stop.
+  After a restart, blocks written after the sealed one, or in files that no longer chain to it, are answered from only
+  once the reader has read them from the network again: the 200 below the finalised head by itself, older ones only
+  where a history source is named (below). Without one, what came after the last seal and is more than 200 blocks back
+  is not answered.
 - **`read_from_block`** (the host's `light_client` setting) names the block an empty log begins at; with a log that
-  holds blocks it is not used. It does not make the reader read older blocks.
+  holds blocks it is not used. The blocks from it to the first read are a gap, filled only from a history source.
+- **Filling from history sources.** A `light_client` trust rule may name `history`, archive endpoints of the network.
+  The reader asks them, through the host, for the blocks it lacks or has not re-read, and believes none of it until it
+  has checked each header's hash, each body against its header and each block's events against its state root. An
+  endpoint is no quorum. The light client rule's `history_in_flight` (1 where not given, at most 8) bounds the requests
+  in flight, and the reader limit `history_calls_per_window` (3000 a minute) the calls; past it a call is refused, and
+  the reader retries. The reader slows to one request when a source is slow, and waits from 60 s up to 10 minutes after
+  every source has failed on a block. While the log lacks blocks it says `history gap open: blocks a..b, for T s` every
+  ten minutes, and after an hour answers a question about them `history_gap_long`. Pass one of a gap keeps
+  `gap-<top>.hashes` beside the log and removes it once filled; `gap.since` says since when a gap has been open. Both
+  may be deleted with the reader stopped: they are only progress.
+- **Alerting.** Core's `rutent_reader_last_unreadable_reason{network,reason}` carries the reason of the last unreadable
+  answer. A host is not given a history source without an alert rule on `history_gap_long`.
+- **Limits.** The host's egress layer takes no answer over 512 KiB, so a block whose body is larger is not filled, and
+  stays unread. A block of a runtime the reader has no layout of is not read, and the blocks above it in the same gap
+  wait on it.
 - **Going back to an earlier reader version.** It starts from the same `state.json` and leaves the log files alone.
-  Remove `read_from_block` from the host's settings first: an earlier version refuses a setting it doesn't know. Once
-  the earlier version has saved, `state.json` holds no top for the log, so on coming forward again no logged block is
-  taken on trust. The way out is the same as after any restart: what is not joined is answered again only once it has
-  been read from the network, which for now reaches the 200 blocks below the finalised head; until then a question
-  about it is answered as unreadable, and Core waits.
+  Remove `read_from_block`, `history_in_flight`, `history_calls_per_window` and the trust rule's `history` from the
+  host's settings first: an earlier version refuses a setting it doesn't know. It also sets aside a log file that
+  holds an upgrade block's replacement record, whose blocks it then answers as unread. Once the earlier version has
+  saved, `state.json` holds no top for the log, so on coming forward again no logged block is taken on trust. The way
+  out is the same as after any restart: what is not joined is answered again only once it has been read from the
+  network, which for now reaches the 200 blocks below the finalised head; until then a question about it is answered
+  as unreadable, and Core waits.
 
 ## What the reader does not read
 
