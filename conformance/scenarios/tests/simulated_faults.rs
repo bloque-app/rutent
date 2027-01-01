@@ -6167,6 +6167,45 @@ fn a_done_is_not_confirmed_on_the_receipt_of_another_moves_statement() {
     );
 }
 
+/// The log can take a key later than the catalogue: an advertisement whose write failed goes in afterwards, the
+/// catalogue unchanged. Both the copy and the one kept beside it came out unverified, and both were stated again in
+/// vain, before the log took the key. A copy arriving after is still kept as its own entry, which the log verifies.
+// verifies: REQ-AUD-2, REQ-AUZ-4, NFR-6, INV-4
+#[test]
+fn a_copy_arriving_after_the_log_takes_the_key_late_is_kept_beside_the_unverified() {
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let key = core.other_statements_key(0);
+    let advertisement = core
+        .catalogue_takes_statements_key(OUT_UNTRACKED, 0)
+        .expect("listed");
+    for _ in 0..2 {
+        core.clock.advance(10);
+        let copy = signed_now(&core, &good, &key);
+        core.late_delivery(&order, &deposit, &copy).expect("kept");
+    }
+    // Each is read from the log as unverified and stated again, in vain.
+    for _ in 0..2 {
+        core.clock.advance(1_200);
+        core.tick();
+    }
+    core.append_advertisement(&advertisement).expect("taken");
+    core.clock.advance(10);
+    let after = signed_now(&core, &good, &key);
+    core.late_delivery(&order, &deposit, &after).expect("kept");
+    core.clock.advance(10);
+    core.tick();
+    core.take_statements_key(OUT_UNTRACKED, 1).expect("listed");
+    core = reopened_untracked(core);
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+}
+
 /// How many entries of the advertisement's shape the log holds, and the advertisement its register accepted last from
 /// `provider`.
 fn advertisements_on_the_log(
