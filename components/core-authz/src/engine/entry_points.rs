@@ -160,6 +160,11 @@ pub(super) const CARRIES_OUT_NOTHING: &[(&str, &str, &str)] = &[
         "what the platform holds of a repeat's late answer, which it hands over and moves nothing by",
     ),
     (
+        "would_repeat",
+        "prov/src/module/platform.rs",
+        "a question before Core decides a repeat: it reads the record and the clock, and moves nothing",
+    ),
+    (
         "set_bounds",
         "prov/src/module/platform.rs",
         "a platform setting",
