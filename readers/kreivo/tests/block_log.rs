@@ -25,6 +25,7 @@ use rutent_reader_host::wire::{FromReader, HistoryResult, ToReader, read_frame, 
 use rutent_reader_kreivo::blocklog::{
     Class, Extrinsic, ExtrinsicKind, GapMark, Log, Logged, Mark, RETAIN,
 };
+use rutent_reader_kreivo::client::TIME_KEY;
 use rutent_reader_kreivo::events::Layout;
 use rutent_reader_kreivo::events::transaction_hash;
 use rutent_reader_kreivo::filler::{EVENTS_KEY, UPGRADE_KEY};
@@ -1563,6 +1564,15 @@ fn the_served_reader_decodes_a_block_of_the_previous_runtime_with_its_pinned_lay
 /// is the first one 136 ran. The fixtures are their `chain_getBlock` and `state_getReadProof` answers.
 const UPGRADE_BLOCK: u64 = 40_163_713;
 
+/// The time each of the upgrade's blocks has.
+fn upgrade_time(number: u64) -> u64 {
+    if number == UPGRADE_BLOCK {
+        1_793_086_878_000
+    } else {
+        1_793_086_884_000
+    }
+}
+
 fn bytes(value: &serde_json::Value) -> Vec<u8> {
     let digits = value.as_str().unwrap().strip_prefix("0x").unwrap();
     (0..digits.len())
@@ -1614,9 +1624,49 @@ fn real_block(number: u64) -> (Real, u32) {
                 .map(bytes)
                 .collect(),
             events: value(EVENTS_KEY).to_vec(),
+            // The proofs of these two hold no time: it is the one each body sets.
+            now: upgrade_time(number).to_le_bytes().to_vec(),
         }),
     };
     (real, ran)
+}
+
+// verifies: DEC-28
+#[test]
+fn the_real_proof_of_block_40163714s_time_verifies_and_is_what_its_body_sets() {
+    let file = |name: &str| -> serde_json::Value {
+        let path = format!(
+            "{}/tests/fixtures/kreivo-upgrade-40163713/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+    };
+    let (block, proof) = (file("block-40163714"), file("proof-timestamp-now-40163714"));
+    let root: [u8; 32] = bytes(&block["result"]["block"]["header"]["stateRoot"])
+        .try_into()
+        .unwrap();
+    let nodes: Vec<Vec<u8>> = proof["result"]["proof"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(bytes)
+        .collect();
+    let proven = decode_and_verify_proof(Config {
+        proof: nodes.encode(),
+    })
+    .unwrap();
+    let key = bytes(&serde_json::json!(TIME_KEY));
+    let (value, _) = proven.storage_value(&root, &key).unwrap().unwrap();
+    assert_eq!(value, 1_793_086_884_000u64.to_le_bytes());
+    let (real, _) = real_block(UPGRADE_BLOCK + 1);
+    assert_eq!(proof["result"]["at"], real.hash.as_str());
+    let body = &real.block.as_ref().unwrap().extrinsics;
+    assert_eq!(current_layout().time(value, body), Ok(1_793_086_884_000));
+    // The runtime before holds the time the same way, and its layout's load checks it.
+    let (before, _) = real_block(UPGRADE_BLOCK);
+    let body = &before.block.as_ref().unwrap().extrinsics;
+    let time = 1_793_086_878_000u64;
+    assert_eq!(previous_layout().time(&time.to_le_bytes(), body), Ok(time));
 }
 
 /// The chain up to `head`: the upgrade's blocks, above their parent, of which only the hash and the runtime are known.

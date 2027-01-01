@@ -51,6 +51,7 @@ fn logged(chain: &Chain, n: u64) -> Logged {
         spec_version: chain.spec_after(n),
         extrinsics: decoded.extrinsics,
         transfers: decoded.transfers,
+        time_ms: time_of(n),
     }
 }
 
@@ -435,7 +436,7 @@ fn a_proof_without_the_events_leaves_the_block_unread_proven_absent_or_missing_a
         let target = archive.chain.at(4).clone();
         let mut chain = Chain::new(6);
         if proof_of == "absent" {
-            let (root, proof) = state(None, &upgrade_value(SPEC));
+            let (root, proof) = state(None, &upgrade_value(SPEC), Some(&[0; 8]));
             chain.blocks[4].state_root = root;
             chain.blocks[4].proof = proof;
         } else {
@@ -605,6 +606,74 @@ fn a_block_of_inherents_with_a_repeated_outcome_fetches_its_body_and_is_not_kept
     );
     assert_eq!(rig.block(3), None);
     assert_eq!(rig.joined(1..=5), [1, 2, 4, 5]);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_blocks_proof_asks_for_its_time_and_its_record_holds_it() {
+    let (mut rig, mut archive) = gap(9);
+    let proofs = Arc::new(Mutex::new(Vec::new()));
+    let seen = proofs.clone();
+    archive.tamper = Some(Box::new(move |call, _| {
+        if call.method == "state_getReadProof" {
+            seen.lock().unwrap().push(call.params[0].clone());
+        }
+    }));
+    assert!(rig.run(&mut archive, 100));
+    let proofs = proofs.lock().unwrap();
+    assert!(!proofs.is_empty());
+    for keys in proofs.iter() {
+        assert_eq!(
+            keys.as_array().unwrap().last(),
+            Some(&json!(format!("0x{TIME_KEY}")))
+        );
+    }
+    for n in 2..9 {
+        assert_eq!(rig.block(n).unwrap().time_ms, time_of(n), "block {n}");
+    }
+}
+
+/// The blocks held after filling a gap whose block 4 holds `content`.
+fn filled_around(content: Content) -> (Rig, Source) {
+    let chain = Chain::with(
+        9,
+        |n| if n == 4 { content } else { usual(n) },
+        |_| SPEC,
+        |_| 0,
+    );
+    let mut rig = Rig::new();
+    rig.hold(&chain, [1, 9]);
+    let mut archive = Source::new(chain);
+    rig.run(&mut archive, 60);
+    (rig, archive)
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_whose_proof_has_no_time_is_not_filled() {
+    let (rig, _) = filled_around(Content::NoTime);
+    assert_eq!(rig.block(4), None);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_whose_time_is_not_eight_bytes_is_left_out_alone() {
+    let (rig, _) = filled_around(Content::ShortTime);
+    assert_eq!(rig.joined(1..=9), [1, 2, 3, 5, 6, 7, 8, 9]);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_fetched_body_that_sets_another_time_leaves_its_block_out() {
+    let (rig, _) = filled_around(Content::SignedOtherTime);
+    assert_eq!(rig.joined(1..=9), [1, 2, 3, 5, 6, 7, 8, 9]);
+}
+
+// verifies: DEC-28
+#[test]
+fn a_block_filled_without_its_body_takes_the_proven_time() {
+    let (rig, _) = filled_around(Content::OtherTime);
+    assert_eq!(rig.block(4).unwrap().time_ms, time_of(4) + 1);
 }
 
 // The headers file after a restart.
@@ -1390,6 +1459,7 @@ impl Node for Walk {
             parent: b.parent.clone(),
             extrinsics: b.extrinsics.clone(),
             events: b.events.clone(),
+            now: b.time.clone(),
         })
     }
 }

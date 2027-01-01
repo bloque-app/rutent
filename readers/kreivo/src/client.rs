@@ -80,7 +80,7 @@ pub fn from_hex(text: &str) -> Result<Vec<u8>, String> {
 const EVENTS_KEY: &str = "0x26aa394eea5630e07c48ae0c9558cef780d41e5e16056765bc8461851072c9d7";
 
 /// The storage key of `Timestamp.Now`, made the same way.
-const TIME_KEY: &str = "0xf0c365c3cf59d671eb72da0e7a4113c49f1f0515f462cdcf84e0f1d6045dfcbb";
+pub const TIME_KEY: &str = "0xf0c365c3cf59d671eb72da0e7a4113c49f1f0515f462cdcf84e0f1d6045dfcbb";
 
 /// The light client, started.
 pub struct LightNode {

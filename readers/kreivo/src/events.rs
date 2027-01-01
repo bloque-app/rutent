@@ -224,9 +224,7 @@ impl Layout {
     /// one bare `Timestamp.set` of its body must state too.
     pub fn time(&self, now: &[u8], extrinsics: &[Vec<u8>]) -> Result<u64, Error> {
         let bad = |why: &str| Err(Error::Events(why.to_owned()));
-        let Ok(now) = <[u8; 8]>::try_from(now).map(u64::from_le_bytes) else {
-            return bad("the block's time is not eight bytes");
-        };
+        let now = milliseconds(now)?;
         let mut set = extrinsics.iter().filter_map(|e| self.time_set_by(e));
         match (set.next(), set.next()) {
             (Some(Some(stated)), None) if stated == now => Ok(now),
@@ -468,6 +466,13 @@ impl Layout {
             transfers: out.into_iter().map(|(_, transfer)| transfer).collect(),
         })
     }
+}
+
+/// The milliseconds the raw value of `Timestamp.Now` holds.
+pub fn milliseconds(now: &[u8]) -> Result<u64, Error> {
+    <[u8; 8]>::try_from(now)
+        .map(u64::from_le_bytes)
+        .map_err(|_| Error::Events("the block's time is not eight bytes".to_owned()))
 }
 
 /// The named field of a composite value.

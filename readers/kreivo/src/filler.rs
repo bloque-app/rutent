@@ -22,13 +22,15 @@ use smoldot::header::{extrinsics_root, hash_from_scale_encoded_header};
 use smoldot::trie::proof_decode::{Config, decode_and_verify_proof};
 
 use crate::blocklog::{Fault, GapMark, Log, Logged};
+use crate::client::TIME_KEY;
+use crate::events::milliseconds;
 use crate::history::{Archive, BODY_MAX, Call, HEADER_MAX, MAX_IN_FLIGHT, PROOF_MAX, Pacer};
 use crate::read::Layouts;
 
 mod gap;
 use gap::{Entry, GapFile};
 
-/// `System.Events` and `System.LastRuntimeUpgrade`.
+/// `System.Events`.
 pub const EVENTS_KEY: &str = "0x26aa394eea5630e07c48ae0c9558cef780d41e5e16056765bc8461851072c9d7";
 /// `System.LastRuntimeUpgrade`.
 pub const UPGRADE_KEY: &str = "0x26aa394eea5630e07c48ae0c9558cef7f9cce9c888469bb1a0dceaa129672ef8";
@@ -67,12 +69,14 @@ struct Header {
     extrinsics_root: [u8; 32],
 }
 
-/// The two values of a block's state the reader proves.
+/// The values of a block's state the reader proves.
 #[derive(Debug, Clone)]
 struct Proven {
     events: Vec<u8>,
     /// The runtime that ran the block.
     upgrade: u32,
+    /// The raw value of `Timestamp.Now`.
+    now: Vec<u8>,
 }
 
 /// A block of a pass, ready to be taken.
@@ -739,6 +743,13 @@ impl Filler {
         } else {
             (Vec::new(), Vec::new())
         };
+        // The time is the proven one; what the body sets is held to it only where the body was fetched.
+        let time_ms = if with_body {
+            layout.time(&block.proven.now, body)
+        } else {
+            milliseconds(&block.proven.now)
+        }
+        .map_err(|e| Failure::Unreadable(format!("block {number}: {e}")))?;
         Ok(Logged {
             number,
             hash: block.header.hash.clone(),
@@ -746,6 +757,7 @@ impl Filler {
             spec_version: block.after,
             extrinsics,
             transfers,
+            time_ms,
         })
     }
 
@@ -937,7 +949,7 @@ fn header_call(hash: &str) -> Call {
 fn proof_call(hash: &str) -> Call {
     Call {
         method: "state_getReadProof",
-        params: json!([[EVENTS_KEY, UPGRADE_KEY], hash]),
+        params: json!([[EVENTS_KEY, UPGRADE_KEY, TIME_KEY], hash]),
     }
 }
 
@@ -1032,7 +1044,7 @@ fn checked_header(value: &Value, number: u64, hash: &str) -> Result<Header, Stri
     })
 }
 
-/// The events and runtime an answer proves under `state_root`. A proof that does not reach them, or proves there are
+/// The events, runtime and time an answer proves under `state_root`. A proof that does not reach them, or proves there are
 /// none, is no proof.
 fn checked_proof(value: &Value, state_root: &[u8; 32]) -> Result<Proven, String> {
     let nodes = value["proof"].as_array().ok_or("no proof")?;
@@ -1063,7 +1075,12 @@ fn checked_proof(value: &Value, state_root: &[u8; 32]) -> Result<Proven, String>
     let upgrade = Compact::<u32>::decode(&mut &upgrade[..])
         .map_err(|_| "the runtime's version does not read")?
         .0;
-    Ok(Proven { events, upgrade })
+    let now = value_of(TIME_KEY)?;
+    Ok(Proven {
+        events,
+        upgrade,
+        now,
+    })
 }
 
 /// The extrinsics an answer gives, if they have the header's root.

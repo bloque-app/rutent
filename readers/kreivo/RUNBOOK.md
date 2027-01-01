@@ -167,7 +167,8 @@ all unreadable.
 ## What the reader does not read
 
 - A block whose time it can't read: `Timestamp.Now` is read with the events, must be a `u64`, and must be what the one
-  bare `Timestamp.set` of the body states.
+  bare `Timestamp.set` of the body states. A block filled from history whose body is not fetched takes the proven time with no
+  body to hold it to.
 - Transfers recorded outside any extrinsic: in a block's initialization or finalization phases, or at the index just
   past its last extrinsic. An extrinsic outcome at that index, in a block whose body is not fetched, is kept as an
   empty record: no transfer is lost or made up.
