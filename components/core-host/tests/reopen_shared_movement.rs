@@ -3,6 +3,7 @@
 
 mod support;
 
+use rutent_contracts::router_api::Id;
 use rutent_core_audit::log::{Store, record};
 use rutent_core_host::CoreHost;
 use rutent_core_host::stores::log_store;
@@ -80,7 +81,7 @@ fn older_records() -> Vec<Vec<u8>> {
 
 // verifies: REQ-ORD-38, REQ-OPS-1
 #[test]
-fn the_host_opens_on_an_older_log_holding_one_movement_on_two_parts_and_says_so() {
+fn the_host_opens_on_an_older_log_holding_one_movement_on_two_parts_and_says_so_at_every_opening() {
     let deployment = Deployment::new("shared-movement");
     let settings = deployment.settings();
     drop(CoreHost::start(&settings).expect("the host runs"));
@@ -91,18 +92,25 @@ fn the_host_opens_on_an_older_log_holding_one_movement_on_two_parts_and_says_so(
             store.append(&bytes).expect("appended");
         }
     }
-    let host = CoreHost::start(&settings).expect("the host opens on the older log");
-    let lines: Vec<&String> = host
-        .start_alerts()
-        .iter()
-        .filter(|l| l.contains("private rail"))
-        .collect();
-    assert_eq!(lines.len(), 1, "{:?}", host.start_alerts());
-    assert!(
-        lines[0].contains("order=ord-1")
-            && lines[0].contains("network=polygon")
-            && lines[0].contains("segments=p1-s2,p2-s2"),
-        "{}",
-        lines[0]
-    );
+    let order = Id::new("ord-1").expect("an id");
+    let mut states = Vec::new();
+    for opening in 1..=2 {
+        let host = CoreHost::start(&settings).expect("the host opens on the older log");
+        let lines: Vec<&String> = host
+            .start_alerts()
+            .iter()
+            .filter(|l| l.contains("private rail"))
+            .collect();
+        assert_eq!(lines.len(), 1, "{opening}: {:?}", host.start_alerts());
+        assert!(
+            lines[0].contains("order=ord-1")
+                && lines[0].contains("network=polygon")
+                && lines[0].contains("segments=p1-s2,p2-s2"),
+            "{}",
+            lines[0]
+        );
+        states.push(host.segments().order(&order).cloned());
+    }
+    assert!(states[0].is_some(), "Core follows the order");
+    assert_eq!(states[0], states[1], "an opening changes nothing of it");
 }

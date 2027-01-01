@@ -21,7 +21,7 @@ use rutent_core_orch::segments::{Accounted, Ran, SegmentOutcome};
 use rutent_evidence::replay::{NodeRecord, RecordedSegment, Replay, RouteEnd, replay_route};
 use rutent_prov::catalogue::LeftOutReason;
 use rutent_scenarios::assembly::Core;
-use rutent_scenarios::kit::{self, AMOUNT};
+use rutent_scenarios::kit::{self, AMOUNT, id};
 use rutent_scenarios::on_tick::OnTick;
 use serde_json::json;
 
@@ -1557,4 +1557,40 @@ fn listing_the_catalogue_took_is_completed_done_on_reopen() {
         core.settings().public_node(FREE).is_some(),
         "the setting is the operator's"
     );
+}
+
+/// A final deposit into a private rail whose transaction no reader has a receipt of waits with nothing raised. Once the
+/// stuck watch finds it past its time, the part is declared stuck, for the operator, and the deposit is raised once
+/// (`REQ-ORD-29`, `REQ-ORD-33`).
+// verifies: REQ-ORD-29, REQ-ORD-33
+#[test]
+fn private_rail_deposit_unread_past_its_time_is_stuck_and_raised_once() {
+    let names = [IN, EXCHANGE, RAMP, OUT_PRIVATE];
+    let (mut core, session) = core_with("AC-35", &names);
+    core.plant_readers(&rutent_scenarios::sim::readers::Plan::default().with(CHAIN, "no-receipt"));
+    let (order, ran) = run(&mut core, across("req-join", &session, OUT_PRIVATE, RAIL));
+    let deposit = accounted(&ran)[3].clone();
+    assert!(
+        matches!(deposit.outcome, SegmentOutcome::AwaitsEvidence(_)),
+        "{deposit:?}"
+    );
+    let told = |core: &Core| {
+        core.raised()
+            .iter()
+            .filter(|r| {
+                matches!(&r.difference, Difference::RailDepositNotTied { segment, .. } if *segment == deposit.segment)
+            })
+            .count()
+    };
+    core.tick();
+    assert_eq!(told(&core), 0, "{:?}", core.raised());
+
+    core.clock.advance(86_400);
+    core.tick();
+    let part = id("p1");
+    assert!(core.is_stuck(&order, &part));
+    assert_eq!(told(&core), 1, "{:?}", core.raised());
+    core.clock.advance(86_400);
+    core.tick();
+    assert_eq!(told(&core), 1, "{:?}", core.raised());
 }

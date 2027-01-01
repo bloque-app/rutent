@@ -5,7 +5,7 @@
 
 mod snapshot_support;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 
 use rutent_contracts::core_internal::calls::{AppendFailure, Delivery, GeneralEntry, Operator};
@@ -5228,6 +5228,8 @@ struct ByReport {
     nets: Networks,
     /// The transfers of the one transaction `HASH` on `polygon`.
     transfers: Vec<Transfer>,
+    /// The transaction's receipt isn't there yet: as the reader answers then, no movement.
+    unread: Cell<bool>,
 }
 
 impl ByReport {
@@ -5238,7 +5240,11 @@ impl ByReport {
             let movement = format!("{HASH}:{}", t.index);
             nets.moved("polygon", &movement, &movement, t.to, "USDC", t.amount);
         }
-        ByReport { nets, transfers }
+        ByReport {
+            nets,
+            transfers,
+            unread: Cell::new(false),
+        }
     }
 }
 
@@ -5261,6 +5267,9 @@ impl PublicRecords for ByReport {
         else {
             return Ok(None);
         };
+        if self.unread.get() {
+            return Ok(None);
+        }
         let found: Vec<&Transfer> = self
             .transfers
             .iter()
@@ -5596,54 +5605,86 @@ fn a_private_rail_deposit_takes_no_movement_another_order_took() {
     assert_eq!(graded[1].0, Graded::Waits(Short::MovementShared));
 }
 
-/// A deposit into a private rail graded on `transfers`, then the operator told: what it answered and each raise made,
-/// the second raising asked after a restart adding none.
-fn private_rail_deposit_on(
-    held: bool,
-    transfers: Vec<Transfer>,
-) -> (Graded, Vec<rutent_contracts::core_internal::Difference>) {
-    let catalogue = private_rail_world(held);
-    let chain = ByReport::new(transfers);
-    let route = through_polygon_into("bank-rail");
-    let log = Log::default();
-    let part = Part::new(
-        "ord-1",
-        &route,
-        end("bank-rail", "acct-9", ("USDC", 6), "1000"),
-        &log,
-    );
-    let mut closing = Closing::new();
-    let (mut channel, mut ids) = (
-        Channel {
-            raised: Vec::new(),
-            reaches: true,
-        },
-        Counter(0),
-    );
-    let mut graded = None;
-    // Graded twice before a restart and once after it: told once.
-    for restart in [false, false, true] {
-        if restart {
-            closing = Closing::recorded(&log.entries());
+/// A final deposit into a private rail's grading, with the operator's channel: graded, told it is past its time, and
+/// reopened from the log, as Core does each.
+struct RailDeposit {
+    catalogue: Catalogue,
+    chain: ByReport,
+    closing: Closing,
+    channel: Channel,
+    ids: Counter,
+}
+
+impl RailDeposit {
+    fn new(held: bool, transfers: Vec<Transfer>) -> Self {
+        RailDeposit {
+            catalogue: private_rail_world(held),
+            chain: ByReport::new(transfers),
+            closing: Closing::new(),
+            channel: Channel {
+                raised: Vec::new(),
+                reaches: true,
+            },
+            ids: Counter(0),
         }
-        let (answer, admitted) =
-            deposit_after_withdrawal(&part, None, &catalogue, &chain, &mut closing);
-        admitted.unwrap();
+    }
+
+    /// `part`'s withdrawal settled and its deposit graded `times`, each followed by a raise; told first that it is past
+    /// its time where `overdue`.
+    fn graded(
+        &mut self,
+        part: &Part<'_>,
+        times: usize,
+        overdue: bool,
+    ) -> (Graded, Result<(), String>) {
+        let mut graded = None;
+        for _ in 0..times {
+            graded = Some(deposit_after_withdrawal(
+                part,
+                None,
+                &self.catalogue,
+                &self.chain,
+                &mut self.closing,
+            ));
+            self.tell(part.log, overdue);
+        }
+        graded.expect("graded at least once")
+    }
+
+    /// The raise Core makes, after telling the grading the deposit is past its time where `overdue`.
+    fn tell(&mut self, log: &Log, overdue: bool) {
         let books = Kept::default();
         let mut ev = Evidenced {
-            catalogue: &catalogue,
-            records: rutent_core_orch::closing::Public::stand_in(&chain),
+            catalogue: &self.catalogue,
+            records: rutent_core_orch::closing::Public::stand_in(&self.chain),
             books: &books,
-            closing: &mut closing,
+            closing: &mut self.closing,
         };
-        raise_now(&mut ev, &log, &mut channel, &mut ids, 0).unwrap();
-        graded = Some(answer);
+        if overdue {
+            ev.overdue(&id("ord-1"), &id("p1-s2"));
+        }
+        raise_now(&mut ev, log, &mut self.channel, &mut self.ids, 0).unwrap();
     }
-    let raised = raises_in(&log)
+
+    fn reopen(&mut self, log: &Log) {
+        self.closing = Closing::recorded(&log.entries());
+    }
+}
+
+fn rail_part<'a>(route: &'a [Operation], log: &'a Log) -> Part<'a> {
+    Part::new(
+        "ord-1",
+        route,
+        end("bank-rail", "acct-9", ("USDC", 6), "1000"),
+        log,
+    )
+}
+
+fn told(log: &Log) -> Vec<rutent_contracts::core_internal::Difference> {
+    raises_in(log)
         .into_iter()
         .map(|(raise, _)| raise.difference)
-        .collect();
-    (graded.unwrap(), raised)
+        .collect()
 }
 
 fn not_tied(
@@ -5658,37 +5699,88 @@ fn not_tied(
 }
 
 /// With no holding account in force at the source node the deposit closes on nothing, whatever the reported
-/// transaction holds, and the operator is told once.
+/// transaction holds, and the operator is told at once and once.
 // verifies: REQ-ORD-33, REQ-ORD-39, REQ-CAT-23
 #[test]
-fn a_private_rail_deposit_without_a_source_account_waits_and_is_raised_once() {
-    let (graded, raised) = private_rail_deposit_on(false, vec![sent(0, OTHER, ELSEWHERE)]);
+fn a_private_rail_deposit_without_a_source_account_waits_and_is_raised_at_once() {
+    let (route, log) = (through_polygon_into("bank-rail"), Log::default());
+    let part = rail_part(&route, &log);
+    let mut deposit = RailDeposit::new(false, vec![sent(0, OTHER, ELSEWHERE)]);
+    let (graded, _) = deposit.graded(&part, 2, false);
     assert_eq!(graded, Graded::Waits(Short::NoSourceAccount));
-    assert_eq!(
-        raised,
-        [not_tied(
-            rutent_contracts::core_internal::RailNotTied::NoSourceAccount
-        )]
-    );
+    let once = [not_tied(
+        rutent_contracts::core_internal::RailNotTied::NoSourceAccount,
+    )];
+    assert_eq!(told(&log), once);
+    deposit.reopen(&log);
+    deposit.graded(&part, 1, true);
+    assert_eq!(told(&log), once);
 }
 
-/// No transfer of the asset and exact amount from the source account, another sender's or a larger one: the deposit
-/// waits and the operator is told once.
+/// A transaction not read yet answers as one holding no transfer: the deposit waits with nothing raised, and closes
+/// once it is read, with nothing raised even when told it is past its time.
 // verifies: REQ-ORD-33, REQ-ORD-39
 #[test]
-fn a_private_rail_deposit_with_no_matching_transfer_waits_and_is_raised_once() {
+fn a_private_rail_deposit_whose_transaction_is_read_later_closes_with_no_raise() {
+    let (route, log) = (through_polygon_into("bank-rail"), Log::default());
+    let part = rail_part(&route, &log);
+    let mut deposit = RailDeposit::new(true, vec![sent(0, HOLDING, ELSEWHERE)]);
+    deposit.chain.unread.set(true);
+    let (graded, _) = deposit.graded(&part, 2, false);
+    assert!(
+        matches!(graded, Graded::Waits(Short::NoPublicRecord(_))),
+        "{graded:?}"
+    );
+    deposit.chain.unread.set(false);
+    let graded = deposit.graded(&part, 1, false);
+    assert!(closed(&graded), "{graded:?}");
+    deposit.tell(&log, true);
+    assert_eq!(told(&log), []);
+}
+
+/// Still not read once the deposit is past its time: the operator is told once, and no more after a restart.
+// verifies: REQ-ORD-29, REQ-ORD-33, REQ-ORD-39
+#[test]
+fn a_private_rail_deposit_unread_past_its_time_is_raised_once_across_a_restart() {
+    let (route, log) = (through_polygon_into("bank-rail"), Log::default());
+    let part = rail_part(&route, &log);
+    let mut deposit = RailDeposit::new(true, Vec::new());
+    deposit.graded(&part, 2, false);
+    assert_eq!(told(&log), []);
+    let once = [not_tied(
+        rutent_contracts::core_internal::RailNotTied::NoMatchingTransfer,
+    )];
+    deposit.tell(&log, true);
+    deposit.tell(&log, true);
+    assert_eq!(told(&log), once);
+    deposit.reopen(&log);
+    deposit.graded(&part, 1, true);
+    assert_eq!(told(&log), once);
+}
+
+/// A read transaction with no transfer of the asset and exact amount from the source account, another sender's or a
+/// larger one: the deposit waits, and past its time the operator is told once.
+// verifies: REQ-ORD-33, REQ-ORD-39
+#[test]
+fn a_private_rail_deposit_with_no_matching_transfer_is_raised_once_past_its_time() {
     let larger = Transfer {
         amount: "1001",
         ..sent(0, HOLDING, ELSEWHERE)
     };
     for transfers in [vec![sent(0, OTHER, ELSEWHERE)], vec![larger]] {
-        let (graded, raised) = private_rail_deposit_on(true, transfers);
+        let (route, log) = (through_polygon_into("bank-rail"), Log::default());
+        let part = rail_part(&route, &log);
+        let mut deposit = RailDeposit::new(true, transfers);
+        let (graded, _) = deposit.graded(&part, 2, false);
         assert!(
             matches!(graded, Graded::Waits(Short::NoPublicRecord(_))),
             "{graded:?}"
         );
+        assert_eq!(told(&log), []);
+        deposit.tell(&log, true);
+        deposit.graded(&part, 1, true);
         assert_eq!(
-            raised,
+            told(&log),
             [not_tied(
                 rutent_contracts::core_internal::RailNotTied::NoMatchingTransfer
             )]
@@ -5696,14 +5788,17 @@ fn a_private_rail_deposit_with_no_matching_transfer_waits_and_is_raised_once() {
     }
 }
 
-/// Two matching transfers in the reported transaction tie none: the deposit waits and the operator is told once.
+/// Two matching transfers in the reported transaction tie none: the deposit waits and the operator is told at once.
 // verifies: REQ-ORD-33, REQ-ORD-39
 #[test]
 fn a_private_rail_deposit_with_two_matching_transfers_waits_and_is_raised_once() {
-    let (graded, raised) = private_rail_deposit_on(
+    let (route, log) = (through_polygon_into("bank-rail"), Log::default());
+    let part = rail_part(&route, &log);
+    let mut deposit = RailDeposit::new(
         true,
         vec![sent(0, HOLDING, ELSEWHERE), sent(1, HOLDING, OTHER)],
     );
+    let (graded, _) = deposit.graded(&part, 2, false);
     assert!(
         matches!(
             graded,
@@ -5714,12 +5809,14 @@ fn a_private_rail_deposit_with_two_matching_transfers_waits_and_is_raised_once()
         ),
         "{graded:?}"
     );
+    deposit.tell(&log, true);
     assert!(
         matches!(
-            raised.as_slice(),
+            told(&log).as_slice(),
             [rutent_contracts::core_internal::Difference::AmbiguousMovement { .. }]
         ),
-        "{raised:?}"
+        "{:?}",
+        told(&log)
     );
 }
 
