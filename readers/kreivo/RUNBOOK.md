@@ -190,11 +190,13 @@ answers were all unreadable.
 ## What a transaction did
 
 A `transaction_read` is answered from the log: `final` for an extrinsic in a finalised block the log holds, with its
-outcome and its transfers. While any block from the log's floor to the head is missing, only one that succeeded is
-`final`: one that failed, and one the log doesn't hold, are answered `history_unavailable` or `history_gap_long`. With
-no block missing, one the log doesn't hold is `not_seen`. A hash is taken as unique within the reader's window: where
-two extrinsics the log holds have it, the answer is `hash_not_unique`. A transaction with more than 256 transfers is
-`too_many_transfers`, and stays so: there is nothing to wait for.
+block's time (`block_time_ms`), outcome and its transfers; the native currency and assets with no spelling here are
+not among them, so an empty list does not mean no value moved. While any block from the log's floor to the head is
+missing, only one that succeeded is `final`: one that failed, and one the log doesn't hold, are answered
+`history_unavailable` or `history_gap_long`. With no block missing, one the log doesn't hold is `not_seen`. A hash is
+taken as unique within the reader's window: where two extrinsics the log holds have it, the answer is
+`hash_not_unique`. A transaction with more than 256 transfers is `too_many_transfers`, and stays so: there is nothing
+to wait for.
 
 ## What the reader does not read
 

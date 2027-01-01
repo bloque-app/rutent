@@ -1875,6 +1875,7 @@ fn finally(answered: &Answered) -> (u64, String, u32, Outcome, Vec<ReadTransfer>
                     index,
                     outcome,
                     transfers,
+                    ..
                 },
         } => (
             *block,
@@ -1948,6 +1949,21 @@ fn a_transaction_is_read_with_its_outcome_and_the_transfers_that_happened() {
     assert_eq!(
         finally(&reader.ask(read_of(signed(497)))).4,
         [moved(497, 1, 1, 97, 497), moved(497, 2, 2, 7, 1)]
+    );
+    reader.stop();
+}
+
+// verifies: DEC-28
+#[test]
+fn a_final_reading_holds_its_blocks_time() {
+    let (dir, chain) = (Dir::new(), chain_at(500));
+    let mut reader = Reader::start(&dir, &chain);
+    reader.read(1);
+    let answered = serde_json::to_value(reader.ask(read_of(signed(499)))).unwrap();
+    assert_eq!(
+        answered["read"]["block_time_ms"],
+        time_of(499),
+        "{answered}"
     );
     reader.stop();
 }
@@ -2053,6 +2069,7 @@ fn window_over(dir: &Dir, head: u64, adjust: impl Fn(&mut Logged)) -> Window {
                 error: None,
             }],
             transfers: Vec::new(),
+            time_ms: time_of(number),
         };
         adjust(&mut block);
         log.append(&block).unwrap();

@@ -329,6 +329,7 @@
             "status",
             "block",
             "block_hash",
+            "block_time_ms",
             "index",
             "outcome",
             "transfers"
@@ -344,6 +345,11 @@
             "block_hash": {
               "$ref": "urn:rutent:reader:common#/$defs/hash"
             },
+            "block_time_ms": {
+              "description": "The block's time, as the network's state holds it: milliseconds since 1970.",
+              "type": "integer",
+              "minimum": 0
+            },
             "index": {
               "description": "The extrinsic's index in the block.",
               "type": "integer",
@@ -354,7 +360,7 @@
               "$ref": "#/$defs/outcome"
             },
             "transfers": {
-              "description": "The transfers it made, which may be none: only these say value moved.",
+              "description": "The transfers it made, which may be none. An empty list does not mean no value moved: the native currency and assets with no spelling here are not listed.",
               "type": "array",
               "maxItems": 256,
               "items": {
