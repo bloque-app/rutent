@@ -2309,6 +2309,16 @@ pub enum HoldingIncomparable {
     SumPastTheBound,
 }
 
+/// Why a final deposit into a private rail is tied to no movement ([`Difference::RailDepositNotTied`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RailNotTied {
+    /// The node the value leaves has no holding account in force, so the sender is unknown.
+    NoSourceAccount,
+    /// The reported transaction holds no transfer of the asset and exact amount from that account.
+    NoMatchingTransfer,
+}
+
 /// The difference a raise carries. Schema: `urn:rutent:core-internal:raise#/$defs/difference`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -2492,6 +2502,21 @@ pub enum Difference {
         segment: Id,
         /// The network grading read, as the segment's public end names it.
         network: Id,
+    },
+    /// A final deposit into a private rail that Core can't tie to a movement it may close on (`REQ-ORD-33`,
+    /// `REQ-ORD-39`): the source node has no holding account in force, or no transfer of the asset and exact amount from
+    /// it is read in the reported transaction. Advisory: it moves nothing, takes no input and never fails the segment, which
+    /// waits (ADR-0009). Raised once per segment and reason, including across a restart; it cites the segment's result.
+    /// Several matching transfers are an [`Difference::AmbiguousMovement`].
+    RailDepositNotTied {
+        /// The order.
+        order: Id,
+        /// The segment.
+        segment: Id,
+        /// The source network the movement would be on.
+        network: Id,
+        /// Why no movement is tied.
+        why: RailNotTied,
     },
     /// A segment a reopened Core holds unread (`REQ-ORD-29`, public issue #706): handed over, but its record, operation
     /// or start effect's logged time couldn't be read back, so it is held as acted on, never handed over again, and

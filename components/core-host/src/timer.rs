@@ -180,8 +180,8 @@ impl Grading {
     /// [`rutent_core_orch::closing::Unreadable::token`] spells it (`not_listed`, `not_started`, `unreachable`, …).
     /// `network` and `asset` are `-` where the reason names neither. The reasons: `settled`; for `waits`,
     /// `no_spelling` (the network's listing spells no such asset, `network` and `asset` filled in), and for a status
-    /// answer or evidence `reader_unreadable`, `no_public_record`, `movement_shared`, `result_unreadable` or
-    /// `evidence_refused`, for a reversal `reader_unreadable`, `not_returned`, `not_final`, `reading_not_kept`,
+    /// answer or evidence `reader_unreadable`, `no_public_record`, `movement_shared`, `no_source_account`,
+    /// `result_unreadable` or `evidence_refused`, for a reversal `reader_unreadable`, `not_returned`, `not_final`, `reading_not_kept`,
     /// `unanswered` or `unasked`; `below_floor`; for `not_settled`, a status answer's `stuck`, `not_settled` or
     /// `not_counted`, a reversal confirmation's reason in snake case
     /// ([`rutent_core_orch::segments::GradingOutcome::of_not_counted`]); `unrecorded`. Every value is an identifier or a

@@ -565,6 +565,7 @@ impl GradingOutcome {
         let reason = match short {
             Short::NoPublicRecord(_) => "no_public_record",
             Short::MovementShared => "movement_shared",
+            Short::NoSourceAccount => "no_source_account",
             Short::Unreadable => "result_unreadable",
             Short::Refused(_) => "evidence_refused",
             Short::ReaderUnreadable { network, why } => {

@@ -39,9 +39,14 @@
 //!   On a route through two private nodes with a public node between them, each is replayed in turn, as the value
 //!   leaves it; two adjacent ones are replayed together, as one passes the value to the other. A mismatch is
 //!   recorded and stops nothing: replay detects, it doesn't prove (`THR-131`).
+//! - **A private rail's close** (`REQ-ORD-33`, `REQ-CAT-23`). The movement into a private rail is tied only where the
+//!   node the value leaves has a holding account in force, which the question names as the sender, and the reported
+//!   transaction holds exactly one transfer of the asset and amount from it; otherwise the deposit waits and the operator
+//!   is told. It rests on the transaction the provider reported.
 //! - **One movement, one segment** (`REQ-ORD-38`). Each public record names its movement, so the log refuses a second
 //!   segment relying on one (`movement-evidences-one-segment`), and [`Closing`], which keeps across orders which
-//!   segment each movement evidences, is rebuilt from the log after a restart ([`Closing::recorded`]). A movement
+//!   segment each movement evidences, is rebuilt from the log after a restart ([`Closing::recorded`]). The movement a
+//!   final deposit closes on into a private rail evidences that segment alone, whatever else its order holds. A movement
 //!   already evidencing another order's segment backs nothing for a second: that segment is graded on its other
 //!   evidence, so it is recorded as its provider's word unless that grades higher, and a final deposit on it doesn't
 //!   close. Each order keeps its own segment.
@@ -115,8 +120,9 @@ impl PublicRecords for Public<'_> {
 
 use rutent_contracts::core_internal::calls::AppendFailure;
 use rutent_contracts::core_internal::{
-    About, Actor, Entry, FeeTo, MismatchKind, MovementReader, Outcome, PublicMovement, Receipt,
-    ReplayFound, ReplayMismatch, TimeSource, VerifiedEntry, VerifiedKind, What, When,
+    About, Actor, Entry, FeeTo, MismatchKind, MovementReader, Outcome, PublicMovement, RailNotTied,
+    Receipt, ReplayFound, ReplayMismatch, TimeSource, VerifiedEntry, VerifiedKind, What, When,
+    closes_into_a_rail,
 };
 use rutent_contracts::provider_role::{
     ConversionOutcome, Denomination, EvidenceGrade, EvidencePiece, InnerSegments, NodeRef,
@@ -360,12 +366,42 @@ struct Taker {
     order: String,
     segment: String,
     node: bool,
+    /// The taker closed a final deposit into a private rail on it: it is that segment's alone.
+    rail: bool,
+}
+
+/// A movement the log admitted before one movement evidenced one segment: a final deposit closed on it into a private
+/// rail and another segment of the same order names it too. Core opens on such a log, takes what it holds, and reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedRailClose {
+    /// The order.
+    pub order: String,
+    /// The network.
+    pub network: String,
+    /// The movement's id on it.
+    pub movement: String,
+    /// The segments whose evidence names it.
+    pub segments: Vec<String>,
+}
+
+impl SharedRailClose {
+    /// The line the host writes for it as it reopens.
+    pub fn line(&self) -> String {
+        format!(
+            "rutent-core: ALERT reopened with a movement that closed a final deposit into a private rail and evidences another segment too, admitted before one movement evidenced one segment: order={} network={} movement={} segments={}",
+            self.order,
+            self.network,
+            self.movement,
+            self.segments.join(",")
+        )
+    }
 }
 
 /// Core's record of the evidence it relied on, across orders: every public movement Core checked and which segments
 /// took it, and what each settled segment's grading found. It takes a movement exactly as the log does
 /// (`movement-evidences-one-segment`): a segment of another order never takes one taken, and one of the same order
-/// only as a node's movement in or out. The production assembly keeps it as durably as `Segments` (`F-030`); after a
+/// only as a node's movement in or out, and never the movement a final deposit closed on into a private rail, which is
+/// that segment's alone. The production assembly keeps it as durably as `Segments` (`F-030`); after a
 /// restart [`Closing::recorded`] rebuilds it from the log, which names every movement Core checked.
 #[derive(Debug, Clone, Default)]
 pub struct Closing {
@@ -417,7 +453,14 @@ impl Closing {
             };
             let key = (order.as_str().to_owned(), segment.as_str().to_owned());
             if let Some(m) = &movement {
-                closing.take(m.network.as_str(), m.id.as_str(), &key, m.node.is_some());
+                let rail = closes_into_a_rail(history, m, &order, &segment);
+                closing.take(
+                    m.network.as_str(),
+                    m.id.as_str(),
+                    &key,
+                    m.node.is_some(),
+                    rail,
+                );
             }
             let own = movement.filter(|m| m.node.is_none());
             if !cited.contains(&evidence.as_str().to_owned()) {
@@ -449,6 +492,33 @@ impl Closing {
         closing
     }
 
+    /// The movements this record holds as both a private rail's close and another segment's evidence: none unless the
+    /// log it was rebuilt from admitted one before the rule.
+    pub fn shared_rail_closes(&self) -> Vec<SharedRailClose> {
+        let mut shared = Vec::new();
+        for ((network, movement), takers) in &self.relied {
+            for rail in takers.iter().filter(|t| t.rail) {
+                let mut segments: Vec<String> = takers
+                    .iter()
+                    .filter(|t| t.order == rail.order)
+                    .map(|t| t.segment.clone())
+                    .collect();
+                segments.sort();
+                segments.dedup();
+                let found = SharedRailClose {
+                    order: rail.order.clone(),
+                    network: network.clone(),
+                    movement: movement.clone(),
+                    segments,
+                };
+                if found.segments.len() > 1 && !shared.contains(&found) {
+                    shared.push(found);
+                }
+            }
+        }
+        shared
+    }
+
     /// The raises of a non-final public end's mismatch the log refused, each with its order, segment and why: a refusal
     /// is deterministic and the raise advisory, so the part runs on and the refusal stays readable here
     /// (`T-020-22`).
@@ -464,8 +534,6 @@ impl Closing {
             .map(|t| (t.order.as_str(), t.segment.as_str()))
     }
 
-    /// Whether the segment `key` may take the movement, as its own (`node` false) or as a node's movement in or out:
-    /// no other order took it, and no other segment of its order took it as its own where this one would too.
     /// Whether any segment's evidence relies on the movement `movement` on `network` already: a movement one segment
     /// took is no one else's, a reversal's movement back included (`T-020-60` (6), the review of round 1, L3).
     pub fn relied_on(&self, network: &str, movement: &str) -> bool {
@@ -474,13 +542,16 @@ impl Closing {
             .is_some_and(|takers| !takers.is_empty())
     }
 
-    fn free_for(&self, network: &str, movement: &str, key: &(String, String), node: bool) -> bool {
+    /// Whether the segment `key` may take the movement as its own, or, where `rail`, as the one its final deposit closes
+    /// on into a private rail: no other order took it; for a rail's close, no other segment of its order did either; and
+    /// otherwise each other segment of its order that did took it as a node's movement in or out.
+    fn free_for(&self, network: &str, movement: &str, key: &(String, String), rail: bool) -> bool {
         self.relied
             .get(&(network.to_owned(), movement.to_owned()))
             .is_none_or(|takers| {
-                takers
-                    .iter()
-                    .all(|t| t.order == key.0 && (t.segment == key.1 || t.node || node))
+                takers.iter().all(|t| {
+                    t.order == key.0 && (t.segment == key.1 || (!rail && !t.rail && t.node))
+                })
             })
     }
 
@@ -495,7 +566,14 @@ impl Closing {
             })
     }
 
-    fn take(&mut self, network: &str, movement: &str, key: &(String, String), node: bool) {
+    fn take(
+        &mut self,
+        network: &str,
+        movement: &str,
+        key: &(String, String),
+        node: bool,
+        rail: bool,
+    ) {
         let takers = self
             .relied
             .entry((network.to_owned(), movement.to_owned()))
@@ -504,6 +582,7 @@ impl Closing {
             order: key.0.clone(),
             segment: key.1.clone(),
             node,
+            rail,
         };
         if !takers.contains(&taker) {
             takers.push(taker);
@@ -1068,6 +1147,17 @@ impl Evidenced<'_> {
         if let Some(side) = side {
             let network = node_name(&side.node).to_owned();
             let matching = self.matching(settled, &settlement, (side, leaves, to_destination))?;
+            // A final deposit into a private rail closes only on a transfer from the source node's holding account:
+            // with none in force Core knows no sender, asks no question and closes on nothing.
+            if into_private_rail && matching.from.is_none() {
+                self.closing.unraised.rail(
+                    (settled.order.clone(), settled.segment.clone()),
+                    id(&network)?,
+                    RailNotTied::NoSourceAccount,
+                    settled.result.clone(),
+                );
+                return Err(Short::NoSourceAccount);
+            }
             let moved = match self.records.movement(&network, &matching) {
                 Ok(moved) => moved,
                 Err(Unreadable::Ambiguous(candidates)) => {
@@ -1148,6 +1238,24 @@ impl Evidenced<'_> {
         if shared {
             movement = None;
             tied_to = None;
+        }
+        // No transfer of the asset and exact amount from the source account in the reported transaction: the operator
+        // is told once. Several are the reader's ambiguous answer, raised above.
+        if into_private_rail
+            && movement.is_none()
+            && !shared
+            && matches!(
+                why,
+                Some(Unmatched::UnknownMovement | Unmatched::WrongAsset | Unmatched::WrongAmount)
+            )
+            && let Some(side) = side
+        {
+            self.closing.unraised.rail(
+                (settled.order.clone(), settled.segment.clone()),
+                id(node_name(&side.node))?,
+                RailNotTied::NoMatchingTransfer,
+                settled.result.clone(),
+            );
         }
 
         // The pieces, graded: a claim of grade 1 or 2 is backed only by the check of this movement, on the piece
@@ -1455,11 +1563,16 @@ impl Evidenced<'_> {
 
         // What it took, kept only now that it settles: every movement its records name, as the log takes them.
         if let Some((network, movement, _, _)) = &movement {
-            self.closing
-                .take(network, movement.as_str(), &key, into_private_rail);
+            self.closing.take(
+                network,
+                movement.as_str(),
+                &key,
+                into_private_rail,
+                into_private_rail,
+            );
         }
         for (network, movement, inner) in &node_takes {
-            self.closing.take(network, movement, inner, true);
+            self.closing.take(network, movement, inner, true, false);
         }
         if let Some((figures, index)) = mismatch {
             self.closing.unraised.expect(
