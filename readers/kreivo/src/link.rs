@@ -15,14 +15,17 @@ use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use crate::history::{Archive, Call, Reply};
 use futures_channel::oneshot;
 use rutent_contracts::reader::ReaderQuestion;
 use rutent_reader_host::config::Protocol;
 use rutent_reader_host::wire::{
-    FromReader, OpenResult, ReceiveResult, SealResult, ToReader, read_frame, write_frame,
+    FromReader, HistoryResult, OpenResult, ReceiveResult, SealResult, ToReader, read_frame,
+    write_frame,
 };
+use serde_json::Value;
 
 /// The most bytes of a connection's inbound buffer: a peer that outpaces the light client is closed on, so the buffer
 /// stays bounded.
@@ -122,6 +125,9 @@ struct Shared {
     seals: HashMap<u64, oneshot::Sender<Result<String, String>>>,
     checks: HashMap<u64, oneshot::Sender<bool>>,
     conns: HashMap<u64, Arc<Conn>>,
+    history: HashMap<u64, oneshot::Sender<Result<String, String>>>,
+    /// Set once the host's end of the wire is gone: nothing more is waited for.
+    closed: bool,
 }
 
 impl Link {
@@ -244,6 +250,40 @@ impl Link {
         async move { sent.is_ok() && rx.await.unwrap_or(false) }
     }
 
+    /// Asks the host to post `body` to the history source `endpoint`. It resolves to the answer's body, or why there
+    /// is none.
+    pub fn history(
+        &self,
+        endpoint: &str,
+        body: String,
+    ) -> impl std::future::Future<Output = Result<String, String>> + Send + use<> {
+        let call = self.call();
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut shared = lock(&self.shared);
+            if !shared.closed {
+                shared.history.insert(call, tx);
+            }
+        }
+        let sent = self.send(&FromReader::History {
+            call,
+            endpoint: endpoint.to_owned(),
+            body,
+        });
+        if sent.is_err() {
+            lock(&self.shared).history.remove(&call);
+        }
+        async move {
+            sent.map_err(|e| e.to_string())?;
+            rx.await.unwrap_or_else(|_| Err("link_closed".to_owned()))
+        }
+    }
+
+    /// Whether the host's end of the wire is gone.
+    pub fn closed(&self) -> bool {
+        lock(&self.shared).closed
+    }
+
     /// Takes one frame from the host. A question goes to `questions`; everything else completes what waits for it.
     pub fn handle(&self, frame: ToReader, questions: &Sender<ReaderQuestion>) {
         let mut shared = lock(&self.shared);
@@ -309,8 +349,14 @@ impl Link {
                     }
                 }
             },
-            // Nothing asks a history source yet.
-            ToReader::History { .. } => {}
+            ToReader::History { call, result } => {
+                if let Some(waiting) = shared.history.remove(&call) {
+                    let _ = waiting.send(match result {
+                        HistoryResult::Answered { body } => Ok(body),
+                        HistoryResult::Unreadable { why } => Err(why),
+                    });
+                }
+            }
             // A second Start is not on this wire: ignore it.
             ToReader::Start { .. } | ToReader::Rpc { .. } => {}
             // The host's clean shutdown (`T-031-02`): the serving loop saves the state and exits, while the host holds
@@ -328,6 +374,8 @@ impl Link {
         shared.opens.clear();
         shared.seals.clear();
         shared.checks.clear();
+        shared.history.clear();
+        shared.closed = true;
     }
 
     /// Reads the host's frames until its end of the wire closes or breaks, handing each to [`Link::handle`].
@@ -342,21 +390,79 @@ impl Link {
     }
 }
 
+/// The longest the reader waits for the host to answer a history call, which the host gives up on well before.
+const HISTORY_ANSWER: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// A light client's history sources, asked through the host over the link.
 pub struct LinkArchive {
-    _link: Arc<Link>,
+    link: Arc<Link>,
+    endpoints: Vec<String>,
+    current: usize,
 }
 
 impl LinkArchive {
     /// The sources the trust rule names, as it writes them, asked over `link`.
-    pub fn new(link: Arc<Link>, _endpoints: Vec<String>) -> Self {
-        LinkArchive { _link: link }
+    pub fn new(link: Arc<Link>, endpoints: Vec<String>) -> Self {
+        LinkArchive {
+            link,
+            endpoints,
+            current: 0,
+        }
+    }
+}
+
+/// The result of a JSON-RPC answer's body.
+fn result_of(body: &str) -> Result<Value, String> {
+    let mut value: Value =
+        serde_json::from_str(body).map_err(|_| "the answer is not JSON".to_owned())?;
+    match value.get_mut("result") {
+        Some(result) => Ok(result.take()),
+        None => Err("the source answered with no result".to_owned()),
     }
 }
 
 impl Archive for LinkArchive {
-    fn request(&mut self, _calls: &[Call]) -> Vec<Reply> {
-        Vec::new()
+    fn request(&mut self, calls: &[Call]) -> Vec<Reply> {
+        let Some(endpoint) = self.endpoints.get(self.current).cloned() else {
+            return Vec::new();
+        };
+        let begun = Instant::now();
+        let waiting: Vec<_> = calls
+            .iter()
+            .map(|call| {
+                let body = serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": call.method,
+                    "params": call.params,
+                });
+                self.link.history(&endpoint, body.to_string())
+            })
+            .collect();
+        waiting
+            .into_iter()
+            .map(|answer| {
+                let left = HISTORY_ANSWER.saturating_sub(begun.elapsed());
+                let answer =
+                    futures_lite::future::block_on(futures_lite::future::or(answer, async {
+                        smol::Timer::after(left).await;
+                        Err("no answer in time".to_owned())
+                    }));
+                // Each answer's own time, as near as a batch can tell it: the calls were made together.
+                Reply {
+                    result: answer.and_then(|body| result_of(&body)),
+                    took: begun.elapsed(),
+                }
+            })
+            .collect()
+    }
+
+    fn sources(&self) -> usize {
+        self.endpoints.len().max(1)
+    }
+
+    fn distrust(&mut self) {
+        self.current = (self.current + 1) % self.endpoints.len().max(1);
     }
 }
 

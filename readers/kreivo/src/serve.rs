@@ -26,7 +26,8 @@ use rutent_reader_host::wire::{FromReader, ToReader, read_frame};
 use crate::blocklog::{Log, Mark};
 use crate::client::DATABASE_TIMEOUT;
 use crate::events::Layout;
-use crate::link::{Link, Queue, spawn_dispatch};
+use crate::filler::{Filler, Step};
+use crate::link::{Link, LinkArchive, Queue, spawn_dispatch};
 use crate::pins::{self, METADATA, PINS};
 use crate::read::{BUDGET, Chain, IDLE_READ_TIME, WINDOW};
 use crate::startup::{self, Expected, Node, Refusal};
@@ -187,6 +188,8 @@ pub struct Start {
     pub saved: Resume,
     /// The block the host says the log of blocks is to begin at.
     pub read_from_block: Option<u64>,
+    /// The most history calls the reader may have in flight, as its light client's rule says.
+    pub history_in_flight: Option<u32>,
 }
 
 fn reason(label: &str) -> Reason {
@@ -243,12 +246,12 @@ fn precheck(start: &Start, now: Option<i64>) -> Result<Expected, (&'static str, 
 
 /// The network's rules, as this reader states them: Kreivo by its genesis, final once a later checkpoint (GRANDPA's)
 /// covers a movement, never undone once final, read by a light client.
-fn rules(genesis: GenesisHash) -> NetworkRules {
+fn rules(genesis: GenesisHash, trust: &TrustRule) -> NetworkRules {
     NetworkRules {
         identity: NetworkIdentity::GenesisHash { hash: genesis },
         finality: Finality::Checkpoint(NoDetail {}),
         reorg: ReorgRule::UntilFinal(NoDetail {}),
-        trust: TrustRule::LightClient(Default::default()),
+        trust: trust.clone(),
     }
 }
 
@@ -262,7 +265,7 @@ fn answer_to(
     let answer = match (standing, &question.asked) {
         (Err(why), _) => Answered::Unreadable { why: reason(why) },
         (Ok(genesis), Asked::NetworkRules(_)) => Answered::NetworkRules {
-            rules: rules(genesis.clone()),
+            rules: rules(genesis.clone(), &start.trust),
         },
         (Ok(_), asked) => movement(asked),
     };
@@ -347,7 +350,8 @@ fn serve_inner<N: Node>(
             identity,
             trust,
             saved: Resume::default(),
-            read_from_block: light_client.and_then(|rule| rule.read_from_block),
+            read_from_block: light_client.as_ref().and_then(|rule| rule.read_from_block),
+            history_in_flight: light_client.and_then(|rule| rule.history_in_flight),
         },
         _ => {
             return Err(io::Error::new(
@@ -457,6 +461,10 @@ fn serve_inner<N: Node>(
         }
     };
 
+    if let Some(chain) = chain.as_ref() {
+        spawn_filler(&link, &start, chain);
+    }
+
     let mut next_save = Instant::now() + settings.save_every;
     let mut next_refresh = Instant::now() + settings.refresh_every;
     let mut next_reminder = Instant::now() + settings.remind_every;
@@ -545,6 +553,49 @@ fn serve_inner<N: Node>(
         }
     }
     Ok(())
+}
+
+/// The longest the filler sleeps before it looks at the log again: a gap opens as the walk reads.
+const FILLER_POLL: Duration = Duration::from_secs(1);
+
+/// Starts the filler on a thread of its own, where the trust rule names history sources and there is a log to fill:
+/// its calls are its own, so an answer never waits on it. It ends with the reader's stop, the wire or a log that stops
+/// the reader, which the serving loop takes from the log.
+fn spawn_filler(link: &Arc<Link>, start: &Start, chain: &Chain) {
+    let TrustRule::LightClient(sources) = &start.trust else {
+        return;
+    };
+    let endpoints: Vec<String> = sources
+        .history
+        .iter()
+        .map(|e| e.as_str().to_owned())
+        .collect();
+    let (false, Some(log)) = (endpoints.is_empty(), chain.shared_log()) else {
+        return;
+    };
+    let in_flight = start.history_in_flight.unwrap_or(1) as usize;
+    let mut filler = Filler::new(chain.layouts(), in_flight);
+    let (link, own) = (link.clone(), link.clone());
+    let spawned = std::thread::Builder::new()
+        .name("reader-filler".to_owned())
+        .spawn(move || {
+            let mut archive = LinkArchive::new(link.clone(), endpoints);
+            while !link.stopping() && !link.closed() {
+                let step = filler.step(&log, &mut archive, Instant::now());
+                for line in filler.take_notes() {
+                    link.log(line);
+                }
+                match step {
+                    Step::Progress => {}
+                    Step::Idle => std::thread::sleep(FILLER_POLL),
+                    Step::Wait(left) => std::thread::sleep(left.min(FILLER_POLL)),
+                    Step::Stopped(_) => return,
+                }
+            }
+        });
+    if let Err(e) = spawned {
+        own.log(format!("the history is not filled: {e}"));
+    }
 }
 
 /// The label of a reader whose log of blocks the disk won't give.
