@@ -1554,10 +1554,14 @@ impl CoreHost {
         let at = rutent_core_orch::snapshot::Clock::now(&self.clock)
             .timestamp()
             .ok_or(AppendFailure::Unavailable)?;
+        let shape = value["shape"]
+            .as_str()
+            .and_then(|shape| rutent_prov::catalogue::statable_shape(shape.to_owned()))
+            .ok_or(AppendFailure::Unavailable)?;
         let entry: GeneralEntry = serde_json::from_value(serde_json::json!({
             "kind": "stated",
             "attribution": {"signature": "unverified", "claimed_by": claimed_by},
-            "what": {"statement": value["shape"]},
+            "what": {"statement": shape},
             "when": {"at": value["made_at"], "source": "party_stated"},
             "received_at": at,
             "outcome": {"status": "stated"},

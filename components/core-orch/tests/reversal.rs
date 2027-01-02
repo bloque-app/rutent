@@ -34,7 +34,7 @@ use rutent_contracts::state_machine::{self as stm, OrderState, RecordedInput, Se
 use rutent_core_orch::quote::{ChargeDesk, ChargeError, Charged, Charges, Checked, Terms};
 use rutent_core_orch::recalc::evidenced;
 use rutent_core_orch::reversal::{
-    Accepting, Asked, Asking, At, Carrier, Confirmation, Moving, NotCounted,
+    Accepting, Asked, Asking, At, CarriedReversal, Carrier, Confirmation, Moving, NotCounted,
     Parts as ReversalParts, ReversalError, Reversals, StatusAsked, Word,
 };
 use rutent_core_orch::rounds::{Fresh, Issued, OperatorKey, Providers};
@@ -466,6 +466,10 @@ struct Platform {
     /// What the platform refuses a status question with, where set, before any module runs: as it does for a segment
     /// on a revoked release no process runs.
     status_refused: Option<PlatformRefusal>,
+    /// Whether a reversal it carries out ends with no answer.
+    reversal_unanswered: bool,
+    /// The shape of the answer it reads back as recorded of a reversal, where it has one.
+    recorded_under: Option<&'static str>,
 }
 
 impl Platform {
@@ -481,6 +485,8 @@ impl Platform {
             late: None,
             statuses: Vec::new(),
             status_refused: None,
+            reversal_unanswered: false,
+            recorded_under: None,
         }
     }
 
@@ -540,6 +546,9 @@ impl Modules for Platform {
             op["transaction"].as_str().unwrap().to_owned(),
         );
         if kind == "reversal" {
+            if self.reversal_unanswered {
+                return Answered::Refused(PlatformRefusal::OutcomeUnknown);
+            }
             let outcome = json!({
                 "status": "succeeded", "node": op["node"], "asset": op["asset"], "amount": op["amount"],
                 "evidence": piece(provider.as_str()),
@@ -600,6 +609,24 @@ impl Modules for Platform {
             )),
             None => Answered::Refused(PlatformRefusal::OutcomeUnknown),
         }
+    }
+
+    fn recorded_answer(&mut self, _: &Effect, provider: &Id, transaction: &Id) -> Answered {
+        let Some(shape) = self.recorded_under else {
+            return Answered::Refused(PlatformRefusal::NotHandled);
+        };
+        let outcome = json!({ "status": "unknown" });
+        let mut word: Value = serde_json::from_slice(&result(
+            provider.as_str(),
+            "reversal",
+            transaction.as_str(),
+            outcome,
+        ))
+        .unwrap();
+        word["shape"] = shape.into();
+        let key = snapshot_support::statements_key(provider.as_str(), 1);
+        snapshot_support::sign_value(&mut word, &key);
+        Answered::Bytes(serde_json::to_vec(&word).unwrap())
     }
 
     fn take_events(&mut self) -> Events {
@@ -1599,6 +1626,34 @@ impl World {
             modules: &mut self.platform,
         };
         self.reversals.ask_status(&mut parts, &mut moving, at)
+    }
+
+    /// Carries on the ask of `segment`'s reversal that has no answer.
+    fn carry_on_reversal(&mut self, segment: &str) -> Result<CarriedReversal, ReversalError> {
+        let (order, part, segment) = (id(ORDER), id(PART), id(segment));
+        let at = At {
+            order: &order,
+            part: &part,
+            segment: &segment,
+        };
+        let mut parts = ReversalParts {
+            clock: &self.clock,
+            catalogue: &mut self.catalogue,
+            log: &mut self.log,
+            evidence: &mut self.store,
+            fresh: &mut self.ids,
+            issued: &self.issued,
+            segments: &mut self.segments,
+            exposures: &mut self.exposures,
+            core: &self.core,
+            operator: &self.operator,
+        };
+        let mut moving = Moving {
+            decisions: &mut self.policy,
+            modules: &mut self.platform,
+        };
+        self.reversals
+            .carry_on_reversal(&mut parts, &mut moving, at)
     }
 
     /// The order as Core follows it.
@@ -4992,5 +5047,91 @@ fn status_question_refused_for_a_segment_on_a_revoked_release_never_marks_it_fai
         outcome,
         Outcome::Failed {},
         "the question failed, not the segment"
+    );
+}
+
+/// A late answer under the advertisement's shape, signed by the provider, is refused and nothing of it reaches the log.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_reversals_answer_of_the_advertisements_shape_reaches_no_log() {
+    let mut world = exchange_failed();
+    let mark = world.log.len();
+    let (order, part, s2) = (id(ORDER), id(PART), id("p1-s2"));
+    let tx = world.segments.sent(&order, &s2).unwrap().0.clone();
+    let late = result(
+        EXCHANGE,
+        "conversion",
+        tx.as_str(),
+        json!({ "status": "succeeded", "amount_in": EXCHANGED, "amount_out": "249250500", "rate": "2.5",
+            "fee": { "asset": "COP", "amount": "0" }, "evidence": piece(EXCHANGE) }),
+    );
+    let mut word: serde_json::Value = serde_json::from_slice(&late).unwrap();
+    word["shape"] = rutent_contracts::provider_role::ADVERTISEMENT_SHAPE.into();
+    snapshot_support::sign_value(&mut word, &snapshot_support::statements_key(EXCHANGE, 1));
+    let word = serde_json::to_vec(&word).unwrap();
+    let told =
+        world.with(|r, p, _| r.later(p, at(&order, &part, &s2), &word, &presenter_of(&word)));
+    assert_eq!(told, Err(ReversalError::Unrecordable));
+    assert_eq!(world.log.len(), mark, "nothing of it is appended");
+}
+
+/// The exchange's reversal asked with no answer, then carried on with an answer that can't be recorded.
+fn carried_on_with_an_unrecordable_answer() -> (World, CarriedReversal) {
+    let mut world = exchange_failed();
+    world.platform.reversal_unanswered = true;
+    world.platform.recorded_under = Some(rutent_contracts::provider_role::ADVERTISEMENT_SHAPE);
+    world.ask("p1-s2").expect("asked");
+    let carried = world.carry_on_reversal("p1-s2").expect("carried on");
+    (world, carried)
+}
+
+/// The outcome the log holds for `effect`.
+fn result_of(world: &World, effect: &Receipt) -> Vec<Outcome> {
+    world
+        .history()
+        .iter()
+        .filter_map(|(_, e)| match e {
+            Entry::Verified(v) => match &v.what {
+                What::Result { effect: of } if of == effect => Some(v.outcome),
+                _ => None,
+            },
+            Entry::Stated(_) => None,
+        })
+        .collect()
+}
+
+/// An answer that can't be recorded is none: the carrying-on isn't done, and nothing completes.
+// verifies: REQ-ORD-11, INV-4
+#[test]
+fn a_carrying_on_whose_answer_cant_be_recorded_is_unanswered() {
+    let (world, carried) = carried_on_with_an_unrecordable_answer();
+    assert_eq!(carried.answer, None, "{carried:?}");
+    assert_eq!(carried.completed, None, "{carried:?}");
+    assert_eq!(
+        result_of(&world, &carried.effect),
+        vec![Outcome::Unanswered {}]
+    );
+}
+
+/// A Core that reopens holds the same: the log says unanswered, and the ask is carried on once.
+// verifies: REQ-ORD-11, NFR-6, INV-4
+#[test]
+fn a_restarted_core_reads_a_carrying_on_with_no_recordable_answer_as_unanswered() {
+    let (mut world, carried) = carried_on_with_an_unrecordable_answer();
+    let history = world.history();
+    let kept = world.store.0.borrow().clone();
+    world.reversals = Reversals::reopened(&history, &mut |wanted| {
+        (0..kept.len())
+            .find(|place| &commitment(*place) == wanted)
+            .map(|place| kept[place].clone())
+    });
+    assert_eq!(
+        result_of(&world, &carried.effect),
+        vec![Outcome::Unanswered {}]
+    );
+    assert_eq!(world.reversals.asks_sent(&id(ORDER), &id("p1-s2")), 1);
+    assert_eq!(
+        world.carry_on_reversal("p1-s2"),
+        Err(ReversalError::StatusNotNeeded)
     );
 }

@@ -1196,7 +1196,7 @@ struct KeptSays {
 /// ([`Segments::word_of`]), with nothing of any taken: taking one again would hand the payer what an old one carried.
 /// Read from the statements kept, which a restarted Core holds from its start, never from what a pass took since. One
 /// that can't be read back, or doesn't verify now, stands against a `failed` where the log says it verified when it was
-/// kept.
+/// kept, or Core verified it while running.
 fn read_kept(ports: &mut dyn Ports, order: &Id, segment: &Id) -> Vec<KeptSays> {
     let Some(started) = ports.intake().started(order).cloned() else {
         return Vec::new();
@@ -1424,6 +1424,15 @@ pub fn confirm_reported_outcome(
     let actors = ports.actors();
     // A provider doesn't confirm its own word.
     not_the_provider(ports, order, segment, confirmer, &actors)?;
+    // What the confirmation verifies now is marked verified by Core before it is judged.
+    ports.with_reversals(&mut |reversals, parts, _| {
+        let at = At {
+            order,
+            part: &placed.part,
+            segment,
+        };
+        reversals.note_verified(parts, at);
+    });
     // No failed is confirmed while a kept statement of the segment's own provider stands against it, whatever the report
     // rests on. A failed naming the settled answer itself is no report Core made, and is refused as such below.
     if report.outcome == Resolved::Failed {

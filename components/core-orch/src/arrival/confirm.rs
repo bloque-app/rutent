@@ -14,6 +14,7 @@
 
 use std::collections::BTreeSet;
 
+use rutent_contracts::core_internal::calls::AppendFailure;
 use rutent_contracts::core_internal::{About, Actor, ActorKind, Entry, Receipt, Role};
 use rutent_contracts::provider_role::BalanceRefusal;
 use rutent_contracts::provider_role::{
@@ -158,8 +159,25 @@ impl Confirming {
         }))
     }
 
-    /// Carries the question on: appended, sent, its answer appended and read, each once.
+    /// The reserve's answer, built and not yet known to be in the log ([`crate::pending`]).
+    pub(super) fn unwritten(&mut self) -> Option<crate::pending::Unwritten<'_>> {
+        let receipt = &mut self.answer_receipt;
+        self.answer_entry
+            .as_ref()
+            .and_then(|entry| crate::pending::held(entry, receipt))
+    }
+
+    /// Carries the question on: appended, sent, its answer appended and read, each once. A question that comes to no
+    /// answer is given up, and its check closed.
     pub(super) fn go_on(&mut self, desk: &mut Desk<'_, '_>) -> Result<Confirmation, ArrivalError> {
+        let answered = self.carry(desk)?;
+        if matches!(answered, Confirmation::Unanswered) {
+            desk.parts.catalogue.abandon_check(&self.ticket);
+        }
+        Ok(answered)
+    }
+
+    fn carry(&mut self, desk: &mut Desk<'_, '_>) -> Result<Confirmation, ArrivalError> {
         // Appended before it is sent, so the log binds its answer to the order before the answer exists.
         journal::once(
             &mut *desk.parts.log,
@@ -184,22 +202,29 @@ impl Confirming {
                 transaction: Some(self.transaction.clone()),
                 node: None,
             };
-            self.answer_entry = Some(
-                journal::stated(
-                    &mut *desk.parts.evidence,
-                    desk.parts.clock,
-                    answer,
-                    maker,
-                    &presenter,
-                    Some(about),
-                )?
-                .0,
-            );
+            match journal::stated(
+                &mut *desk.parts.evidence,
+                desk.parts.clock,
+                answer,
+                maker,
+                &presenter,
+                Some(about),
+            ) {
+                Ok((entry, _)) => self.answer_entry = Some(entry),
+                Err(ArrivalError::Unrecordable | ArrivalError::Log(AppendFailure::Refused(_))) => {
+                    return Ok(dropped(&self.reserve, answer));
+                }
+                Err(why) => return Err(why),
+            }
         }
         let Some(entry) = &self.answer_entry else {
             return Ok(Confirmation::Unanswered);
         };
-        let receipt = journal::once(&mut *desk.parts.log, entry, &mut self.answer_receipt)?;
+        let receipt = match journal::once(&mut *desk.parts.log, entry, &mut self.answer_receipt) {
+            Ok(receipt) => receipt,
+            Err(AppendFailure::Refused(_)) => return Ok(dropped(&self.reserve, answer)),
+            Err(why) => return Err(why.into()),
+        };
         let verdict = match &self.verdict {
             Some(verdict) => verdict.clone(),
             None => {
@@ -223,6 +248,17 @@ impl Confirming {
             Verdict::Refused(_) | Verdict::NotKnown => Confirmation::Unanswered,
         })
     }
+}
+
+/// An answer that can never be recorded is no answer: it says nothing of the funds, and the question is asked again
+/// as after silence. One the store or the log can't take now is held instead, and recorded later.
+fn dropped(reserve: &Id, answer: &[u8]) -> Confirmation {
+    eprintln!(
+        "rutent: an answer of reserve {} to a balance verification can never be recorded and is dropped: sha-256 {}",
+        reserve.as_str(),
+        rutent_prov::module::wire::sha256(answer)
+    );
+    Confirmation::Unanswered
 }
 
 /// The question in its envelope, made by the operator at Core's clock for the bounds' deployment and protocol

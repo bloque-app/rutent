@@ -14,9 +14,9 @@
 
 use rutent_contracts::core_internal::calls::{AppendFailure, Evidence, GeneralEntry, Log};
 use rutent_contracts::core_internal::{
-    About, Actor, ActorKind, Attribution, Entry, Outcome, Receipt, Role, ShapeId, SignedWith,
-    StatedEntry, StatedKind, StatedOutcome, StatedStatus, StatedTimeSource, StatedWhat, StatedWhen,
-    TimeSource, VerifiedEntry, VerifiedKind, Violation, What, When,
+    About, Actor, ActorKind, Attribution, Entry, Outcome, Receipt, Role, SignedWith, StatedEntry,
+    StatedKind, StatedOutcome, StatedStatus, StatedTimeSource, StatedWhat, StatedWhen, TimeSource,
+    VerifiedEntry, VerifiedKind, Violation, What, When,
 };
 use rutent_contracts::provider_role::Signature;
 use rutent_contracts::router_api::{Id, Timestamp};
@@ -138,7 +138,8 @@ pub(super) fn stated(
 ) -> Result<GeneralEntry, ReversalError> {
     let claimed: Claimed =
         serde_json::from_slice(bytes).map_err(|_| ReversalError::Unrecordable)?;
-    let shape = ShapeId::new(claimed.shape).ok_or(ReversalError::Unrecordable)?;
+    let shape =
+        rutent_prov::catalogue::statable_shape(claimed.shape).ok_or(ReversalError::Unrecordable)?;
     let made_at = Timestamp::new(claimed.made_at).ok_or(ReversalError::Unrecordable)?;
     let received_at = now(clock)?;
     let kept = evidence.keep(bytes)?;

@@ -346,3 +346,187 @@ fn the_operators_login_files_a_differing_arrival_anew_on_the_real_log() {
         Entry::Verified(VerifiedEntry { what: What::Refiling { .. }, ref who, .. }) if who == &kit::operator_login()
     ));
 }
+
+/// A change that can retire a key the reserve signs its statements with.
+#[derive(Debug, Clone, Copy)]
+enum KeyChange {
+    Advertisement,
+    Revocation,
+    Cutover,
+}
+
+impl KeyChange {
+    fn make(self, core: &mut Core) {
+        use rutent_contracts::core_internal::OperatorSetting;
+        use rutent_contracts::router_api::{ProtocolVersion, Timestamp};
+        use rutent_core_orch::segments::lifecycle::ReleaseChange;
+        match self {
+            KeyChange::Advertisement => {
+                core.retire_statements_key(RESERVE).expect("listed");
+            }
+            KeyChange::Revocation => {
+                let version = id("1.0.0");
+                core.change_release(RESERVE, ReleaseChange::Revoke { version: &version })
+                    .expect("revoked");
+            }
+            KeyChange::Cutover => {
+                core.set_setting(&OperatorSetting::Cutover {
+                    version: ProtocolVersion::new("3.0.0").expect("a version"),
+                    cutover: Timestamp::new("2030-01-01T00:00:00Z").expect("a time"),
+                })
+                .expect("set");
+            }
+        }
+    }
+
+    /// Whether `entry` is what the change leaves on the log.
+    fn is_its(self, entry: &rutent_contracts::core_internal::Entry) -> bool {
+        use rutent_contracts::core_internal::{Action, CatalogueChange, Entry};
+        match (self, entry) {
+            (KeyChange::Advertisement, Entry::Stated(s)) => {
+                s.what.statement.as_str() == rutent_contracts::provider_role::ADVERTISEMENT_SHAPE
+            }
+            (_, Entry::Verified(v)) => matches!(&v.what, What::Effect {
+                action: Action::ChangeCatalogue { change, .. }, ..
+            } if match self {
+                KeyChange::Revocation => *change == CatalogueChange::RevokeRelease,
+                _ => *change == CatalogueChange::SetSetting,
+            }),
+            _ => false,
+        }
+    }
+}
+
+/// `held` leaves the reserve's statement of `shape` waiting, the log taking none of that shape; the log takes them
+/// again and `change` is made. The statement goes in first, and the log holds it verified.
+fn the_reserves_statement_goes_in_before(
+    core: &mut Core,
+    shape: &'static str,
+    change: KeyChange,
+    held: impl FnOnce(&mut Core),
+) {
+    use rutent_contracts::core_internal::{Attribution, Entry};
+    core.refuse_log_appends(shape, 1_000);
+    held(core);
+    core.refuse_log_appends(shape, 0);
+    let before = core.log().entries().len();
+    change.make(core);
+    let entries = core.log().entries()[before..].to_vec();
+    let its = entries
+        .iter()
+        .position(|(_, e)| change.is_its(e))
+        .expect("the change's entry");
+    let statement = entries.iter().position(|(_, e)| {
+        matches!(e, Entry::Stated(s) if s.what.statement.as_str() == shape
+            && s.attribution.maker().acts.as_str() == RESERVE
+            && matches!(s.attribution, Attribution::Verified { .. }))
+    });
+    assert!(
+        statement.is_some_and(|at| at < its),
+        "{change:?}: the statement at {statement:?}, the change at {its}"
+    );
+}
+
+fn a_waiting_notice_goes_in_before(change: KeyChange) {
+    let (mut core, _) = Scenario::new("Arrivals", "AC-10", Given::one_reserve(Staged::AtOnce))
+        .core(1, &mut Reference);
+    let reported = report(&core, AMOUNT);
+    the_reserves_statement_goes_in_before(&mut core, NOTICE_SHAPE, change, |core| {
+        core.arrive(&reported).expect_err("the log takes no notice");
+    });
+}
+
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_waiting_arrival_notice_is_written_before_an_advertisement_retires_its_key() {
+    a_waiting_notice_goes_in_before(KeyChange::Advertisement);
+}
+
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_waiting_arrival_notice_is_written_before_its_release_is_revoked() {
+    a_waiting_notice_goes_in_before(KeyChange::Revocation);
+}
+
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_waiting_arrival_notice_is_written_before_a_cutover() {
+    a_waiting_notice_goes_in_before(KeyChange::Cutover);
+}
+
+/// The reserve's answer to Core's question about an arrival held against an open order.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_waiting_answer_about_an_arrival_is_written_before_an_advertisement_retires_its_key() {
+    use rutent_core_orch::intake::{Status as IntakeStatus, Told};
+    let (mut core, _) = Scenario::new("Arrivals", "AC-10", Given::one_reserve(Staged::AtOnce))
+        .core(1, &mut Reference);
+    let customer = kit::customer();
+    let session = core.open_session(&customer).expect("a session");
+    let told = core
+        .request(base_request("req-open", AMOUNT, &session))
+        .expect("the request is taken");
+    let order = Core::order_of(&told).expect("the order opens");
+    let Told::Exists {
+        status: IntakeStatus::Quoted { digest, .. },
+        ..
+    } = core.quote(&customer, &order).expect("quoted")
+    else {
+        panic!("the order is quoted");
+    };
+    core.accept(&customer, &order, &digest).expect("accepted");
+    let less = (AMOUNT.parse::<u64>().expect("an amount") / 2).to_string();
+    let reported = report(&core, &less);
+    the_reserves_statement_goes_in_before(
+        &mut core,
+        rutent_contracts::provider_role::RESULT_SHAPE,
+        KeyChange::Advertisement,
+        |core| {
+            core.arrive(&reported).expect_err("the log takes no answer");
+        },
+    );
+}
+
+/// The reserve's answer to Core's question about a deposit it is filing on.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_waiting_answer_about_a_filed_deposit_is_written_before_an_advertisement_retires_its_key() {
+    let given = Given {
+        providers: vec![
+            Spec::of(SimRole::Reserve, RESERVE).starting_routes_on_automatic_deposits(),
+        ],
+        ..Given::one_reserve(Staged::AtOnce)
+    };
+    let (mut core, _) = Scenario::new("Arrivals", "AC-10", given).core(1, &mut Reference);
+    let reported = report(&core, AMOUNT);
+    let Arrived::NoOrder { arrival } = core.arrive(&reported).expect("the arrival is taken") else {
+        panic!("the arrival opens no order");
+    };
+    let session = core.open_session(&kit::customer()).expect("a session");
+    let request = base_request("req-deposit", AMOUNT, &session);
+    let customer = kit::customer().party;
+    let filing = Filing {
+        request: id("deposit-1"),
+        filer: kit::operator_login(),
+        arrival,
+        parties: Parties {
+            requester: customer.clone(),
+            beneficiary: customer.clone(),
+            settlement_account_at: None,
+            payer: customer,
+        },
+        session,
+        destination: request.destination,
+        route: request.route,
+        inputs: request.inputs,
+        needs: Vec::new(),
+    };
+    the_reserves_statement_goes_in_before(
+        &mut core,
+        rutent_contracts::provider_role::RESULT_SHAPE,
+        KeyChange::Advertisement,
+        |core| {
+            core.file(filing).expect_err("the log takes no answer");
+        },
+    );
+}

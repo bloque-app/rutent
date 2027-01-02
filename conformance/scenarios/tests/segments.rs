@@ -232,6 +232,9 @@ fn segment_on_a_version_marked_stale_through_policy_moves_to_the_newest() {
                 },
                 &*clock,
                 fresh,
+                &mut Default::default(),
+                &mut Default::default(),
+                &mut Default::default(),
                 &ReleaseAsked {
                     provider: &provider,
                     change: ReleaseChange::MarkStale { version: &stale },

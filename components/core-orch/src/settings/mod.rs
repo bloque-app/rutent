@@ -134,6 +134,9 @@ pub struct Targets<'a> {
     pub arrivals: Option<&'a mut Arrivals>,
     /// Core's reversals: how often a reversal is asked again (`reversal_retries`, `T-020-61`).
     pub reversals: Option<&'a mut crate::reversal::Reversals>,
+    /// Core's mover, whose statements still waiting for the log go in, with the segments' and the reversals', before a
+    /// protocol cutover voids any ([`crate::pending::write`]). A caller applying live settings passes all three.
+    pub mover: Option<&'a mut crate::stuck::Mover>,
     /// Core's reader adapter: a public node's `confirmations`, which its start-up check holds a light client's
     /// listing to, and which a live setting may not give a light client's network (`T-031-02` part 8). Left out, as
     /// `Targets::default()` leaves it, a live `confirmations` on a light client's network is not refused here, only at
@@ -402,6 +405,18 @@ impl Settings {
             return Err(SettingRefused::Rests {
                 node: node.network.clone(),
             });
+        }
+        if matches!(asked.setting, OperatorSetting::Cutover { .. })
+            && let (Some(segments), Some(reversals), Some(mover), Some(arrivals)) = (
+                targets.segments.as_deref_mut(),
+                targets.reversals.as_deref_mut(),
+                targets.mover.as_deref_mut(),
+                targets.arrivals.as_deref_mut(),
+            )
+        {
+            for why in crate::pending::write(None, segments, reversals, mover, arrivals, log)? {
+                eprintln!("rutent: a statement waiting for the log is refused for good: {why:?}");
+            }
         }
         let receipt = journal::append(
             log,

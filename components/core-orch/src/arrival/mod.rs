@@ -502,6 +502,24 @@ pub struct Arrivals {
 }
 
 impl Arrivals {
+    /// The reserves' notices and answers it built that the log has not taken ([`crate::pending`]).
+    pub(crate) fn unwritten(&mut self) -> impl Iterator<Item = crate::pending::Unwritten<'_>> {
+        let noted = self.notices.iter_mut().flat_map(|noted| {
+            let notice = crate::pending::held(&noted.notice, &mut noted.notice_receipt);
+            let answer = noted
+                .confirming
+                .as_mut()
+                .and_then(|(_, confirming)| confirming.unwritten());
+            notice.into_iter().chain(answer)
+        });
+        let filed = self
+            .runs
+            .values_mut()
+            .chain(self.ended.iter_mut())
+            .filter_map(filing::Run::unwritten);
+        noted.chain(filed)
+    }
+
     /// None recorded yet.
     pub fn new() -> Self {
         Self::default()

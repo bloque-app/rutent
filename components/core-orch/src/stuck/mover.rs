@@ -38,6 +38,7 @@
 //! `Unknown`, with the drain kept whole and the part held. The calls the provider's module makes are named for no
 //! route: a call it makes is refused (`REQ-MDL-21`), which fails closed.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use rutent_contracts::core_internal::calls::{AppendFailure, Evidence, GeneralEntry};
@@ -226,6 +227,18 @@ pub struct HandOnRefusal {
 }
 
 impl Mover {
+    /// The statements it built that the log has not taken ([`crate::pending`]).
+    pub(crate) fn unwritten(&mut self) -> impl Iterator<Item = crate::pending::Unwritten<'_>> {
+        let answers = self.kept.values_mut().filter_map(|kept| match kept {
+            Kept::Flight(flight) => flight.answer.as_mut(),
+            _ => None,
+        });
+        self.statements
+            .values_mut()
+            .chain(answers)
+            .map(|step| (Cow::Borrowed(&step.entry), &mut step.receipt))
+    }
+
     /// The refusals not yet handed on, oldest first; the list is emptied.
     pub fn take_refusals(&self) -> Vec<HandOnRefusal> {
         self.refused

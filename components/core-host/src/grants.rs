@@ -418,6 +418,27 @@ impl CoreHost {
             reserve_refused.borrow_mut().extend(refused);
             listed = Some(bytes.to_vec());
         };
+        let segments = &mut self.segments;
+        let reversals = &mut self.reversals;
+        let mover = &mut self.mover;
+        let arrivals = &mut self.arrivals;
+        let mut pending =
+            |maker: &str, log: &mut dyn rutent_contracts::core_internal::calls::Log| {
+                let refused = rutent_core_orch::pending::write(
+                    Some(maker),
+                    segments,
+                    reversals,
+                    mover,
+                    arrivals,
+                    log,
+                )?;
+                for why in refused {
+                    eprintln!(
+                        "rutent: a statement of {maker} waiting for the log is refused for good: {why:?}"
+                    );
+                }
+                Ok(())
+            };
         let advertised = advertise(
             &bytes,
             &mut self.catalogue,
@@ -428,6 +449,7 @@ impl CoreHost {
                 received_at,
                 accepted: &accepted,
                 joined: &mut joined,
+                pending: &mut pending,
             },
         );
         let world = listed.map(|bytes| self.hand_to_world(&bytes));

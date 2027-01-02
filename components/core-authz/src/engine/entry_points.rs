@@ -310,6 +310,11 @@ pub(super) const CARRIES_OUT_NOTHING: &[(&str, &str, &str)] = &[
         "the balance checks' register (REQ-CAT-3)",
     ),
     (
+        "abandon_check",
+        "prov/src/catalogue/balance.rs",
+        "the balance checks' register (REQ-CAT-3)",
+    ),
+    (
         "sweep_silent",
         "prov/src/catalogue/balance.rs",
         "the balance checks' register (REQ-CAT-3)",

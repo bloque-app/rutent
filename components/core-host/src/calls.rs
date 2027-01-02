@@ -595,6 +595,7 @@ impl CoreHost {
                 cadences: Some(self.schedule.cadences_mut()),
                 arrivals: Some(&mut self.arrivals),
                 reversals: Some(&mut self.reversals),
+                mover: Some(&mut self.mover),
                 readers: Some(&mut self.readers),
                 tick_period_ms: Some(self.tick.period_ms),
                 price_validity_seconds: Some(self.prices.validity_seconds()),
@@ -684,6 +685,9 @@ impl CoreHost {
             &mut releases,
             &self.clock,
             &mut self.fresh,
+            &mut self.reversals,
+            &mut self.mover,
+            &mut self.arrivals,
             &ReleaseAsked {
                 provider: &provider,
                 change,

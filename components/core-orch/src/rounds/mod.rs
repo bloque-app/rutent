@@ -1216,6 +1216,9 @@ impl Run<'_, '_> {
             receipt,
         });
         let Some(answer) = self.parts.providers.ask(&provider, &bytes) else {
+            if let Some(ticket) = &ticket {
+                self.parts.catalogue.abandon_check(ticket);
+            }
             return Ok(());
         };
         let ours = ask::transaction_of(&answer).as_deref() == Some(transaction.as_str());
@@ -1230,6 +1233,8 @@ impl Run<'_, '_> {
                         self.parts.clock.now().floor(),
                     )
                 });
+            // An answer that couldn't be read as one leaves nothing to wait for.
+            self.parts.catalogue.abandon_check(&ticket);
             yes = ours
                 && verdict == Some(Verdict::Yes)
                 && matches!(order.presence, Presence::User { .. });

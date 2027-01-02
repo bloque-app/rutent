@@ -2772,3 +2772,55 @@ fn stuck_mover_takes_a_holdouts_later_statement_after_the_cutover_for_a_move_beg
         Some(Resolved::Done)
     );
 }
+
+/// The provider's answer the mover holds, the log having taken none of it, is written with the statements waiting
+/// before a key change.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_moves_waiting_answer_is_among_the_statements_written_before_a_key_change() {
+    let (mut world, mut core, mut stuck) = stuck_by_no_route();
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let permitted = decide(
+        &mut core,
+        &mut stuck,
+        &mut policy,
+        &alice,
+        &to_origin(AMOUNT),
+    )
+    .expect("asked");
+    for _ in 0..rutent_core_orch::stuck::APPEND_TRIES {
+        core.log
+            .borrow_mut()
+            .faults
+            .push_back((On::StatedResult, Fault::Unavailable));
+    }
+    let tried = deliver(
+        &mut core,
+        &mut world,
+        &mut stuck,
+        &mut mover,
+        &mut policy,
+        &decided(&permitted),
+        &bob,
+    );
+    assert!(
+        matches!(tried.moved, Err(ResolveError::Append(_))),
+        "{:?}",
+        tried.moved
+    );
+    let transaction = decided_transaction(&core);
+    assert_eq!(stated_under(&core, &transaction).len(), 1, "the question");
+    let refused = rutent_core_orch::pending::write(
+        Some(origin_reserve()),
+        &mut Default::default(),
+        &mut Default::default(),
+        &mut mover,
+        &mut Default::default(),
+        &mut General(std::rc::Rc::clone(&core.log)),
+    )
+    .expect("the log takes entries");
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(stated_under(&core, &transaction).len(), 2, "the answer too");
+}

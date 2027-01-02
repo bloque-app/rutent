@@ -388,6 +388,33 @@ impl Catalogue {
         verdict
     }
 
+    /// Closes a check its asker gave up on, with no answer it could use: the reserve is marked from the moment that
+    /// answer was due, and an answer in time to a later check takes the mark off, as ever. An answered check is closed
+    /// already, and this does nothing.
+    pub fn abandon_check(&mut self, ticket: &CheckTicket) {
+        let Some(within) = self.checks.answer_within else {
+            return;
+        };
+        let Some(pending) = self.checks.pending.remove(&ticket.id) else {
+            return;
+        };
+        let due = Instant(pending.asked_at.0.saturating_add(within));
+        let since = self
+            .checks
+            .unavailable
+            .entry(pending.provider.clone())
+            .or_insert(due);
+        *since = (*since).min(due);
+        if !pending.marked {
+            self.checks.alerts.push(Alert {
+                provider: pending.provider,
+                asked_at: pending.asked_at,
+                marked_at: due,
+                transaction: pending.transaction,
+            });
+        }
+    }
+
     /// Marks every reserve whose check went unanswered past the operator's time, and returns the alerts raised
     /// now (`REQ-CAT-19`, `NFR-8`). A reserve is out from the moment its answer was due, not from when this ran.
     pub fn sweep_silent(&mut self, at: Instant) -> Vec<Alert> {

@@ -480,6 +480,11 @@ impl Arrivals {
 }
 
 impl Run {
+    /// The answer it holds about its deposit ([`crate::pending`]).
+    pub(super) fn unwritten(&mut self) -> Option<crate::pending::Unwritten<'_>> {
+        self.confirming.as_mut().and_then(Confirming::unwritten)
+    }
+
     /// The wait of `order` for its customer, rebuilt from the log (`T-020-51`, `reopen.rs`): the deposit `arrival`
     /// held against it, the authorisation policy permitted, when its first quote was shown (`since`, in nanoseconds
     /// since the Unix epoch) and the digest of the one the log shows last. The filing is what the log holds of it and
