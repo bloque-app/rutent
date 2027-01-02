@@ -177,6 +177,7 @@ impl Core {
             &mut self.fresh,
             &mut self.life.reversals,
             &mut self.mover,
+            &mut self.arrivals,
             &ReleaseAsked {
                 provider: &provider,
                 change,

@@ -4,16 +4,25 @@
 //! goes in before a change that retires a key: an advertisement that drops it, a release revoked or accepted again with
 //! another key, a protocol cutover.
 
+use std::borrow::Cow;
+
 use rutent_contracts::core_internal::calls::{AppendFailure, GeneralEntry, Log};
 use rutent_contracts::core_internal::{Attribution, Entry, Receipt, Violation};
 use rutent_contracts::router_api::Id;
 
+use crate::arrival::Arrivals;
 use crate::reversal::Reversals;
 use crate::segments::Segments;
 use crate::stuck::Mover;
 
 /// A statement built and not taken yet: its entry, and where its receipt is kept once the log takes it.
-pub(crate) type Unwritten<'a> = (&'a GeneralEntry, &'a mut Option<Receipt>);
+pub(crate) type Unwritten<'a> = (Cow<'a, GeneralEntry>, &'a mut Option<Receipt>);
+
+/// The statement `entry`, kept with where its receipt goes; `None` for one the general handle doesn't take.
+pub(crate) fn held<'a>(entry: &Entry, receipt: &'a mut Option<Receipt>) -> Option<Unwritten<'a>> {
+    let entry = GeneralEntry::try_from(entry.clone()).ok()?;
+    Some((Cow::Owned(entry), receipt))
+}
 
 /// Who makes the statement of `entry`, and when Core received it.
 fn claimed(entry: &GeneralEntry) -> Option<(&Id, i128)> {
@@ -37,24 +46,27 @@ pub fn write(
     segments: &mut Segments,
     reversals: &mut Reversals,
     mover: &mut Mover,
+    arrivals: &mut Arrivals,
     log: &mut dyn Log,
 ) -> Result<Vec<Violation>, AppendFailure> {
     let mut held: Vec<(i128, Unwritten<'_>)> = segments
         .unwritten()
         .chain(reversals.unwritten())
         .chain(mover.unwritten())
+        .chain(arrivals.unwritten())
         .filter(|(_, receipt)| receipt.is_none())
         .filter_map(|(entry, receipt)| {
-            let (by, received) = claimed(entry)?;
+            let (by, received) = claimed(&entry)?;
             maker
                 .is_none_or(|maker| by.as_str() == maker)
-                .then_some((received, (entry, receipt)))
+                .then_some(received)
+                .map(|received| (received, (entry, receipt)))
         })
         .collect();
     held.sort_by_key(|(received, _)| *received);
     let mut refused = Vec::new();
     for (_, (entry, receipt)) in held {
-        match crate::segments::append_general(log, entry) {
+        match crate::segments::append_general(log, &entry) {
             Ok(taken) => *receipt = Some(taken),
             Err(AppendFailure::Refused(why)) => refused.push(why),
             Err(unavailable) => return Err(unavailable),

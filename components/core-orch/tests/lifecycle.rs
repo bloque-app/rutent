@@ -403,6 +403,7 @@ fn ask(action: &str, platform: &mut Platform, policy: &mut Answering, log: &mut 
                         &mut Ids::default(),
                         &mut Default::default(),
                         &mut Default::default(),
+                        &mut Default::default(),
                         &release(change),
                     )
                     .map(|c| format!("{c:?}"))
@@ -498,6 +499,7 @@ fn operator_confirms_a_providers_releases_only_on_a_permitted_decision() {
                 platform,
                 &clock(),
                 &mut Ids::default(),
+                &mut Default::default(),
                 &mut Default::default(),
                 &mut Default::default(),
                 &ReleaseAsked {
@@ -610,6 +612,7 @@ fn a_restriction_the_platform_took_unrecorded_is_recorded_done() {
         &mut platform,
         &clock(),
         &mut Ids::default(),
+        &mut Default::default(),
         &mut Default::default(),
         &mut Default::default(),
         &ReleaseAsked {
@@ -771,6 +774,7 @@ fn restriction_the_platform_could_not_record_before_a_crash_still_holds_after_co
         &mut Ids::default(),
         &mut Default::default(),
         &mut Default::default(),
+        &mut Default::default(),
         &ReleaseAsked {
             provider: &provider,
             change: ReleaseChange::DeclareExploited {
@@ -794,6 +798,7 @@ fn restriction_the_platform_could_not_record_before_a_crash_still_holds_after_co
         &mut platform,
         &clock(),
         &mut Ids::default(),
+        &mut Default::default(),
         &mut Default::default(),
         &mut Default::default(),
         &ReleaseAsked {
@@ -847,6 +852,7 @@ fn restriction_whose_result_the_log_did_not_take_is_taken_again_before_a_confirm
         &mut Ids::default(),
         &mut Default::default(),
         &mut Default::default(),
+        &mut Default::default(),
         &ReleaseAsked {
             provider: &provider,
             change: ReleaseChange::DeclareExploited {
@@ -872,6 +878,7 @@ fn restriction_whose_result_the_log_did_not_take_is_taken_again_before_a_confirm
         &mut platform,
         &clock(),
         &mut Ids::default(),
+        &mut Default::default(),
         &mut Default::default(),
         &mut Default::default(),
         &ReleaseAsked {
@@ -1016,6 +1023,7 @@ fn restriction_refused_before_its_result_was_written_does_not_hold_its_provider_
         &mut Ids::default(),
         &mut Default::default(),
         &mut Default::default(),
+        &mut Default::default(),
         &ReleaseAsked {
             provider: &provider,
             change: ReleaseChange::MarkStale { version: &stale },
@@ -1049,6 +1057,7 @@ fn restriction_refused_before_its_result_was_written_does_not_hold_its_provider_
         &mut platform,
         &clock(),
         &mut Ids::default(),
+        &mut Default::default(),
         &mut Default::default(),
         &mut Default::default(),
         &ReleaseAsked {
@@ -1087,6 +1096,7 @@ fn withdrawal_is_not_taken_again_for_a_release_resubmitted_under_a_new_digest() 
         &mut Ids::default(),
         &mut Default::default(),
         &mut Default::default(),
+        &mut Default::default(),
         &ReleaseAsked {
             provider: &provider,
             change: ReleaseChange::Withdraw { version: &version },
@@ -1117,6 +1127,7 @@ fn withdrawal_is_not_taken_again_for_a_release_resubmitted_under_a_new_digest() 
         &mut platform,
         &clock(),
         &mut Ids::default(),
+        &mut Default::default(),
         &mut Default::default(),
         &mut Default::default(),
         &ReleaseAsked {
@@ -1251,6 +1262,7 @@ fn stale_mark_of_a_version_the_platform_holds_no_release_of_stays_open() {
         &mut Stranger,
         &clock(),
         &mut Ids::default(),
+        &mut Default::default(),
         &mut Default::default(),
         &mut Default::default(),
         &ReleaseAsked {
@@ -1436,6 +1448,7 @@ fn stale_mark_of_the_revoked_version_with_no_result(
         &mut Ids::default(),
         &mut Default::default(),
         &mut Default::default(),
+        &mut Default::default(),
         &ReleaseAsked {
             provider: &provider,
             change: ReleaseChange::MarkStale { version: &revoked },
@@ -1477,6 +1490,7 @@ fn confirm_held(
         platform,
         &clock(),
         &mut Ids::default(),
+        &mut Default::default(),
         &mut Default::default(),
         &mut Default::default(),
         &ReleaseAsked {
@@ -1644,6 +1658,7 @@ fn stale_mark_asked_again(
         platform,
         &clock(),
         &mut Ids::default(),
+        &mut Default::default(),
         &mut Default::default(),
         &mut Default::default(),
         &ReleaseAsked {

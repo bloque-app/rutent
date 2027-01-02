@@ -100,6 +100,7 @@ pub mod command;
 mod journal;
 mod judge;
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use rutent_contracts::core_internal::calls::{AppendFailure, Decisions, Evidence, Reads};
@@ -673,6 +674,12 @@ impl Reversals {
     /// The statements it built that the log has not taken ([`crate::pending`]).
     pub(crate) fn unwritten(&mut self) -> impl Iterator<Item = crate::pending::Unwritten<'_>> {
         let later = self.later.values_mut().flatten().map(|(_, step)| step);
+        // Being stated again: the next restatement adopts the receipt this gives it.
+        let again = self
+            .standing
+            .values_mut()
+            .flat_map(|marks| marks.values_mut())
+            .filter_map(|mark| mark.again.as_mut());
         let held = self.reversals.values_mut().flat_map(|reversal| {
             reversal
                 .reports
@@ -699,8 +706,9 @@ impl Reversals {
                 )
         });
         later
+            .chain(again)
             .chain(held)
-            .map(|step| (&step.entry, &mut step.receipt))
+            .map(|step| (Cow::Borrowed(&step.entry), &mut step.receipt))
     }
 
     /// Nothing owed yet.

@@ -421,10 +421,17 @@ impl CoreHost {
         let segments = &mut self.segments;
         let reversals = &mut self.reversals;
         let mover = &mut self.mover;
+        let arrivals = &mut self.arrivals;
         let mut pending =
             |maker: &str, log: &mut dyn rutent_contracts::core_internal::calls::Log| {
-                let refused =
-                    rutent_core_orch::pending::write(Some(maker), segments, reversals, mover, log)?;
+                let refused = rutent_core_orch::pending::write(
+                    Some(maker),
+                    segments,
+                    reversals,
+                    mover,
+                    arrivals,
+                    log,
+                )?;
                 for why in refused {
                     eprintln!(
                         "rutent: a statement of {maker} waiting for the log is refused for good: {why:?}"

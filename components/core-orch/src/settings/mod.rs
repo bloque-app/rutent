@@ -407,13 +407,14 @@ impl Settings {
             });
         }
         if matches!(asked.setting, OperatorSetting::Cutover { .. })
-            && let (Some(segments), Some(reversals), Some(mover)) = (
+            && let (Some(segments), Some(reversals), Some(mover), Some(arrivals)) = (
                 targets.segments.as_deref_mut(),
                 targets.reversals.as_deref_mut(),
                 targets.mover.as_deref_mut(),
+                targets.arrivals.as_deref_mut(),
             )
         {
-            for why in crate::pending::write(None, segments, reversals, mover, log)? {
+            for why in crate::pending::write(None, segments, reversals, mover, arrivals, log)? {
                 eprintln!("rutent: a statement waiting for the log is refused for good: {why:?}");
             }
         }

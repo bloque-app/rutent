@@ -159,6 +159,14 @@ impl Confirming {
         }))
     }
 
+    /// The reserve's answer, built and not yet known to be in the log ([`crate::pending`]).
+    pub(super) fn unwritten(&mut self) -> Option<crate::pending::Unwritten<'_>> {
+        let receipt = &mut self.answer_receipt;
+        self.answer_entry
+            .as_ref()
+            .and_then(|entry| crate::pending::held(entry, receipt))
+    }
+
     /// Carries the question on: appended, sent, its answer appended and read, each once. A question that comes to no
     /// answer is given up, and its check closed.
     pub(super) fn go_on(&mut self, desk: &mut Desk<'_, '_>) -> Result<Confirmation, ArrivalError> {

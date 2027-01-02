@@ -2536,10 +2536,18 @@ impl Core {
         let segments = &mut self.segments;
         let reversals = &mut self.life.reversals;
         let mover = &mut self.mover;
+        let arrivals = &mut self.arrivals;
         let mut pending =
             |maker: &str, log: &mut dyn rutent_contracts::core_internal::calls::Log| {
-                rutent_core_orch::pending::write(Some(maker), segments, reversals, mover, log)
-                    .map(drop)
+                rutent_core_orch::pending::write(
+                    Some(maker),
+                    segments,
+                    reversals,
+                    mover,
+                    arrivals,
+                    log,
+                )
+                .map(drop)
             };
         let mut general = Refusing {
             log: &mut self.general,

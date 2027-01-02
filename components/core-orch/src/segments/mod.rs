@@ -103,6 +103,7 @@ pub mod roll_back;
 mod sign;
 mod unread;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use rutent_contracts::core_internal::calls::{
@@ -1331,10 +1332,10 @@ impl Segments {
             let steps = flight
                 .steps
                 .values_mut()
-                .map(|step| (&step.entry, &mut step.receipt));
+                .map(|step| (Cow::Borrowed(&step.entry), &mut step.receipt));
             let late = flight.late.values_mut().filter_map(|kept| {
                 let receipt = &mut kept.receipt;
-                kept.entry.as_ref().map(|entry| (entry, receipt))
+                kept.entry.as_ref().map(|e| (Cow::Borrowed(e), receipt))
             });
             steps.chain(late)
         })

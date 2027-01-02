@@ -687,6 +687,7 @@ impl CoreHost {
             &mut self.fresh,
             &mut self.reversals,
             &mut self.mover,
+            &mut self.arrivals,
             &ReleaseAsked {
                 provider: &provider,
                 change,

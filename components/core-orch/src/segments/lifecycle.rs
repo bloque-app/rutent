@@ -943,7 +943,7 @@ impl Segments {
     /// refused. An effect is marked acted on only once the platform took it.
     ///
     /// Before a revocation or an acceptance, which can retire a key, the provider's statements still waiting for the
-    /// log are written ([`crate::pending::write`]), `reversals` and `mover` holding theirs: where the log can't take
+    /// log are written ([`crate::pending::write`]), `reversals`, `mover` and `arrivals` holding theirs: where the log can't take
     /// one now, no effect is recorded.
     #[allow(clippy::too_many_arguments)]
     pub fn change_release(
@@ -955,6 +955,7 @@ impl Segments {
         fresh: &mut dyn Fresh,
         reversals: &mut crate::reversal::Reversals,
         mover: &mut crate::stuck::Mover,
+        arrivals: &mut crate::arrival::Arrivals,
         asked: &ReleaseAsked<'_>,
     ) -> Result<Changed, ReleaseRefused> {
         let action = asked.change.action(asked.provider);
@@ -988,7 +989,8 @@ impl Segments {
             ReleaseChange::Accept { .. } | ReleaseChange::Revoke { .. }
         ) {
             let provider = asked.provider.as_str();
-            for why in crate::pending::write(Some(provider), self, reversals, mover, log)? {
+            for why in crate::pending::write(Some(provider), self, reversals, mover, arrivals, log)?
+            {
                 eprintln!(
                     "rutent: a statement of {provider} waiting for the log is refused for good: {why:?}"
                 );

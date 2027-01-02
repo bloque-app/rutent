@@ -38,6 +38,7 @@
 //! `Unknown`, with the drain kept whole and the part held. The calls the provider's module makes are named for no
 //! route: a call it makes is refused (`REQ-MDL-21`), which fails closed.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use rutent_contracts::core_internal::calls::{AppendFailure, Evidence, GeneralEntry};
@@ -230,7 +231,7 @@ impl Mover {
     pub(crate) fn unwritten(&mut self) -> impl Iterator<Item = crate::pending::Unwritten<'_>> {
         self.statements
             .values_mut()
-            .map(|step| (&step.entry, &mut step.receipt))
+            .map(|step| (Cow::Borrowed(&step.entry), &mut step.receipt))
     }
 
     /// The refusals not yet handed on, oldest first; the list is emptied.
