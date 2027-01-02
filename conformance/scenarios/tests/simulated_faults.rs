@@ -6222,8 +6222,10 @@ fn a_pending_result_goes_in_before(
     core.refuse_log_appends(RESULT_SHAPE, 0);
     make(&mut core);
     let entries = core.log().entries().to_vec();
+    // An earlier change of the same kind is in the log from the setup, so the effect is looked for after the result.
     let effect = entries
         .iter()
+        .skip(before)
         .position(|(_, e)| {
             matches!(e, Entry::Verified(v) if matches!(&v.what, What::Effect {
                 action: Action::ChangeCatalogue { change: c, .. }, ..
@@ -6234,8 +6236,8 @@ fn a_pending_result_goes_in_before(
         |(_, e)| matches!(e, Entry::Stated(s) if s.what.statement.as_str() == RESULT_SHAPE),
     );
     assert!(
-        result.is_some_and(|at| before + at < effect),
-        "the result at {result:?} after {before}, the effect at {effect}"
+        result.is_some_and(|at| at < effect),
+        "the result at {result:?}, the effect at {effect}, both counted after {before}"
     );
 }
 
