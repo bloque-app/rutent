@@ -6097,6 +6097,46 @@ fn a_statement_arriving_again_while_a_reversal_is_open_is_stated_again() {
     assert_eq!(after, before + 1, "the reversal is still open");
 }
 
+/// A statement being stated again, which the log couldn't take, goes in before an advertisement retires its key: a
+/// restarted Core reads it verified, and a `failed` is not confirmed against it.
+// verifies: REQ-AUD-2, REQ-AUZ-4, INV-4
+#[test]
+fn a_statement_being_stated_again_is_written_before_an_advertisement_retires_its_key() {
+    use rutent_contracts::provider_role::RESULT_SHAPE;
+    use rutent_core_orch::stuck::Resolved;
+    let (mut core, order, deposit, report) = reported_failed_by_its_repeat();
+    let bob = desk("desk-b", "bob");
+    listed(&core, &bob, true);
+    let by_in = by_maker(&mut core, &order, &deposit, IN);
+    let good = signed_result(&mut core, &order, &deposit, (OUT_UNTRACKED, 3), |_| {});
+    let key = core.other_statements_key(0);
+    let advertisement = core
+        .catalogue_takes_statements_key(OUT_UNTRACKED, 0)
+        .expect("listed");
+    let word = signed_now(&core, &good, &key);
+    core.late_delivery(&order, &deposit, &word).expect("kept");
+    core.append_advertisement(&advertisement).expect("taken");
+    core.refuse_log_appends(RESULT_SHAPE, 1_000);
+    core.clock.advance(1_200);
+    core.tick();
+    assert_eq!(
+        entries_signed_with(&mut core, &key),
+        1,
+        "not stated again yet"
+    );
+    core.refuse_log_appends(RESULT_SHAPE, 0);
+    core.take_statements_key(OUT_UNTRACKED, 1).expect("listed");
+    assert_eq!(
+        entries_signed_with(&mut core, &key),
+        2,
+        "stated again first"
+    );
+    let core = reopened_untracked(core);
+    listed(&core, &bob, true);
+    let mut confirm = to_confirm(core, &order, &deposit, &report, Resolved::Failed);
+    failed_stays_unconfirmed(&mut confirm, &by_in);
+}
+
 /// The deposit carried out again and refused for a while, its order's stuck check run, and a key of the provider's that
 /// signs a `succeeded` Core has not listed yet.
 fn before_a_settled_answer_under_another_key() -> (Core, Id, Id, Vec<u8>) {
