@@ -945,6 +945,7 @@ impl Segments {
     /// Before a revocation or an acceptance, which can retire a key, the provider's statements still waiting for the
     /// log are written ([`crate::pending::write`]), `reversals` and `mover` holding theirs: where the log can't take
     /// one now, no effect is recorded.
+    #[allow(clippy::too_many_arguments)]
     pub fn change_release(
         &mut self,
         log: &mut dyn Journal,
