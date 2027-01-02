@@ -58,6 +58,7 @@ fn sources(dir: &Path, into: &mut Vec<PathBuf>) {
     }
 }
 
+// verifies: REQ-AUD-2, REQ-ORD-1, INV-4
 #[test]
 fn every_builder_of_a_stated_entry_refuses_the_advertisements_shape() {
     let components = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
