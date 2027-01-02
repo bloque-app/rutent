@@ -134,6 +134,7 @@ impl Catalogue {
         protocol_version: &str,
     ) {
         self.context = Some((deployment, protocol_version.to_owned()));
+        self.changes += 1;
     }
 
     /// Puts an older protocol version in force until `cutover` (an RFC 3339 UTC time in the contract's form): a
@@ -142,6 +143,7 @@ impl Catalogue {
     /// operator's decided setting reaches here (`T-020-49`, `T-020-54`).
     pub fn set_cutover(&mut self, version: &str, cutover: &str) {
         self.older.insert(version.to_owned(), cutover.to_owned());
+        self.changes += 1;
     }
 
     /// Each older protocol version the operator's setting put in force, with its cutover date, in version order.
@@ -165,6 +167,7 @@ impl Catalogue {
     /// ([`DEFAULT_CLOCK_SKEW_SECONDS`] until set).
     pub fn set_clock_skew(&mut self, seconds: u64) {
         self.skew_secs = Some(seconds);
+        self.changes += 1;
     }
 
     /// The skew allowed, in seconds.
@@ -187,6 +190,7 @@ impl Catalogue {
         // A key the operator trusts for advertising is an advertising key from then on, so no provider can list
         // it for statements first and lock the first advertisement out.
         self.advertising_seen.insert(key);
+        self.changes += 1;
         Ok(())
     }
 
@@ -197,6 +201,7 @@ impl Catalogue {
             return Err(super::CatalogueError::KeyIsAnAdvertisingKey);
         }
         self.statements_seen.insert(key.clone());
+        self.changes += 1;
         Ok(())
     }
 
@@ -330,6 +335,7 @@ impl Catalogue {
             (self.publishers, self.declarations) = backup;
             return done;
         }
+        self.changes += 1;
         for entry in &ad.keys {
             match entry.purpose {
                 KeyPurpose::Advertising => self.advertising_seen.insert(entry.public_key.clone()),
@@ -468,6 +474,44 @@ impl Catalogue {
         versions: &rutent_contracts::provider_role::ProtocolVersions,
         begun: Instant,
     ) -> Result<(), StatementRefusal> {
+        self.verify_statement_by_key(received, at, versions, begun, true)
+    }
+
+    /// A count that rises with every change to what may verify: what verifies at a time is unchanged while it is.
+    pub fn revision(&self) -> u64 {
+        self.changes
+    }
+
+    /// [`Catalogue::verify_statement_under`] for a statement taken and verified before: it is judged with the key its
+    /// maker listed when it says it was made, without asking that the key be in force now, so a key retired since
+    /// changes nothing of it. Only for bytes the log holds under an entry it verified as its maker's: that entry records
+    /// when they were taken, so they can't have been dated back since.
+    ///
+    /// A catalogue rebuilt at a start holds each provider's last accepted advertisement alone. Where it holds none as old
+    /// as the statement, the key record is the log's: the log verified the entry under the key listed then, and verifies
+    /// it again each time it is opened. Only the signature is checked here.
+    ///
+    /// # Errors
+    ///
+    /// As [`Catalogue::verify_statement_under`].
+    pub fn verify_statement_kept_under(
+        &self,
+        received: &[u8],
+        at: Instant,
+        versions: &rutent_contracts::provider_role::ProtocolVersions,
+        begun: Instant,
+    ) -> Result<(), StatementRefusal> {
+        self.verify_statement_by_key(received, at, versions, begun, false)
+    }
+
+    fn verify_statement_by_key(
+        &self,
+        received: &[u8],
+        at: Instant,
+        versions: &rutent_contracts::provider_role::ProtocolVersions,
+        begun: Instant,
+        in_force_now: bool,
+    ) -> Result<(), StatementRefusal> {
         let unreadable = |what: &str| StatementRefusal::Unreadable(what.to_owned());
         let text = |path: &[&str]| -> Result<String, StatementRefusal> {
             let bytes = rutent_contracts::provider_role::member(received, path)
@@ -502,11 +546,14 @@ impl Catalogue {
             return Err(StatementRefusal::DatedTooFarAhead);
         }
         let history = self.ads.get(&maker).map(Vec::as_slice).unwrap_or(&[]);
-        let then = history
-            .iter()
-            .rev()
-            .find(|a| a.made_at <= made_at)
-            .ok_or(StatementRefusal::NoAdvertisementThen)?;
+        let then = history.iter().rev().find(|a| a.made_at <= made_at);
+        let Some(then) = then else {
+            // The log's own record of the key stands in for one the catalogue no longer holds.
+            if in_force_now {
+                return Err(StatementRefusal::NoAdvertisementThen);
+            }
+            return verify_envelope(&key, &value, received).map_err(StatementRefusal::BadSignature);
+        };
         let accepted = history.last().expect("one exists, since one was found");
         let purpose = if shape == ADVERTISEMENT_SHAPE
             || shape == rutent_contracts::module_interface::RELEASE_ASSERTION_SHAPE
@@ -525,7 +572,7 @@ impl Catalogue {
                 .iter()
                 .any(|k| k.public_key == key && k.purpose == purpose)
         };
-        if !listed(accepted) || !listed(then) {
+        if (in_force_now && !listed(accepted)) || !listed(then) {
             return Err(StatementRefusal::KeyNotInForce);
         }
         verify_envelope(&key, &value, received).map_err(StatementRefusal::BadSignature)

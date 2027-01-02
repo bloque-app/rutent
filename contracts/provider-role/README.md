@@ -522,7 +522,8 @@ publisher's providers (Core's); and that the segments add up and hand on to the 
 ## Pay-ins, pauses, information requests and observation (7.0.0)
 
 `AMD-025` adds four things to the role. Each operation is one request with one result, idempotent by its
-transaction, and none moves value by itself.
+transaction, and none moves value by itself. A repeat's answer states the outcome of the operation under that
+transaction. A provider that can't tell it, or refuses only the repeat, answers `unknown`.
 
 ### Pay-ins (`REQ-ORD-44`, `REQ-ORD-45`, `REQ-ORD-46`)
 
@@ -579,7 +580,8 @@ contract a deposit is a segment from an inner node to an outer one (the exit).
    `REQ-ORD-13`) or `account` (the authorisation of a withdrawal from the holder's own account, `REQ-AUZ-3`). None is
    refused, in the schema and in `check_withdrawal_names_its_funding`; two are refused, since each kind is closed.
    - The reserve checks everything again and takes the funding atomically with the withdrawal.
-   - The same request repeated under its transaction is a safe retry.
+   - The same request repeated under its transaction is a safe retry. A repeat's answer states the outcome of the
+     operation under that transaction. A provider that can't tell it, or refuses only the repeat, answers `unknown`.
    - A second request under a new transaction naming the same funding, of any kind, whether for a second order or as
      a retry after a lost answer, is refused (`check_funding_spent_once`: `FundingSpentTwice`).
    - A pay-in's id is the reserve's per-credit reference (`REQ-ORD-23`), the one an arrival notice of that credit

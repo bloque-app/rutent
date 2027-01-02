@@ -1,6 +1,7 @@
 # operator-transport changelog
 
 ## 3.0.0
+- Additive: the call `decline_segment_outcome` (the body of `confirm_segment_outcome`: `{role, order, segment, report, statement}`), the decline of the outcome reported for a stuck segment's move, which no call carried: a report that should not be confirmed stood for good. Core decides it under the existing `DeclineOutcome` permission, by another actor than the mover and than the segment's provider, naming the report's exact version and receipt; it settles and frees nothing, and a new report of the move is admitted. Its request def and fixtures (one valid, refused for no segment and for a move step) join the catalogue, and the core host's drift test holds `calls.rs` to it. Ignorable: yes. (DEC-4, REQ-AUZ-1, REQ-AUZ-4, AC-6)
 - Breaking, forced by provider-role 7.0.0 (its schemas name `urn:rutent:provider-role:common`) (`AMD-025`; the contract guard's major rule): this contract names provider-role's URNs or uses a contract that does, so its shapes changed with that major. No shape, type or rule of its own changed. Stacked after the open provider-role 6.0.0 (#521), which claims this contract's next major too, so this is the major after it (`AMD-025`'s design note). `VERSION` is `3.0.0`. (DEC-4, DEC-20, AMD-025)
   Its major is 3.0.0, not 2.0.0, so that #521, which doesn't bump this contract today, can take 2.0.0 when it moves onto this base. Ignorable: no.
 

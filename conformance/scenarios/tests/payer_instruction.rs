@@ -16,6 +16,7 @@ use rutent_contracts::provider_role::{
     PayerInstruction, PayerInstructionKind, canonicalize, member, to_canonical,
 };
 use rutent_contracts::router_api::Id;
+use rutent_contracts::state_machine::OrderState;
 use rutent_core_orch::intake::{Status, Told};
 use rutent_core_orch::segments::SegmentOutcome;
 use rutent_scenarios::assembly::Core;
@@ -879,4 +880,289 @@ fn a_reopened_core_passes_over_a_verified_statement_a_live_core_ignored() {
     });
     assert!(held.is_empty(), "its signature fails: {held:?}");
     assert_eq!(told_instructions(&mut core, &request).len(), 1);
+}
+
+/// The order declared stuck past its time, no status question put again, and its report job run on the next tick.
+fn gone_stuck(core: &mut Core) {
+    core.set_status_cadence(RESERVE, u64::MAX);
+    core.set_cadence(rutent_core_orch::schedule::Job::StuckReports, 1);
+    core.clock.advance(2 * rutent_scenarios::kit::DECLARED + 5);
+    core.tick();
+}
+
+/// The instructions of `told`, without the parts.
+fn instructions(told: &[PartPayerInstruction]) -> Vec<&PayerInstruction> {
+    told.iter().map(|one| &one.instruction).collect()
+}
+
+/// Reopened past a statement it can't read back, a Core holds no instruction older than the lost one. The reporting step
+/// of the part, stuck afterwards, only reads what is kept: it never gives the payer an instruction the reopening dropped.
+// verifies: REQ-ORD-40, NFR-6, REQ-ORD-1
+#[test]
+fn a_stuck_parts_report_job_never_gives_the_payer_a_dropped_instruction_again() {
+    let (
+        Waiting {
+            mut core,
+            request,
+            order,
+            ..
+        },
+        _,
+    ) = answered_in_turn(
+        "req-payer-stuck-dropped",
+        Behaviour::act(Act::Unknown),
+        vec![
+            pending_with(per_order_reference(1)),
+            pending_with(per_order_reference(2)),
+        ],
+    );
+    let lost = per_order_reference(1);
+    core.segments_reopened_reading(&mut |_, bytes| (!carries(&bytes, &lost)).then_some(bytes));
+    assert!(told_instructions(&mut core, &request).is_empty());
+    gone_stuck(&mut core);
+    assert_eq!(state(&mut core, &order), OrderState::Stuck);
+    for _ in 0..3 {
+        core.clock.advance(10);
+        core.tick();
+    }
+    let told = told_instructions(&mut core, &request);
+    assert!(
+        told.is_empty(),
+        "told a dropped instruction again: {told:?}"
+    );
+}
+
+/// An old instruction and then a newer one: rounds of a stuck part's report job, before and after a restart, leave the
+/// payer with the newer one and give it nothing again.
+// verifies: REQ-ORD-40, NFR-6
+#[test]
+fn report_rounds_of_a_stuck_part_leave_the_payer_the_newer_instruction() {
+    let (
+        Waiting {
+            mut core,
+            request,
+            order,
+            ..
+        },
+        _,
+    ) = answered_in_turn(
+        "req-payer-stuck-newer",
+        Behaviour::act(Act::Unknown),
+        vec![
+            pending_with(per_order_reference(2)),
+            pending_with(per_order_reference(1)),
+        ],
+    );
+    // The first reference is the one its reserve signed as made later: the newer.
+    let newer = per_order_reference(1);
+    assert_eq!(
+        instructions(&told_instructions(&mut core, &request)),
+        [&newer]
+    );
+    gone_stuck(&mut core);
+    assert_eq!(state(&mut core, &order), OrderState::Stuck);
+    for round in 0..6 {
+        if round == 3 {
+            core.segments_reopened_reading(&mut |_, bytes| Some(bytes));
+            core.payer_instructions_reopened(&order, &mut |_, bytes| Some(bytes));
+        }
+        core.clock.advance(10);
+        core.tick();
+        assert_eq!(
+            instructions(&told_instructions(&mut core, &request)),
+            [&newer],
+            "round {round}"
+        );
+    }
+}
+
+/// Rounds of a stuck part's report job write nothing: the log holds after ten what it held after one.
+// verifies: REQ-ORD-1, NFR-6
+#[test]
+fn report_rounds_of_a_stuck_part_write_nothing_new() {
+    use rutent_core_orch::schedule::Job;
+    let (
+        Waiting {
+            mut core, order, ..
+        },
+        _,
+    ) = answered_in_turn(
+        "req-payer-stuck-quiet",
+        Behaviour::act(Act::Unknown),
+        vec![
+            pending_with(per_order_reference(1)),
+            pending_with(per_order_reference(2)),
+        ],
+    );
+    gone_stuck(&mut core);
+    assert_eq!(state(&mut core, &order), OrderState::Stuck);
+    for job in Job::ALL {
+        if job != Job::StuckReports {
+            core.set_cadence(job, u64::MAX);
+        }
+    }
+    core.clock.advance(10);
+    core.tick();
+    let after_one = core.log().entries().len();
+    for _ in 0..10 {
+        core.clock.advance(10);
+        core.tick();
+    }
+    assert_eq!(core.log().entries().len(), after_one);
+}
+
+/// A stuck part's move is still asked where it stands, and what a new answer carries reaches the payer as it arrives.
+// verifies: REQ-ORD-40, REQ-ORD-1
+#[test]
+fn a_new_status_answer_of_a_stuck_part_still_reaches_the_payer() {
+    let (
+        Waiting {
+            mut core,
+            request,
+            order,
+            withdrawal,
+        },
+        _,
+    ) = answered_in_turn(
+        "req-payer-stuck-new",
+        Behaviour::act(Act::Unknown),
+        vec![pending_with(per_order_reference(2))],
+    );
+    gone_stuck(&mut core);
+    assert_eq!(state(&mut core, &order), OrderState::Stuck);
+    core.world().script_for(
+        RESERVE,
+        "status_query",
+        pending_with(per_order_reference(1)),
+    );
+    asked_again(&mut core, &withdrawal);
+    assert_eq!(
+        instructions(&told_instructions(&mut core, &request)),
+        [&per_order_reference(1)]
+    );
+}
+
+/// A person at the operator's desk who may confirm and decline a reported outcome.
+fn desk(core: &Core) -> rutent_contracts::core_internal::Actor {
+    use rutent_core_authz::roles::Permission;
+    let desk = rutent_contracts::core_internal::Actor {
+        party: id("made-up-operator-desk"),
+        acts: id("made-up-operator-clerk"),
+        role: rutent_contracts::core_internal::Role::Operator,
+        kind: rutent_contracts::core_internal::ActorKind::Person,
+    };
+    let mut registers = core.registers();
+    registers.list(&desk);
+    registers.permit(&desk, Permission::ConfirmOutcome);
+    registers.permit(&desk, Permission::DeclineOutcome);
+    desk
+}
+
+/// A confirmation, or else a decline, of a failed outcome nobody reported, naming `other`: Core takes `other` as
+/// evidence and then refuses.
+fn refused_naming(core: &mut Core, order: &Id, withdrawal: &Id, confirms: bool, other: &[u8]) {
+    let desk = desk(core);
+    let evidence = core.log().entries()[0].0.clone();
+    let report = rutent_core_orch::schedule::ReportNamed {
+        outcome: rutent_core_orch::stuck::Resolved::Failed,
+        version: 1,
+        evidence: &evidence,
+    };
+    let answered = if confirms {
+        core.confirm_reported_outcome_as_core_answers(order, withdrawal, &desk, report, other)
+    } else {
+        core.decline_reported_outcome(order, withdrawal, &desk, report, other)
+    }
+    .expect("the log takes what was written");
+    assert!(answered.is_err(), "no such report: {answered:?}");
+    // The next tick tells the order's caller what Core holds, and asks the reserve nothing.
+    core.set_status_cadence(RESERVE, u64::MAX);
+    core.clock.advance(1);
+    core.tick();
+}
+
+/// Reopened past the newer reference, a Core holds none. A person then names the reserve's own older statement: the
+/// payer's caller is told nothing of it.
+fn names_the_older_statement_after_the_instruction_was_dropped(name: &str, confirms: bool) {
+    let (
+        Waiting {
+            mut core,
+            request,
+            order,
+            withdrawal,
+        },
+        _,
+    ) = answered_in_turn(
+        name,
+        Behaviour::act(Act::Unknown),
+        vec![
+            pending_with(per_order_reference(1)),
+            pending_with(per_order_reference(2)),
+        ],
+    );
+    let older = core.kept_result(&order, &withdrawal).expect("kept");
+    assert!(carries(&older, &per_order_reference(2)), "the older one");
+    let lost = per_order_reference(1);
+    core.segments_reopened_reading(&mut |_, bytes| (!carries(&bytes, &lost)).then_some(bytes));
+    assert!(told_instructions(&mut core, &request).is_empty());
+    refused_naming(&mut core, &order, &withdrawal, confirms, &older);
+    let told = told_instructions(&mut core, &request);
+    assert!(
+        told.is_empty(),
+        "told a dropped instruction again: {told:?}"
+    );
+}
+
+// verifies: REQ-ORD-40, NFR-6, REQ-ORD-1
+#[test]
+fn a_decline_naming_an_old_statement_gives_the_payer_no_instruction() {
+    names_the_older_statement_after_the_instruction_was_dropped("req-payer-decline-old", false);
+}
+
+// verifies: REQ-ORD-40, NFR-6, REQ-ORD-1
+#[test]
+fn a_confirmation_naming_an_old_statement_gives_the_payer_no_instruction() {
+    names_the_older_statement_after_the_instruction_was_dropped("req-payer-confirm-old", true);
+}
+
+/// A statement saying the withdrawal ended takes the held instruction away, whoever brings it: here a confirmation that
+/// Core then refuses.
+// verifies: REQ-ORD-40, REQ-ORD-1
+#[test]
+fn a_refused_confirmation_naming_the_withdrawals_end_retires_the_instruction() {
+    let (
+        Waiting {
+            mut core,
+            request,
+            order,
+            withdrawal,
+        },
+        told,
+    ) = answered_in_turn(
+        "req-payer-confirm-ended",
+        Behaviour::act(Act::Unknown),
+        vec![pending_with(per_order_reference(1))],
+    );
+    assert_eq!(told[0].len(), 1, "held: {told:?}");
+    let pending = core.kept_result(&order, &withdrawal).expect("kept");
+    let mut ended: serde_json::Value = serde_json::from_slice(&pending).expect("JSON");
+    let transaction = ended["statement"]["transaction"]
+        .as_str()
+        .expect("a transaction")
+        .to_owned();
+    let statement = ended["statement"].as_object_mut().expect("a statement");
+    statement.remove("payer_instruction");
+    statement.insert(
+        "outcome".to_owned(),
+        serde_json::json!({
+            "status": "failed",
+            "evidence": [{ "grade": 3, "reference": format!("{RESERVE}:{transaction}"), "by": RESERVE }],
+        }),
+    );
+    ended["made_at"] = core.clock.timestamp().as_str().into();
+    assert!(core.world().sign_as(RESERVE, &mut ended));
+    let ended = serde_json::to_vec(&ended).expect("JSON");
+    refused_naming(&mut core, &order, &withdrawal, true, &ended);
+    let told = told_instructions(&mut core, &request);
+    assert!(told.is_empty(), "retired: {told:?}");
 }

@@ -337,6 +337,9 @@ pub struct CoreHost {
     /// How many times the readers' re-check has asked each network's reader again since the host started (`T-030-17`),
     /// for the metrics.
     pub(crate) reader_recheck_attempts: std::collections::BTreeMap<String, u64>,
+    /// The moves, by order and segment, whose provider has answered both `failed` and `settled` since the host started,
+    /// for the metrics: each counted once.
+    pub(crate) contradicted: std::collections::BTreeSet<(String, String)>,
     /// Where the metrics file is written once per tick, if the settings name a place (`T-033-02`).
     metrics_dir: Option<std::path::PathBuf>,
     /// A write of the metrics file failed and was said so: it is said again only after one succeeds.
@@ -692,6 +695,7 @@ impl CoreHost {
             },
             report_watch: crate::cutover::ReportWatch::default(),
             reader_recheck_attempts: std::collections::BTreeMap::new(),
+            contradicted: std::collections::BTreeSet::new(),
             metrics_dir: settings.metrics.as_ref().map(|m| m.dir.clone()),
             metrics_failing: false,
         };
@@ -1312,6 +1316,18 @@ impl CoreHost {
         );
         self.schedule = schedule;
         self.fed();
+        for one in &round.contradicted {
+            let (order, segment) = (one.order.as_str(), one.segment.as_str());
+            if self
+                .contradicted
+                .insert((order.to_owned(), segment.to_owned()))
+            {
+                eprintln!(
+                    "rutent-core-host: signal: segment {segment} of order {order}: {}",
+                    rutent_core_orch::segments::ALSO_FAILED
+                );
+            }
+        }
         self.watch_storage();
         self.watch_reports();
         self.log_link_sources();
@@ -1391,6 +1407,7 @@ impl CoreHost {
             cutover_reports_missed: self.report_watch.missed().len(),
             reader_recheck_attempts: self.reader_recheck_attempts.clone(),
             reader_signals: self.readers.reader_signals(),
+            contradictory_answers: self.contradicted.len(),
             state_journal_records: self.state.as_ref().map(|state| state.records()),
             evidence_missing: self.bound.missing().len(),
             evidence_refused_erasures: self.bound.refused_erasures().len(),

@@ -608,6 +608,11 @@ impl Modules for Running<'_> {
         Modules::repeat_operation(self.platform, effect, provider, transaction)
     }
 
+    fn would_repeat(&mut self, provider: &Id, transaction: &Id) -> bool {
+        self.platform.world.set_clock(self.clock.instant());
+        Modules::would_repeat(self.platform, provider, transaction)
+    }
+
     fn recorded_answer(
         &mut self,
         effect: &rutent_contracts::core_internal::Effect,
@@ -2550,6 +2555,58 @@ impl Core {
             .fleet
             .advertisement_with_another_statements_key(provider, &made_at);
         self.receive_advertisement(&bytes, &spec)
+    }
+
+    /// The catalogue alone takes the advertisement listing the `nth` of the other keys, and the log doesn't yet: a
+    /// stand-in for Core verifying a statement the log takes unverified. Answers the advertisement, which
+    /// [`Core::append_advertisement`] gives the log.
+    ///
+    /// # Errors
+    ///
+    /// Where the catalogue refuses it.
+    pub fn catalogue_takes_statements_key(
+        &mut self,
+        provider: &str,
+        nth: usize,
+    ) -> Result<Vec<u8>, AssemblyError> {
+        let made_at = self
+            .clock
+            .instant()
+            .rfc3339()
+            .ok_or_else(|| AssemblyError::Listing("the clock reads no time".to_owned()))?;
+        let (bytes, _) = self
+            .fleet
+            .advertisement_with_statements_key(provider, &made_at, nth);
+        self.catalogue
+            .join(&bytes, self.clock.instant())
+            .map_err(|e| AssemblyError::Listing(format!("{e:?}")))?;
+        Ok(bytes)
+    }
+
+    /// [`Core::retire_statements_key`], listing the `nth` of the other keys.
+    ///
+    /// # Errors
+    ///
+    /// As [`Core::receive_advertisement`] refuses it.
+    pub fn take_statements_key(
+        &mut self,
+        provider: &str,
+        nth: usize,
+    ) -> Result<rutent_core_orch::settings::listing::Advertised, AssemblyError> {
+        let made_at = self
+            .clock
+            .instant()
+            .rfc3339()
+            .ok_or_else(|| AssemblyError::Listing("the clock reads no time".to_owned()))?;
+        let (bytes, spec) = self
+            .fleet
+            .advertisement_with_statements_key(provider, &made_at, nth);
+        self.receive_advertisement(&bytes, &spec)
+    }
+
+    /// The private half of the key [`Core::take_statements_key`] lists, which its provider holds before Core accepts it.
+    pub fn other_statements_key(&self, nth: usize) -> ed25519_dalek::SigningKey {
+        self.fleet.other_statements_key(nth)
     }
 
     /// The deployment's register names the test worlds' stand-in holder ([`kit::LEDGER_HOLDER`]) as the account of each

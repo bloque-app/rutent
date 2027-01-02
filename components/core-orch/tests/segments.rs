@@ -2504,3 +2504,64 @@ fn of_two_made_at_the_same_time_the_one_valid_until_later_is_held() {
         "an older one valid until later doesn't replace it"
     );
 }
+
+/// What a later statement of the withdrawal's reserve saying `outcome` is taken to say of the move left unknown.
+fn says_of_a_late(outcome: Value) -> rutent_core_orch::segments::Says {
+    let mut modules = fake();
+    modules.unknown = true;
+    let (judged, segments) = run_then_lates(
+        &mut modules,
+        admitting(),
+        admitting(),
+        vec![(
+            false,
+            Box::new(move |m: &Fake| late_withdrawal(m, outcome, None)),
+        )],
+        1_794_200_500,
+    );
+    assert!(
+        segments.unknown_move(&id("ord-1"), &id("p1-s1")).is_some(),
+        "a late statement closes nothing"
+    );
+    judged[0]
+        .as_ref()
+        .expect("taken")
+        .as_ref()
+        .expect("judged as a later statement")
+        .says
+}
+
+/// An answer doesn't say which run made it, and a provider may refuse only the repeat: a refusal that lifts at a known
+/// time says nothing of what became of the move, so it reads as unknown, never failed.
+// verifies: REQ-ORD-1, INV-4
+#[test]
+fn a_refusal_that_lifts_says_nothing_of_a_move_left_unknown() {
+    let refused = json!({
+        "status": "refused",
+        "refusal": { "class": "lifts_at_known_time", "lifts_at": "2099-01-01T00:00:00Z" },
+    });
+    assert_eq!(
+        says_of_a_late(refused),
+        rutent_core_orch::segments::Says::Unknown
+    );
+}
+
+/// The same of a final refusal.
+// verifies: REQ-ORD-1, INV-4
+#[test]
+fn a_final_refusal_says_nothing_of_a_move_left_unknown() {
+    assert_eq!(
+        says_of_a_late(withdrawal_refused()),
+        rutent_core_orch::segments::Says::Unknown
+    );
+}
+
+/// A `failed` result is the provider's word on the operation, and reads as failed, as before.
+// verifies: REQ-ORD-1
+#[test]
+fn a_failed_answer_still_reads_as_failed_for_a_move_left_unknown() {
+    assert_eq!(
+        says_of_a_late(withdrawal_failed()),
+        rutent_core_orch::segments::Says::Failed
+    );
+}

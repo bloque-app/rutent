@@ -185,8 +185,40 @@ statement that is not taken (not a statement, not the provider's, outside the or
 
 When Core declares a part stuck, its schedule reports the outcome of a stuck segment's move, from the provider's answer it
 kept, to the segment's mover (`AC-6`). That report settles nothing until another actor confirms it. The call that does it
-is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `operator-transport` 1.2.0).
+is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `operator-transport` 3.0.0).
 
+- **A report that rests on a refusal.** A provider's refusal of a move left unknown settles nothing and reads as
+  unknown: an answer doesn't say which run of the operation made it, and a provider may refuse only a repeat.
+  - A refusal that lifts at a known time files no report: the move stays unknown.
+  - A final refusal is reported as failed, so that a move that was really refused can be closed, only while no settled
+    or failed answer is kept, and no result of the move's provider that Core doesn't accept. Core writes, with the report and again with its confirmation: `the provider refused a
+    repeat: that doesn't say what became of the original`. Before confirming such a report, check what became of the
+    original; where the value may have moved, **stop and escalate**.
+- **A failed report is never confirmed while the move's own provider says it settled**, whatever the report rests on:
+  confirming it answers `not_done`: `its provider has since answered: decline this report`. Decline it with
+  `decline_segment_outcome`: the body of `confirm_segment_outcome`, naming the same report, on another maker's
+  statement, by a login permitted `DeclineOutcome` that is neither the mover nor the segment's provider. The `done` is
+  then reported by itself.
+- **A result Core doesn't accept stands against a failed report too.** Any result of the move's own provider about the
+  move's transaction does, unless it says plainly `failed`, `refused` or `unknown`: a settled one that fails a check
+  (amounts, fee asset, remainder, quote and slippage), one whose body can't be read, and one kept earlier that can no
+  longer be verified or read back. It settles nothing. No
+  `failed` is reported, and confirming one answers `not_done` with its own reason, naming the check, for example `its
+  provider says it settled, but on terms Core doesn't accept: its fee is in another asset than the one taken in`. A
+  statement named by a confirmation or a decline counts here as one the provider sent.
+- **A move its provider answered both `failed` and `settled`.** No `failed` is reported, whichever was kept first, and
+  the status answer settles nothing by itself: the move waits for a second actor. The report's line, the confirmation's
+  and the decline's say `its provider also said failed: check the movement outside the provider`. Check where the value
+  is before confirming. The metric `rutent_contradictory_answers_total` and the alert `ContradictoryAnswers` count
+  these moves (`operations/slos.md`). A `failed` report made before the `settled` arrived still stands: decline it.
+- **Moves with no way out today.** A move whose value did not move, and which its provider answered both `failed` and
+  `settled`, or settled on terms Core doesn't accept: no `failed` is reported or confirmed for it, and there is no
+  movement a `done` should rest on. One settled only on terms Core doesn't accept has no way out where the value did
+  move either, until its provider sends a result that counts: a `done` is reported only on such a result. **Stop and
+  escalate.** Nobody declines or confirms to gain time. Declining a report that rests on a final refusal doesn't get it
+  made again: the same refusal is the same kept statement, and a final refusal ends the repeats. A move refused with a
+  refusal that lifts at a known time, by a provider with no safe retry and no status query, has no way out either: Core
+  can't ask again, so it stays unknown, with no report. **Stop and escalate.**
 - **Who may call it.** An operator login, listed in the register of actors, that holds `ConfirmOutcome` for that login.
   The confirmer is another actor than the mover (another party and another login) and than the segment's provider (not
   the provider's module, and not an actor of the party that publishes it).
@@ -201,20 +233,20 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
   that does not grade yet, or grades below the evidence floor on the segment's tuple, settles nothing (`Ungraded`): no confirmation, result or settlement is recorded (the statements
   the grading read stay in the log, as any grading keeps them) and the report stands, to be confirmed again once it
   grades.
+- **Done after a key was retired.** The statement a `done` report names is judged at the confirmation as it was for the
+  report: with the key as it was, where the log verified it as the provider's when it took it. A key the provider has
+  retired since holds no confirmation back. A statement the confirmer hands in is judged with today's keys.
+- **Done on the provider's own statement, after a key was retired.** Here the handed-in statement is the report's own,
+  so once the provider has retired the key it signed with, it is refused (`NotEvidence(Unattributable)`). Ask the
+  provider for its answer again, so it signs with the key it lists today, and hand that one in. Without it, or another
+  maker's statement, the move stays open: nothing else closes it.
 - **Done on the provider's own statement.** The confirmer's `statement` may be the report's own evidence, the moving
   provider's settled answer, for a done only (`REQ-AUZ-4`). It settles the segment only where the provider declares a
   public record, the answer grades at grade 1 on the network's record, and the movement went to the registered holding
   account in force of the node the route pays into. The registered side of that comparison comes from the register,
   never from the reader; the destination it is compared with is the movement's as the reader reported it.
-  - **After any start of Core, wait for one completed schedule tick** before confirming a done on the moving
-    provider's own statement. A confirmation that Core handles before it has taken the provider's kept answer again is
-    refused and settles nothing. If it is refused with `ReportersOwnParty`: **stop and escalate**; don't retry.
-  - The completed tick must be a clean one: in the metrics file `rutent-core-host.prom`, written after each tick,
-    `rutent_metrics_written_unix_seconds` is later than the start, **and** Core's standard error shows no
-    `rutent-core-host: tick N: …` line for that tick. If the settings name no metrics directory, there is no such signal:
-    don't confirm until one is set.
-  - A clean tick doesn't prove that this segment's answer was taken again: a problem with one segment may not be printed
-    as a tick's error (on `ReportersOwnParty`, see the stop instruction above: don't retry).
+  - After a start of Core this needs no completed tick: the confirmation holds the kept answer its report names itself.
+    If it is refused with `ReportersOwnParty`: **stop and escalate**; don't retry.
 
   What the answer can be:
   - `NoRegisteredAccountToHoldItTo`: the segment pays into no node with a registered account that has an address (a
@@ -249,6 +281,12 @@ is `confirm_segment_outcome` (`components/core-host/src/calls.rs`, contract `ope
     The control of #721's upgrade test (CI run 51255721908, head `f903fa382d910c8f05b7ae15201ab553d57d566c`) recorded Core `318191bb`
     opening such a log with the same state, asking no status question and moving no value over six ticks, keeping the
     segment settled once, and refusing a second confirmation (`Resolve(NotUnknown)`).
+- **The report's statement not held**: a `done` answers `ReportStatementNotHeld`, with why, where the statement the
+  report names can't be held as evidence now, and nothing is confirmed. `Append`: the log didn't take an entry; confirm
+  again once it takes entries. Any other reason (`Unattributable`, say: it doesn't verify, and the log didn't verify it
+  when it took it): **stop and escalate**. `ReportStatementNotKept`: Core keeps no statement of the move under the
+  receipt named; read the report again and name its evidence. `ReportMoveNotUnknown`: the move is not one whose
+  outcome is unknown. Either one still answering on the report's own evidence: **stop and escalate**.
 - **Refused**: the same actor as the mover (`SameParty`, `SameLogin`) or the segment's provider
   (`ConfirmerIsProvider`), on the provider's own statement too; no grant (`not_permitted`); a version or evidence other than the report's now standing
   (`NotTheReport`); a segment whose outcome is not unknown, which a settled one is (`NotUnknown`); an order Core did not

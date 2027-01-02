@@ -65,7 +65,7 @@ pub use jobs::{
     Actors, Jobs, MoverLent, NotConfirmed, Placed, Ports, PublicAccount, PublisherAccount,
     RecalculationsLent, ReportNamed, ReserveAccount, ReversalDesk, ReversalPlatform, ReversalsLent,
     SettlingLent, Started, StuckLent, StuckPolicy, confirm_reported_failure,
-    confirm_reported_outcome,
+    confirm_reported_outcome, decline_reported_outcome, report_warning,
 };
 pub use run::{HandedOnRan, PartRan, ReversalRan, Runs, resume};
 
@@ -356,6 +356,9 @@ pub struct Reported {
     pub statement: Receipt,
     /// The version of the report, where it was taken: what a confirmation names ([`Moved::AwaitsConfirmation`](crate::stuck::Moved)); or why it wasn't.
     pub taken: Result<u64, String>,
+    /// What the confirmer is told of that statement: set ([`REFUSED_REPEAT`](crate::segments::REFUSED_REPEAT)) where it
+    /// is the provider's refusal.
+    pub warning: Option<&'static str>,
 }
 
 /// What a tick did: each job that ran, and what it came to.
@@ -387,6 +390,9 @@ pub struct Round {
     pub watched: Vec<Watched>,
     /// The stuck moves a provider's answer was reported for.
     pub reported: Vec<Reported>,
+    /// The moves left unknown of which the provider's `failed` and `settled` are both kept, as this round's report job
+    /// found them.
+    pub contradicted: Vec<Unknown>,
     /// The orders whose wait for a customer ended.
     pub ended: Vec<Id>,
     /// The pairs a restart dropped, that no earlier round told the operator of.
@@ -456,8 +462,10 @@ pub trait Duties {
     fn ask_status_again(&mut self, unknown: &Unknown) -> StatusTried;
     /// Times each followed order's part; the parts declared stuck now, or that couldn't be timed.
     fn watch(&mut self) -> Vec<Watched>;
-    /// Hands what Core kept of a provider's answer about a stuck move to its mover's report.
-    fn report_kept_answers(&mut self) -> Vec<Reported>;
+    /// Hands what Core kept of a provider's answer about a stuck move to its mover's report; with it, each move left
+    /// unknown that its provider answered `failed` and also has a result of it that is `settled`, not accepted, or can't be
+    /// verified or read back.
+    fn report_kept_answers(&mut self) -> (Vec<Reported>, Vec<Unknown>);
     /// Ends the waits for a customer past their lifetime; the orders ended.
     fn end_expired(&mut self) -> Vec<Id>;
     /// The pairs a restart dropped or that couldn't be built, with why.
@@ -698,7 +706,7 @@ impl Schedule {
                     true
                 }
                 Job::StuckReports => {
-                    round.reported = duties.report_kept_answers();
+                    (round.reported, round.contradicted) = duties.report_kept_answers();
                     true
                 }
                 Job::EndExpired => {
@@ -850,8 +858,8 @@ mod tests {
         fn watch(&mut self) -> Vec<Watched> {
             Vec::new()
         }
-        fn report_kept_answers(&mut self) -> Vec<Reported> {
-            Vec::new()
+        fn report_kept_answers(&mut self) -> (Vec<Reported>, Vec<Unknown>) {
+            (Vec::new(), Vec::new())
         }
         fn end_expired(&mut self) -> Vec<Id> {
             Vec::new()

@@ -276,6 +276,20 @@ impl Core {
             rutent_core_orch::schedule::NotConfirmed::ConfirmerIsProvider => {
                 super::StepError::NotNow("the confirmer is not the segment's provider")
             }
+            rutent_core_orch::schedule::NotConfirmed::ProviderAnsweredSince(why)
+            | rutent_core_orch::schedule::NotConfirmed::NotAccepted(why)
+            | rutent_core_orch::schedule::NotConfirmed::NotHandedIn(why) => {
+                super::StepError::NotNow(why)
+            }
+            rutent_core_orch::schedule::NotConfirmed::ReportStatementNotHeld(_) => {
+                super::StepError::NotNow("the statement the report names is held as evidence")
+            }
+            rutent_core_orch::schedule::NotConfirmed::ReportStatementNotKept => {
+                super::StepError::NotNow("the statement the report names is kept")
+            }
+            rutent_core_orch::schedule::NotConfirmed::ReportMoveNotUnknown => {
+                super::StepError::NotNow("the move the report names is unknown")
+            }
             _ => super::StepError::NotNow("the statement is taken as evidence"),
         })
     }
@@ -307,6 +321,35 @@ impl Core {
         );
         self.feed()?;
         Ok(confirmed)
+    }
+
+    /// The decline of the report of a segment's move, by Core's entry point
+    /// ([`rutent_core_orch::schedule::decline_reported_outcome`]).
+    ///
+    /// # Errors
+    ///
+    /// Where what Core recorded isn't fed to the engine.
+    pub fn decline_reported_outcome(
+        &mut self,
+        order: &Id,
+        segment: &Id,
+        decliner: &Actor,
+        report: rutent_core_orch::schedule::ReportNamed<'_>,
+        other: &[u8],
+    ) -> Result<
+        Result<rutent_core_orch::stuck::Moved, rutent_core_orch::schedule::NotConfirmed>,
+        super::StepError,
+    > {
+        let declined = rutent_core_orch::schedule::decline_reported_outcome(
+            &mut Due(self),
+            order,
+            segment,
+            decliner,
+            report,
+            other,
+        );
+        self.feed()?;
+        Ok(declined)
     }
 
     /// Reads the records of the private node `node` about the transactions `about`, of each provider of its publisher that

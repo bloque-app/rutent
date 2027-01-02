@@ -3178,9 +3178,11 @@ fn follows(evidence: &Receipt, effect: &Receipt) -> bool {
 }
 
 /// A report rests on a statement stating the outcome it reports: one that states another, or none of the move's own
-/// (another maker's), backs no report (`REQ-ORD-1`).
+/// (another maker's), backs no report (`REQ-ORD-1`). The one exception: a report of failed may rest on the provider's
+/// refusal, which states no outcome of the move, as the way a move that was really refused is closed; the confirmer is
+/// told what it rests on ([`crate::segments::REFUSED_REPEAT`]).
 fn states(evidence: &Stated, claimed: Resolved) -> Result<(), ResolveError> {
-    if evidence.outcome() == Some(claimed) {
+    if evidence.outcome() == Some(claimed) || (claimed == Resolved::Failed && evidence.refused()) {
         Ok(())
     } else {
         Err(ResolveError::EvidenceStatesAnother)
