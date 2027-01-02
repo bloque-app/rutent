@@ -6014,6 +6014,15 @@ fn arrives_again_after_a_change(
     (before, entries_signed_with(core, &key))
 }
 
+/// `word` as `maker`'s own, signed with `key`. A statement built from the move's kept result names its last maker,
+/// which after a confirmation is the confirming one: Core would verify nothing of it, and state nothing again.
+fn made_by(word: &[u8], maker: &str, key: &ed25519_dalek::SigningKey) -> Vec<u8> {
+    let mut word: serde_json::Value = serde_json::from_slice(word).expect("JSON");
+    word["maker"] = maker.into();
+    rutent_conformance::signing::sign_value(&mut word, key);
+    serde_json::to_vec(&word).unwrap()
+}
+
 /// A `done` reported on a statement the log took verified: Core, the order, the deposit and the report.
 fn reported_done_on_a_verified_entry() -> (Core, Id, Id, rutent_core_orch::schedule::Reported) {
     let (mut core, order, deposit) = left_unknown_by_its_word();
@@ -6045,7 +6054,12 @@ fn a_statement_arriving_again_for_a_move_that_waits_for_nothing_adds_no_entry() 
     let key = core.other_statements_key(0);
     core.catalogue_takes_statements_key(OUT_UNTRACKED, 0)
         .expect("listed");
+    // A further statement, not the one the `done` rests on, which the log already holds verified.
     let settled = settled_signed(&mut core, &order, &deposit, &key);
+    let mut further: serde_json::Value = serde_json::from_slice(&settled).expect("JSON");
+    further["statement"]["outcome"]["evidence"][0]["reference"] = "a further reference".into();
+    let further = serde_json::to_vec(&further).unwrap();
+    let settled = made_by(&further, OUT_UNTRACKED, &key);
     let (before, after) = arrives_again_after_a_change(&mut core, &order, &deposit, &settled);
     assert_eq!(before, 1, "kept");
     assert_eq!(after, before, "nothing waits for another entry");
@@ -6065,6 +6079,8 @@ fn a_statement_arriving_again_while_a_reversal_is_open_is_stated_again() {
     let bob = desk("desk-b", "bob");
     listed(&core, &bob, true);
     let mut confirm = to_confirm(core, &order, &segment, &report, Resolved::Failed);
+    // The reporter is the payer's provider: another maker's word confirms it.
+    confirm.maker = OUT_UNTRACKED;
     confirm.confirm_as(&bob).expect("confirmed");
     let mut core = confirm.core;
     assert!(!core.is_unknown(&order, &segment), "ended");
@@ -6073,6 +6089,7 @@ fn a_statement_arriving_again_while_a_reversal_is_open_is_stated_again() {
         .expect("listed");
     let settled = signed_result(&mut core, &order, &segment, (provider, 1), |_| {});
     let settled = signed_now(&core, &settled, &key);
+    let settled = made_by(&settled, provider, &key);
     let (before, after) = arrives_again_after_a_change(&mut core, &order, &segment, &settled);
     assert_eq!(after, before + 1, "the reversal is still open");
 }
