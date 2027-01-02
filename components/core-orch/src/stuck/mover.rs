@@ -229,8 +229,13 @@ pub struct HandOnRefusal {
 impl Mover {
     /// The statements it built that the log has not taken ([`crate::pending`]).
     pub(crate) fn unwritten(&mut self) -> impl Iterator<Item = crate::pending::Unwritten<'_>> {
+        let answers = self.kept.values_mut().filter_map(|kept| match kept {
+            Kept::Flight(flight) => flight.answer.as_mut(),
+            _ => None,
+        });
         self.statements
             .values_mut()
+            .chain(answers)
             .map(|step| (Cow::Borrowed(&step.entry), &mut step.receipt))
     }
 

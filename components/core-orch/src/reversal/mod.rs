@@ -680,6 +680,11 @@ impl Reversals {
             .values_mut()
             .flat_map(|marks| marks.values_mut())
             .filter_map(|mark| mark.again.as_mut());
+        let after_the_end = self
+            .afterwards
+            .values_mut()
+            .flatten()
+            .map(|after| &mut after.statement);
         let held = self.reversals.values_mut().flat_map(|reversal| {
             reversal
                 .reports
@@ -708,6 +713,7 @@ impl Reversals {
         later
             .chain(again)
             .chain(held)
+            .chain(after_the_end)
             .map(|step| (Cow::Borrowed(&step.entry), &mut step.receipt))
     }
 

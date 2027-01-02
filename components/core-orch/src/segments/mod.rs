@@ -1329,9 +1329,11 @@ impl Segments {
     /// The statements its segments built that the log has not taken ([`crate::pending`]).
     pub(crate) fn unwritten(&mut self) -> impl Iterator<Item = crate::pending::Unwritten<'_>> {
         self.flights.values_mut().flat_map(|flight| {
+            let kept = flight.kept.iter_mut().flatten().map(|(_, step)| step);
             let steps = flight
                 .steps
                 .values_mut()
+                .chain(kept)
                 .map(|step| (Cow::Borrowed(&step.entry), &mut step.receipt));
             let late = flight.late.values_mut().filter_map(|kept| {
                 let receipt = &mut kept.receipt;
