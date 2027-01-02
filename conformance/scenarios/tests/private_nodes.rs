@@ -1388,6 +1388,30 @@ fn private_node_segment_record_queued_before_core_reopens_is_written_once() {
     assert_eq!(node_records(&core, &order), written);
 }
 
+/// The record its grading asked to have kept, which the log couldn't take, is written before advertisements retire its
+/// maker's key.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_waiting_segment_record_is_written_before_an_advertisement_retires_its_key() {
+    let names = [IN, EXCHANGE, RAMP, OUT];
+    let (mut core, session) = core_with("AC-35", &names);
+    let order = accepted(
+        &mut core,
+        across("req-join", &session, OUT, "sim-join-out-bank"),
+    );
+    core.refuse_log_appends(rutent_contracts::provider_role::INNER_SEGMENTS_SHAPE, 1_000);
+    assert!(
+        core.ran_on_tick(&order).is_err(),
+        "the run stops on the record the log can't take"
+    );
+    assert_eq!(node_records(&core, &order), 0, "not written");
+    core.refuse_log_appends(rutent_contracts::provider_role::INNER_SEGMENTS_SHAPE, 0);
+    for provider in names {
+        core.retire_statements_key(provider).expect("listed");
+    }
+    assert!(node_records(&core, &order) > 0, "written first");
+}
+
 /// An order into a private rail closes on the public movement into it, which Core holds as taken. Opened again, Core
 /// reads the close back from the log: the order still reads complete, and a second order paid by the same movement (a
 /// reserve tying one payment to two orders) doesn't close on it (`NFR-6`, `REQ-ORD-38`).

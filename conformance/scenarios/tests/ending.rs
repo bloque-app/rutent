@@ -479,3 +479,34 @@ fn each_state_change_is_notified_to_the_user_and_the_operator() {
     assert!(!text.contains(AMOUNT), "no amount in a notice");
     let _ = kit::AMOUNT;
 }
+
+/// The destination's report of a payment returned, which the log couldn't take, goes in before an advertisement
+/// retires the reserve's key.
+// verifies: REQ-AUD-2, INV-4
+#[test]
+fn a_waiting_report_after_the_end_is_written_before_an_advertisement_retires_its_key() {
+    use rutent_contracts::provider_role::ADVERTISEMENT_SHAPE;
+    let (mut core, session) = core_with("AC-9", &[RESERVE, "sim-reserve-a-quick"]);
+    let (order, _) = run(
+        &mut core,
+        within("req-returned", &session, AMOUNT, RESERVE, OTHER),
+    );
+    let report = returned_by(&core, RESERVE);
+    core.refuse_log_appends(RESULT_SHAPE, 1_000);
+    core.returned(&order, &report)
+        .expect_err("the log takes no report");
+    core.refuse_log_appends(RESULT_SHAPE, 0);
+    let before = core.log().entries().len();
+    core.retire_statements_key(RESERVE).expect("listed");
+    let entries = core.log().entries()[before..].to_vec();
+    let report = entries.iter().position(
+        |(_, e)| matches!(e, Entry::Stated(s) if s.what.statement.as_str() == RESULT_SHAPE),
+    );
+    let advertisement = entries.iter().position(
+        |(_, e)| matches!(e, Entry::Stated(s) if s.what.statement.as_str() == ADVERTISEMENT_SHAPE),
+    );
+    assert!(
+        report.is_some_and(|at| advertisement.is_some_and(|change| at < change)),
+        "the report at {report:?}, the advertisement at {advertisement:?}"
+    );
+}
