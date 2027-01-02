@@ -520,7 +520,6 @@ mod tests {
                 terms: &|_, _, _| None,
                 tuple_id: &|_, _| Id::new("tuple").expect("an id"),
                 joined: &mut |_, _| {},
-                pending: &mut |_, _| Ok(()),
                 lifecycle_held: false,
             },
         );
@@ -562,7 +561,6 @@ mod tests {
                     terms: &|_, _, _| None,
                     tuple_id: &|_, _| Id::new("tuple").expect("an id"),
                     joined: &mut |_, _| {},
-                    pending: &mut |_, _| Ok(()),
                     lifecycle_held: held,
                 },
             )
