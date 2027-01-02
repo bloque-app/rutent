@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:provider-role:pause",
+  "title": "Pause",
+  "description": "A provider's signed pause, or its lift (REQ-CAT-24; provider-role 7.0.0), made by the provider and sent of its own accord. A pause stops new work and names its reason by class only; its expected end is informative only. Only the same provider's own lift of the same pause lifts it. Closed: it carries no amount, operation or order, so it never moves money or cancels anything, and neither does its lift.",
+  "$ref": "urn:rutent:provider-role:statement-envelope",
+  "properties": {
+    "shape": {
+      "const": "urn:rutent:provider-role:pause"
+    },
+    "statement": {
+      "$ref": "#/$defs/pause"
+    }
+  },
+  "$defs": {
+    "pause": {
+      "description": "A pause or a lift, by status.",
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "paused",
+            "lifted"
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "paused"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/paused"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "lifted"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/lifted"
+          }
+        }
+      ]
+    },
+    "paused": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "provider",
+        "pause",
+        "reason"
+      ],
+      "properties": {
+        "status": {
+          "const": "paused"
+        },
+        "provider": {
+          "description": "The provider paused: the statement's maker.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "pause": {
+          "description": "The pause's own id, the provider's.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "reason": {
+          "description": "Why, by class only.",
+          "enum": [
+            "maintenance",
+            "upstream_unavailable",
+            "capacity",
+            "compliance",
+            "funding"
+          ]
+        },
+        "expected_end": {
+          "description": "When the provider expects to lift it, informative only: at most 30 days ahead (a Rust rule).",
+          "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+        }
+      }
+    },
+    "lifted": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "provider",
+        "pause"
+      ],
+      "properties": {
+        "status": {
+          "const": "lifted"
+        },
+        "provider": {
+          "description": "The provider: the statement's maker, the pause's own.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "pause": {
+          "description": "The id of the pause it lifts.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    }
+  }
+}

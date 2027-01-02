@@ -9,8 +9,10 @@ use rutent_conformance::role::{
     Check, DeferredVerifier, Exercised, Received, Report, RoleHarness, RoleProvider,
     SignatureVerifier, SuiteContext, Verification, WithoutHooks, run_role_suite,
 };
+use rutent_conformance::sim::operation;
 use rutent_contracts::provider_role::{
-    Advertisement, Operation, ResultBody, Signature, Statement, signing_input, to_canonical,
+    Advertisement, NodeRef, Operation, ReserveMovementOutcome, ResultBody, Signature, Statement,
+    Withdrawal, signing_input, to_canonical,
 };
 
 fn run(provider: &mut dyn RoleHarness) -> Report {
@@ -141,6 +143,85 @@ fn certification_takes_a_run_without_hooks_and_a_hooked_one() {
         Ramp::new(&context).ignoring_missing_inputs(),
     ));
     assert!(!broken.passed_without_hooks());
+}
+
+/// A provider whose segment delivers value onto a public network, at the route's destination or a holding account,
+/// names the on-chain transaction there, or it fails certification (`T-031-09`, the milestone reviewer's ruling of
+/// 2026-12-03): with no transaction reported, Core can't ask a reader to single out the segment's movement at a holding
+/// wallet every order shares, so a missing one is a provider's defect caught before admission, not a segment waiting
+/// in production. Both of its runs fail on that rule alone; the reserve that names it passes both.
+// verifies: REQ-MDL-1, DEC-13
+#[test]
+fn a_settlement_at_a_public_end_without_its_transaction_fails_certification() {
+    let context = SuiteContext::default();
+    let certify = |provider: &mut dyn RoleHarness| run_role_suite(provider, &context, &Accepting);
+    let without = certify(&mut WithoutHooks(
+        Reserve::new(&context).omitting_its_public_transaction(),
+    ));
+    let hooked = certify(&mut Reserve::new(&context).omitting_its_public_transaction());
+    for (run, report) in [("without hooks", &without), ("hooked", &hooked)] {
+        assert!(!report.findings.is_empty(), "{run}: no finding");
+        assert!(
+            report
+                .findings
+                .iter()
+                .all(|f| f.check == Check::PublicTransactionNamed),
+            "{run}: {:?}",
+            report.findings
+        );
+    }
+    assert!(!without.passed_without_hooks());
+    assert!(!hooked.passed());
+    assert!(certify(&mut WithoutHooks(Reserve::new(&context))).passed_without_hooks());
+    assert!(certify(&mut Reserve::new(&context)).passed());
+}
+
+/// A reversal that brings the value back to a public node reaches that node's holding account, so it names the
+/// transaction that did, or its provider fails certification (`T-031-09`, the milestone reviewer's ruling of
+/// 2026-12-03): Core confirms the value back through the node's reader, which can't single out a return to a holding
+/// wallet every order shares from its address alone. The ramp's hooked run, which owes a reversal, fails on that rule
+/// alone; the ramp that names it passes.
+// verifies: REQ-MDL-1, DEC-13
+#[test]
+fn a_reversal_back_to_a_public_node_without_its_transaction_fails_certification() {
+    let context = SuiteContext::default();
+    let certify = |provider: &mut dyn RoleHarness| run_role_suite(provider, &context, &Accepting);
+    let hooked = certify(&mut Ramp::new(&context).omitting_its_public_transaction_on_reversals());
+    assert!(!hooked.findings.is_empty(), "no finding");
+    assert!(
+        hooked
+            .findings
+            .iter()
+            .all(|f| f.check == Check::PublicTransactionNamed && f.detail.contains("reversal")),
+        "{:?}",
+        hooked.findings
+    );
+    assert!(!hooked.passed());
+    assert!(certify(&mut Ramp::new(&context)).passed());
+}
+
+/// A public transaction's hash is in its one canonical spelling, `0x` and 64 lower-case hexadecimal characters, or its
+/// provider fails certification (`T-031-09`; the review agent's review of `T-031-03`, M1; the milestone reviewer,
+/// 2026-12-03): another spelling of one transaction would be two to whatever keys by it, so a provider's casing slip is
+/// caught before admission, not at a live segment.
+// verifies: REQ-MDL-1, REQ-ORD-38
+#[test]
+fn a_public_transaction_in_another_spelling_fails_certification() {
+    let context = SuiteContext::default();
+    let certify = |provider: &mut dyn RoleHarness| run_role_suite(provider, &context, &Accepting);
+    let report = certify(&mut WithoutHooks(
+        Reserve::new(&context).spelling_its_public_transaction_in_upper_case(),
+    ));
+    assert!(!report.findings.is_empty(), "no finding");
+    assert!(
+        report
+            .findings
+            .iter()
+            .all(|f| f.check == Check::PublicTransactionNamed && f.detail.contains("spelling")),
+        "{:?}",
+        report.findings
+    );
+    assert!(!report.passed_without_hooks());
 }
 
 // verifies: REQ-CAT-8, REQ-CAT-14
@@ -326,6 +407,21 @@ fn stand_in_that_breaks_its_role_is_flagged() {
             "a ramp with weaker evidence",
             Box::new(Ramp::new(&context).with_weaker_evidence()),
             Check::EvidenceAtDeclaredGrade,
+        ),
+        (
+            "a reserve omitting its public transaction",
+            Box::new(Reserve::new(&context).omitting_its_public_transaction()),
+            Check::PublicTransactionNamed,
+        ),
+        (
+            "a reserve spelling its public transaction in upper case",
+            Box::new(Reserve::new(&context).spelling_its_public_transaction_in_upper_case()),
+            Check::PublicTransactionNamed,
+        ),
+        (
+            "a ramp omitting its public transaction on reversals",
+            Box::new(Ramp::new(&context).omitting_its_public_transaction_on_reversals()),
+            Check::PublicTransactionNamed,
         ),
         (
             "a reserve ignoring the session",
@@ -566,4 +662,91 @@ fn verifier_is_given_each_statement_as_received() {
             "{name}: no nested statement was handed over as its own text"
         );
     }
+}
+
+/// Under protocol 7.0.0 every live withdrawal the suite sends names a funding, fresh for each transaction and the same
+/// on a repeat, so a reserve that refuses an unfunded one passes the whole suite, hooked and not; and that reserve
+/// refuses, finally and moving nothing, a live withdrawal naming none, while a dry run needs none.
+// verifies: REQ-ORD-46
+#[test]
+fn the_suite_funds_every_live_withdrawal_and_a_strict_reserve_refuses_an_unfunded_one() {
+    let context = SuiteContext::default();
+    let certify = |provider: &mut dyn RoleHarness| run_role_suite(provider, &context, &Accepting);
+    let without = certify(&mut WithoutHooks(
+        Reserve::new(&context).refusing_unfunded_withdrawals(),
+    ));
+    assert!(without.passed_without_hooks(), "{:?}", without.findings);
+    let hooked = certify(&mut Reserve::new(&context).refusing_unfunded_withdrawals());
+    assert!(hooked.passed(), "{:?}", hooked.findings);
+
+    // The same live withdrawal naming no funding, at the reserve's own advertised tuple, in the holder's session.
+    let withdrawal = |reserve: &Reserve, transaction: &str, dry_run: bool| {
+        let advertised = reserve.advertisement().into_statement().statement;
+        let tuple = advertised
+            .offers
+            .reserve
+            .as_ref()
+            .and_then(|offer| {
+                offer
+                    .tuples
+                    .iter()
+                    .find(|t| matches!(t.origin, NodeRef::Outer(_)))
+            })
+            .expect("the stand-in reserve advertises a withdrawal tuple")
+            .clone();
+        let (NodeRef::Outer(origin), NodeRef::Inner(destination)) =
+            (tuple.origin, tuple.destination)
+        else {
+            unreachable!("a withdrawal tuple runs from an outer node to an inner one")
+        };
+        let band = &tuple.terms.bands[0];
+        operation(
+            &context,
+            serde_json::to_value(Operation::Withdrawal(Withdrawal {
+                transaction: transaction.to_owned(),
+                provider: advertised.provider.clone(),
+                session: Some(context.session.clone()),
+                origin,
+                destination,
+                asset: tuple.asset.clone(),
+                amount: band.min.clone(),
+                dry_run,
+                inputs: tuple
+                    .terms
+                    .required_inputs
+                    .iter()
+                    .map(|name| (name.clone(), format!("conformance-{name}")))
+                    .collect(),
+                funding: None,
+            }))
+            .expect("an operation serialises"),
+        )
+    };
+    let refused = |result: &Statement<ResultBody>| {
+        matches!(
+            &result.statement,
+            ResultBody::Withdrawal(r) if matches!(&r.outcome, ReserveMovementOutcome::Refused(_))
+        )
+    };
+    let mut strict = Reserve::new(&context).refusing_unfunded_withdrawals();
+    let before = strict.state();
+    let answer = strict
+        .handle(&withdrawal(&strict, "tx-unfunded", false))
+        .into_statement();
+    assert!(refused(&answer), "{answer:?}");
+    assert_eq!(
+        strict.state(),
+        before,
+        "an unfunded withdrawal moved something"
+    );
+    let answer = strict
+        .handle(&withdrawal(&strict, "tx-dry-run", true))
+        .into_statement();
+    assert!(!refused(&answer), "a dry run needs no funding: {answer:?}");
+    // The default stand-in still carries it out, since Core names no funding until its 7.0.0 change.
+    let mut lenient = Reserve::new(&context);
+    let answer = lenient
+        .handle(&withdrawal(&lenient, "tx-unfunded", false))
+        .into_statement();
+    assert!(!refused(&answer), "{answer:?}");
 }

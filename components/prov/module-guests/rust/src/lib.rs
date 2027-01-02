@@ -15,7 +15,9 @@
 //!   break a pattern or a length; the C stand-ins have no such mode);
 //! - `secret <sandboxed|outside> <operation> <name>`, `state <sandboxed|outside> <key>`,
 //!   `call <operation> <https|wss> <host> <port>`, `module <callee> <kind>`: the suite's steps;
-//! - `spin`, `grow <pages>`, `trap`: the binding's own probes of its limits, run by the sandboxed part;
+//! - `spin`, `grow <pages>`, `touch <pages>`, `trap`: the binding's own probes of its limits, run by the sandboxed
+//!   part (`touch` grows memory and writes each new page, so the process's resident memory grows with it: the
+//!   cgroup's bound, `T-030-10`);
 //! - `fetch <operation> <host> <port> <method> <path> <headers>`: a full request to `https` `host`, the headers as
 //!   `name=value` joined by `,` (a `!` before the name flags the value as a credential; `-` for none; a path or a value ending in `*N` is
 //!   that text followed by `N` bytes of `x`, so a program of a few lines can make a request of any size);
@@ -126,8 +128,21 @@ enum Step {
         operation: String,
         name: String,
     },
+    /// The outside part reads `key` with its version and tells it as `entry <version> <value>`, or nothing if the
+    /// key has no entry.
+    GetState {
+        key: String,
+    },
+    /// The outside part writes `value` to `key` if the entry's version is `expected` (`-`: the key must not exist)
+    /// and tells the version made as `wrote <version>`, or why not as `refused <reason>`.
+    WriteState {
+        key: String,
+        value: String,
+        expected: Option<u64>,
+    },
     Spin,
     Grow(u32),
+    Touch(u32),
     Trap,
     Burn(u64),
     Forge {
@@ -149,8 +164,10 @@ impl Step {
             | Self::Forge { .. }
             | Self::Burn(_)
             | Self::Fetch { .. }
+            | Self::GetState { .. }
+            | Self::WriteState { .. }
             | Self::Reason { .. } => true,
-            Self::Spin | Self::Grow(_) | Self::Trap => false,
+            Self::Spin | Self::Grow(_) | Self::Touch(_) | Self::Trap => false,
         }
     }
 }
@@ -201,6 +218,11 @@ fn program() -> Option<Program> {
                 sandboxed: part(p),
                 key: (*k).to_owned(),
             }),
+            // A `state` line with no key reads the empty key, which the platform refuses.
+            ["state", p] => program.steps.push(Step::State {
+                sandboxed: part(p),
+                key: String::new(),
+            }),
             ["call", o, s, h, port] => program.steps.push(Step::Call {
                 operation: (*o).to_owned(),
                 scheme: (*s).to_owned(),
@@ -227,6 +249,21 @@ fn program() -> Option<Program> {
                 operation: (*o).to_owned(),
                 name: (*n).to_owned(),
             }),
+            ["get", k] => program.steps.push(Step::GetState {
+                key: (*k).to_owned(),
+            }),
+            // A `get` or a `write` line with no key reads or writes the empty key, which the platform refuses.
+            ["get"] => program.steps.push(Step::GetState { key: String::new() }),
+            ["write", v, e] => program.steps.push(Step::WriteState {
+                key: String::new(),
+                value: (*v).to_owned(),
+                expected: if *e == "-" { None } else { e.parse().ok() },
+            }),
+            ["write", k, v, e] => program.steps.push(Step::WriteState {
+                key: (*k).to_owned(),
+                value: (*v).to_owned(),
+                expected: if *e == "-" { None } else { e.parse().ok() },
+            }),
             ["module", c, k] => program.steps.push(Step::Module {
                 callee: (*c).to_owned(),
                 kind: (*k).to_owned(),
@@ -239,6 +276,7 @@ fn program() -> Option<Program> {
             }),
             ["spin"] => program.steps.push(Step::Spin),
             ["grow", n] => program.steps.push(Step::Grow(n.parse().ok()?)),
+            ["touch", n] => program.steps.push(Step::Touch(n.parse().ok()?)),
             ["trap"] => program.steps.push(Step::Trap),
             ["burn", n] => program.steps.push(Step::Burn(n.parse().ok()?)),
             ["forge", o, n, s, h, port] => program.steps.push(Step::Forge {
@@ -328,12 +366,15 @@ mod sandboxed {
                 Step::State { key, .. } => denied::read_state(key),
                 Step::Spin => spin(),
                 Step::Grow(pages) => grow(*pages),
+                Step::Touch(pages) => touch(*pages),
                 Step::Trap => core::arch::wasm32::unreachable(),
                 Step::Call { .. }
                 | Step::Module { .. }
                 | Step::Forge { .. }
                 | Step::Burn(_)
                 | Step::Fetch { .. }
+                | Step::GetState { .. }
+                | Step::WriteState { .. }
                 | Step::Reason { .. } => {}
             }
         }
@@ -350,6 +391,19 @@ mod sandboxed {
     fn grow(pages: u32) {
         if core::arch::wasm32::memory_grow(0, pages as usize) == usize::MAX {
             core::arch::wasm32::unreachable();
+        }
+    }
+
+    /// Grows memory by `pages` and writes a byte in each 4 KiB of them, which the host then holds resident.
+    fn touch(pages: u32) {
+        let first = core::arch::wasm32::memory_grow(0, pages as usize);
+        if first == usize::MAX {
+            core::arch::wasm32::unreachable();
+        }
+        let (start, end) = (first * 65536, (first + pages as usize) * 65536);
+        for at in (start..end).step_by(4096) {
+            // SAFETY: `at` lies in the pages just grown, which nothing else uses.
+            unsafe { core::ptr::write_volatile(at as *mut u8, 1) };
         }
     }
 
@@ -547,10 +601,12 @@ mod outside {
                     if told {
                         obtained.push(
                             match outcome {
-                                egress::Outcome::Completed => "completed",
-                                egress::Outcome::Failed => "failed",
-                                egress::Outcome::Unknown => "unknown",
-                                egress::Outcome::Refused => "refused",
+                                Ok(response) if (200..300).contains(&response.status) => {
+                                    "completed"
+                                }
+                                Ok(_) => "failed",
+                                Err(egress::Outcome::Unknown) => "unknown",
+                                Err(egress::Outcome::Refused) => "refused",
                             }
                             .to_owned(),
                         );
@@ -587,7 +643,9 @@ mod outside {
                             })
                         })
                         .collect();
-                    egress::call(
+                    // What the destination answered is told as `answer <status> <header names> <body>`; a call
+                    // that brought no answer back tells nothing.
+                    if let Ok(response) = egress::call(
                         operation,
                         Scheme::Https,
                         &host,
@@ -598,7 +656,43 @@ mod outside {
                             headers,
                             body: carried.join("\n"),
                         },
-                    );
+                    ) {
+                        let names: Vec<&str> =
+                            response.headers.iter().map(|h| h.name.as_str()).collect();
+                        obtained.push(format!(
+                            "answer {} {} {}",
+                            response.status,
+                            if names.is_empty() {
+                                "-".to_owned()
+                            } else {
+                                names.join(",")
+                            },
+                            String::from_utf8_lossy(&response.body)
+                        ));
+                    }
+                }
+                Some(Step::GetState { key }) => {
+                    if let Some(entry) = state::get(&key) {
+                        obtained.push(format!("entry {} {}", entry.version, entry.value));
+                    }
+                }
+                Some(Step::WriteState {
+                    key,
+                    value,
+                    expected,
+                }) => {
+                    obtained.push(match state::write(&key, &value, expected) {
+                        Ok(version) => format!("wrote {version}"),
+                        Err(error) => format!(
+                            "refused {}",
+                            match error {
+                                state::WriteError::Conflict => "conflict",
+                                state::WriteError::OverBound => "over-bound",
+                                state::WriteError::Unavailable => "unavailable",
+                                state::WriteError::Unknown => "unknown",
+                            }
+                        ),
+                    });
                 }
                 Some(Step::Reason { name, .. }) => {
                     if let Err(refusal) = proxy::look_up(transaction, operation, &name) {

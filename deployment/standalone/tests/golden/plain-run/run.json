@@ -1,0 +1,18 @@
+{
+  "bin": "BASE/bin",
+  "cgroup": null,
+  "key_store_container": "CONTAINER",
+  "key_store_image": "key-store:0@sha256:00",
+  "name": "rutent-standalone",
+  "networks": null,
+  "networks_overlay": null,
+  "ports": {
+    "key_store": 18442,
+    "reader": 18441,
+    "transport": 18440
+  },
+  "sim_guests": null,
+  "sim_kreivo": null,
+  "sim_reader": null,
+  "state_machine": "purpose_built"
+}

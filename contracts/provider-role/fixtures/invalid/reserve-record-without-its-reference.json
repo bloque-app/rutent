@@ -1,0 +1,25 @@
+{
+  "deployment": {
+    "name": "rutent-test",
+    "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+  },
+  "protocol_version": "2.0.1",
+  "shape": "urn:rutent:provider-role:reserve-record",
+  "maker": "reserve-bank-co",
+  "made_at": "2026-12-10T15:03:30Z",
+  "signature": {
+    "scheme": "ed25519",
+    "key": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+    "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+  },
+  "statement": {
+    "transaction": "tx-start-1",
+    "provider": "reserve-bank-co",
+    "node": "ledger-in",
+    "asset": "USDC",
+    "amount": "2500000",
+    "from_order": "ord-1",
+    "into": "tx-seg-1",
+    "to_order": "ord-2"
+  }
+}

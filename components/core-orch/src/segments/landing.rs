@@ -264,6 +264,24 @@ impl Landing {
     pub(super) fn is_placed(&self, at: &At) -> bool {
         self.placed.contains(at) && !self.released.contains(at)
     }
+
+    /// Every segment whose landing is in any state at all: placed, released, passed, reversed, unconfirmed,
+    /// unreleased or one a reopened Core couldn't confirm.
+    pub(super) fn known(&self) -> BTreeSet<At> {
+        [
+            &self.placed,
+            &self.released,
+            &self.passed,
+            &self.reversed,
+            &self.unconfirmed,
+            &self.unreleased,
+            &self.unreconciled,
+        ]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect()
+    }
 }
 
 #[cfg(test)]

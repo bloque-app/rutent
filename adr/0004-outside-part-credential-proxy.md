@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form items `credential-proxy-model` and `credential-proxy-scope`)
+status: Accepted (Pablo, 2026-11-06, rulings `credential-proxy-model` and `credential-proxy-scope`)
 decision_item: credential-proxy-scope (follows credential-proxy-model)
 supersedes: adopts suggestions/ADR-003-outside-part.md
 ---

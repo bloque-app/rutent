@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `judgements-verifier-model`)
+status: Accepted (Pablo, 2026-11-06, ruling `judgements-verifier-model`); amended 2026-12-15 (only the operator can join a person's references; the stuck-order loss rule; deferred to v1 by DEC-16)
 decision_item: judgements-verifier-model
 supersedes: adopts suggestions/ADR-008-judgements.md
 ---
@@ -59,3 +59,21 @@ privacy mechanism, not the SD-JWT format itself, which is deferred until judgeme
   technical design is accepted.
 - `REQ-CPL-12` (loss from a false judgement falls on the relying provider, not the operator or customer) is
   unaffected by this ADR's mechanism — it's a liability allocation this design doesn't change, only records.
+
+## Amendment: who can join references, who bears a stuck order's loss, and the deferral (2026-12-15)
+
+Recorded after the ADRs were checked against the code. It corrects two sentences above to the
+spec, and records the plan's deferral. The mechanism, option 4, is unchanged.
+
+- **Only the operator can join a person's references.** The Context's second sentence says per-provider references
+  exist "so the operator can't join a person's activity across providers". That contradicts the sentence before it
+  and `REQ-CPL-10` (`SPEC.md:304`): each provider knows a person under a different subject reference, and **only the
+  operator MUST be able to join them**. Read the purpose as: no provider, alone or with others, can join a person's
+  activity across providers; the operator can.
+- **A stuck order's loss falls on the operator.** The last consequence says a false judgement's loss falls on the
+  relying provider, "not the operator". `REQ-CPL-12` (`SPEC.md:306`), as `SPEC.md` 0.4.2 changed it (`AMD-003`,
+  `AMD-007`), keeps that rule in general and adds: where the false judgement leaves an order stuck, `REQ-ORD-28`
+  governs, and **the operator bears the loss**, then recovers it under contract (`OBL-2`), with the records naming the
+  judgement's maker and the provider that relied on it. From whom it recovers is open in `SPEC.md`.
+- **Deferred to v1.** `DEC-16` (`PLAN.md:147`) defers verifiers and judgements to v1 (`F-053`, `M5`), to be built as
+  this ADR decides. Nothing at `m4` builds this ADR's mechanism; v0 keeps only what needs no verifier.

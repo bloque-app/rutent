@@ -53,7 +53,9 @@
 //!   `T-021-05`'s rule), and each read is recorded, allowed or refused;
 //! - the operator reads an order's state and age, and a filed order's status, without a permission, through a login
 //!   the deployment's register of permissions lists for it (`Permission::ReadOrderState`, asked by the login's
-//!   `acts`, `REQ-ORD-5`);
+//!   `acts`, `REQ-ORD-5`), and the protocol version of each provider's accepted advertisement
+//!   (`Reads::AdvertisedVersions`), through a login the register lists for that (`Permission::ReadAdvertisedVersions`,
+//!   `REQ-PRT-4`, `T-030-08`);
 //! - a segment is read only as one of the order the read names, which the segment's record says
 //!   (`Source::SegmentOrder`), so a permission over an order covers that order's segments and no other's;
 //! - a provider reads only a segment it names itself the provider of, which the segment's record says
@@ -450,6 +452,17 @@ fn read_needs(c: &ReadCheck) -> Option<Vec<Need>> {
                 from: Source::Permissions {
                     party: party.clone(),
                     permission: crate::roles::Permission::ReadOrderState,
+                },
+            }]
+        }
+        // The protocol versions providers advertise, for the operator's cutover runner (`REQ-PRT-4`, `T-030-08`): read
+        // by a login the register lists for it, with no grant, as the order's state is.
+        (Role::Operator, Read::AdvertisedVersions {}) if !permitted => {
+            vec![Need {
+                input: c.reader.acts.clone(),
+                from: Source::Permissions {
+                    party: party.clone(),
+                    permission: crate::roles::Permission::ReadAdvertisedVersions,
                 },
             }]
         }

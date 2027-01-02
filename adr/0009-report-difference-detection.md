@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `report-difference-detection-scope`)
+status: Accepted (Pablo, 2026-11-06, ruling `report-difference-detection-scope`)
 decision_item: report-difference-detection-scope
 supersedes: adopts suggestions/ADR-009-report-differences.md
 ---

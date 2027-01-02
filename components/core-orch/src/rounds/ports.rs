@@ -13,6 +13,26 @@ pub trait OperatorKey {
     /// Signs `input`, provider-role's signing input of a statement Core makes (`signing_input`), and answers the
     /// 64-byte Ed25519 signature, or `None` where it can't sign now. Nothing is asked or recorded unsigned.
     fn sign(&mut self, input: &[u8]) -> Option<[u8; 64]>;
+
+    /// The HMAC-SHA-256 of `input` under the key kept for the commitments to a destination's owner alone (`REQ-ORD-24`,
+    /// `REQ-AUD-6`), never the operator's or any other purpose's: its name and version, and the 32 bytes of the mac;
+    /// `None` where the key can't be read now. The default has no such key, so no commitment is made and an order that
+    /// needs one waits. It sits on this trait because the host holds both keys and Core reaches them through one handle.
+    fn owner_mac(&mut self, input: &[u8]) -> Option<OwnerMac> {
+        let _ = input;
+        None
+    }
+}
+
+/// A mac made under the key kept for the commitments to a destination's owner ([`OperatorKey::owner_mac`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerMac {
+    /// The key's name in the key store.
+    pub key_id: String,
+    /// The key's version.
+    pub version: u64,
+    /// The HMAC-SHA-256.
+    pub mac: [u8; 32],
 }
 
 /// The providers' modules, as Core asks them one question each. The assembly hands the question to the platform

@@ -9,7 +9,7 @@
 //! # A question
 //!
 //! A [`ReaderQuestion`] names the reader asked, the network, what is asked ([`Asked`]: `network_rules`,
-//! `movement_status` or `movement_of`, each read-only), a request id Core draws at random for it ([`RequestId`],
+//! `movement_status`, `movement_of` or `transaction_read`, each read-only), a request id Core draws at random for it ([`RequestId`],
 //! never from a counter, so a host can't compute an answer before it is asked) and a deadline its answer must meet on
 //! Core's own clock, never the host's. Only Core asks.
 //!
@@ -40,7 +40,7 @@ pub use check::{Expected, ReaderMismatch, check_reader_answer};
 pub use types::*;
 
 /// The contract's version: the first `## ` heading of `contracts/reader/CHANGELOG.md`.
-pub const VERSION: &str = "1.0.0";
+pub const VERSION: &str = "5.0.0";
 
 /// A rule of the contract that a value breaks.
 #[derive(Debug, Clone, PartialEq, Eq)]

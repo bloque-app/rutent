@@ -2374,6 +2374,7 @@ dependencies = [
 name = "rutent-stm-vos-program"
 version = "0.0.0"
 dependencies = [
+ "blake2",
  "rutent-contracts",
  "rutent-stm",
  "serde",

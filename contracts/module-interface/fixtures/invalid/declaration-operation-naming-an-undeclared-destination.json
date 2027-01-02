@@ -32,7 +32,8 @@
         "addresses": [
           "185.12.64.0/24",
           "2a0a:4cc0::/32"
-        ]
+        ],
+        "response_cap_bytes": 1048576
       }
     ],
     "secrets": [
@@ -40,6 +41,11 @@
       "bank.client_key"
     ],
     "calls": [],
-    "statement_key": "HvS3CmRGklgGj3dx11GPDEIaYTqzPwUZ1R4wUIPKul8"
+    "statement_key": "HvS3CmRGklgGj3dx11GPDEIaYTqzPwUZ1R4wUIPKul8",
+    "sensitive_response_headers": [],
+    "state": {
+      "max_keys": 0,
+      "max_bytes": 0
+    }
   }
 }

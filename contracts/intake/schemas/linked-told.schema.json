@@ -1,0 +1,117 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:intake:linked-told",
+  "title": "Linked told",
+  "description": "What intake's accept_linked call is told (#635): the linked order accepted, the linked order the stuck part already has, or why none was accepted. Nothing moves on the call: the linked order starts once the operators hand the stuck part's value on to it.",
+  "oneOf": [
+    {
+      "description": "The linked order was accepted: routed, shown and accepted in the caller's name.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "linked",
+        "order",
+        "acceptance",
+        "quote",
+        "receipt"
+      ],
+      "properties": {
+        "linked": {
+          "const": "accepted"
+        },
+        "order": {
+          "description": "The linked order.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "acceptance": {
+          "description": "The caller's acceptance of it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "quote": {
+          "description": "The digest of the quote shown for it, which the acceptance names.",
+          "$ref": "urn:rutent:module-interface:common#/$defs/digest"
+        },
+        "receipt": {
+          "description": "Where the log holds the acceptance.",
+          "$ref": "#/$defs/receipt"
+        }
+      }
+    },
+    {
+      "description": "The stuck part already has its linked order, which is named: one per stuck part. Nothing was recorded.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "linked",
+        "order"
+      ],
+      "properties": {
+        "linked": {
+          "const": "already_linked"
+        },
+        "order": {
+          "description": "The linked order the part has.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    {
+      "description": "No linked order was accepted, for this reason.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "linked",
+        "why"
+      ],
+      "properties": {
+        "linked": {
+          "const": "refused"
+        },
+        "why": {
+          "$ref": "#/$defs/linked_refusal"
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "receipt": {
+      "description": "Where the log holds an entry: the log, the entry's place in it from 0, and the SHA-256 digest of its canonical JSON.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "log",
+        "index",
+        "entry"
+      ],
+      "properties": {
+        "log": {
+          "description": "The log.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "index": {
+          "description": "The entry's place, from 0.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
+        },
+        "entry": {
+          "description": "The entry's digest.",
+          "$ref": "urn:rutent:module-interface:common#/$defs/digest"
+        }
+      }
+    },
+    "linked_refusal": {
+      "description": "Why no linked order was accepted. not_the_requester: the caller isn't the original order's requester, in the customer's role, or there is no such order it may see. session_not_open: the session isn't one policy opened for the requester, still open. not_stuck_there: no part of the order stands stuck with its value at the named holder's account. several_stuck_there: more than one does, and the call names none. not_from_where_it_rests: the route doesn't start where the stuck value rests. elsewhere_than_its_end: the route doesn't end at the original order's destination node and to asset. no_route: no route from where the value rests is offered. unofferable: the route offered isn't one part starting at an inner node, or its starting provider's yes isn't held. not_authorised: policy didn't permit the authorisation the acceptance names. unavailable: the log, policy or the register of linked routes couldn't answer now; send the same call again.",
+      "enum": [
+        "not_the_requester",
+        "session_not_open",
+        "not_stuck_there",
+        "several_stuck_there",
+        "not_from_where_it_rests",
+        "elsewhere_than_its_end",
+        "no_route",
+        "unofferable",
+        "not_authorised",
+        "unavailable"
+      ]
+    }
+  }
+}

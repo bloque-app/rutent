@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `reversal-bonding-model`)
+status: Accepted (Pablo, 2026-11-06, ruling `reversal-bonding-model`)
 decision_item: reversal-bonding-model
 supersedes: adopts suggestions/ADR-006-reversal-backing.md
 ---
@@ -17,7 +17,7 @@ held by a **third party**, sized to the provider's ceiling, so the ceiling follo
 This ADR's regulatory question — does a third party holding provider funds (rather than the operator holding
 them) change how that arrangement is treated under the laws of wherever rutent operates — needs counsel, not
 inference. It is recorded here as an open legal question attached to this specific ADR, to be routed to counsel
-when this ADR comes up for ruling, not folded into the earlier blocking decision-form item (per the advisor's
+when this ADR comes up for ruling, not folded into the earlier blocking ruling (per the advisor's
 guidance: handle each legal question where it actually bears, not as a bundled catch-all).
 
 ## Options considered
@@ -32,7 +32,7 @@ guidance: handle each legal question where it actually bears, not as a bundled c
 
 ## Decision
 
-Option 4, accepted (Pablo, decision-form item `reversal-bonding-model`), with the custody question above still
+Option 4, accepted (Pablo, ruling `reversal-bonding-model`), with the custody question above still
 routed to counsel before this is built for any roster beyond rutent's own. Ceiling-follows-bond-size is the model
 `ARCHITECTURE.md` assumes for `CMP-CORE-AUTHZ`'s ceiling-setting logic.
 

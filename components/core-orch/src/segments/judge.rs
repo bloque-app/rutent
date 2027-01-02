@@ -175,6 +175,18 @@ pub fn judge(
     catalogue
         .verify_statement_under(received, at, &began.versions, began.at)
         .map_err(|_| NotCounted::Unattributable)?;
+    judge_verified(provider, operation, terms, quoted, units, received)
+}
+
+/// [`judge`] for bytes whose signature the caller has verified.
+pub(super) fn judge_verified(
+    provider: &Id,
+    operation: &Operation,
+    terms: &Terms,
+    quoted: Option<&Quoted>,
+    units: Units,
+    received: &[u8],
+) -> Result<Counted, NotCounted> {
     let result: Statement<ResultBody> =
         serde_json::from_slice(received).map_err(|_| NotCounted::Unreadable)?;
     if result.shape != RESULT_SHAPE {

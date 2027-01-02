@@ -201,7 +201,7 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
 ## Review of T-011-02 (fresh reviewer, 2026-11-09)
 
 - **One amount per tuple, the default applied for item `cat5-single-amount-asks`.** The reviewer confirmed the gap
-  above, so it is closed on the safe default, which the owner can overrule on the form. Each provider is asked
+  above, so it is closed on the safe default, which the owner can overrule open for the owner's ruling. Each provider is asked
   about each of its tuples once, at one amount. Where kept paths reach a tuple at different amounts, the question
   is at the amount on the kept candidate ranked first: by the request's objective, as the choice round ranks, then
   by `candidate_id`. For fastest settlement, the shortlist round holds no fresh quote, so each operation's seconds
@@ -310,7 +310,7 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
 A path through an unpriced tuple, or through an operation whose fee exceeds what enters it, is a candidate in
 `REQ-AUD-4`'s sense ("every candidate and why each was dropped"), but the router leaves it out with no drop reason,
 because router-api 2.0.0's `DropReason` has no variant for it and isn't `#[non_exhaustive]`, so adding one is a major
-bump. `REQ-AUD-4` is therefore partly met. The orchestrator's default, reversible and on the decision form
+bump. `REQ-AUD-4` is therefore partly met. The orchestrator's default, reversible and for the owner's ruling
 (item `aud4-unstateable-candidates`): the drop reasons come with M3's Core contract task as router-api 3.0.0, under
 `DEC-4` and the owner's click at the release into `main`. The owner then ruled it "Now in M2" (2026-11-09):
 `T-011-05` below.

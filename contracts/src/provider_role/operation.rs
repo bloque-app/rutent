@@ -8,7 +8,10 @@ use alloc::vec::Vec;
 use serde::{Deserialize, Serialize};
 
 use super::envelope::{OPERATION_SHAPE, StatementShape};
+use super::information::InformationAnswer;
+use super::observation::ObservationRequest;
 use super::outcome::Direction;
+use super::pay_in::{PayInConfirmationRequest, PayInInstructionsRequest};
 use super::stated::{HeldFor, HeldRecord};
 use super::types::OuterNode;
 
@@ -43,6 +46,21 @@ pub enum Operation {
     /// The operator's question to a private node's publisher's provider: its record of the segments that ran inside the
     /// node (`REQ-ORD-41`; 4.0.0).
     InnerSegmentsQuery(InnerSegmentsQuery),
+    /// The operator's request that the reserve holding a stuck order's value start a linked order's route from it
+    /// (`REQ-ORD-16`; 5.0.0, Shape A). Never a dry run, and it moves no value out of the reserve's books.
+    HandOnStart(HandOnStart),
+    /// The operator's request that a reserve issue pay-in instructions for one order (`REQ-ORD-44`; 7.0.0). It moves
+    /// nothing.
+    PayInInstructions(PayInInstructionsRequest),
+    /// The operator's question to a reserve whether the pay-in under its instructions arrived (`REQ-ORD-45`; 7.0.0). It
+    /// moves nothing.
+    PayInConfirmation(PayInConfirmationRequest),
+    /// The operator's bounded look at an outer node's state, as its provider exposes it (`REQ-CAT-26`; 7.0.0). Never
+    /// evidence of value, and it changes nothing.
+    Observation(ObservationRequest),
+    /// The operator hands a provider the answer to its request for information (`REQ-CAT-25`; 7.0.0). It moves
+    /// nothing, and the document goes to the provider alone.
+    InformationAnswer(InformationAnswer),
 }
 
 impl StatementShape for Operation {
@@ -76,10 +94,22 @@ pub struct Withdrawal {
     pub asset: String,
     /// The amount, in the origin unit.
     pub amount: String,
-    /// True asks what would happen and changes nothing (`REQ-CAT-14`).
+    /// True asks what would happen and changes nothing (`REQ-CAT-14`). A dry run is "can a withdrawal be made": a hint
+    /// with an expiry, never the decision ([`CAN_WITHDRAW_HINT_MAX_SECONDS`](super::CAN_WITHDRAW_HINT_MAX_SECONDS)).
     pub dry_run: bool,
     /// The inputs the tuple needs.
     pub inputs: Inputs,
+    /// What this withdrawal rests on, exactly one, by kind: a confirmed pay-in, the arrival that opened the order, or
+    /// the authorisation of the holder's own account (`REQ-ORD-46`; 7.0.0). A live withdrawal under protocol 7.0.0 or
+    /// later names one
+    /// ([`check_withdrawal_names_its_funding`](super::check_withdrawal_names_its_funding)); the reserve takes it
+    /// atomically with the withdrawal, and never for a second one. A dry run may name the funding it asks about.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub funding: Option<super::Funding>,
 }
 
 /// A deposit.
@@ -310,4 +340,42 @@ impl InnerSegmentsQuery {
                 .enumerate()
                 .all(|(i, t)| !self.about[..i].contains(t))
     }
+}
+
+/// The operator's request that a reserve start a linked order's route from value it holds for a stuck order
+/// (`hand_on_start`; `REQ-ORD-16`, `REQ-ORD-40`; 5.0.0). Sent as the operator's signed statement through the module
+/// platform, to the reserve whose module's `handles` lists it. The reserve answers with its own signed
+/// [`ReserveRecord`](super::ReserveRecord) of exactly these fields and a reference of its own, or refuses
+/// ([`check_hand_on_start_answer`](super::check_hand_on_start_answer)). Never a dry run, and it moves no value out of
+/// the reserve's books: the first segment of the linked order is a separate operation. Every field comes from Core's own
+/// records, never from the operator's caller.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HandOnStart {
+    /// Core's fresh transaction for the question: its answer and the record it carries name it.
+    pub transaction: String,
+    /// The reserve asked, which holds the value.
+    pub provider: String,
+    /// The node the value rests at.
+    pub node: String,
+    /// The asset.
+    pub asset: String,
+    /// How much, in the asset's unit at the node (the origin unit).
+    pub amount: String,
+    /// The stuck order the value belongs to.
+    pub from_order: String,
+    /// The transaction of the operation Core signed for the segment that brought the value to the node.
+    pub into: String,
+    /// The linked order the value goes on to.
+    pub to_order: String,
+    /// The linked order's first segment: the reserve's own tuple from the node.
+    pub first_segment: String,
+    /// At a public node whose holding account is the reserve's own, the registered account's address. Absent
+    /// otherwise.
+    #[serde(
+        default,
+        deserialize_with = "crate::provider_role::types::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account: Option<String>,
 }

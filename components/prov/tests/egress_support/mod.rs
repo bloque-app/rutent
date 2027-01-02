@@ -9,7 +9,9 @@ use std::num::NonZeroU16;
 use std::sync::Mutex;
 
 use rutent_conformance::role::placeholder_key;
-use rutent_contracts::module_interface::{Declaration, Host, Identifier, Name, Scheme, Time};
+use rutent_contracts::module_interface::{
+    Declaration, Digest, Host, Identifier, Name, Parts, Scheme, Time,
+};
 use rutent_prov::egress::{
     Call, ConnectError, Connector, Dial, Method, NameResolver, Request, Response,
 };
@@ -48,14 +50,15 @@ pub fn declaration() -> Declaration {
             ],
             "destinations": [
                 { "name": "api", "scheme": "https", "host": "api.acme.example", "port": 443,
-                  "addresses": "public" },
+                  "response_cap_bytes": 1048576, "addresses": "public" },
                 { "name": "files", "scheme": "https", "host": "files.acme.example", "port": 443,
-                  "addresses": ["93.184.216.0/24"] },
+                  "response_cap_bytes": 1048576, "addresses": ["93.184.216.0/24"] },
                 { "name": "status", "scheme": "https", "host": "status.acme.example", "port": 443,
-                  "addresses": "public" },
+                  "response_cap_bytes": 1048576, "addresses": "public" },
             ],
             "secrets": ["api.key"],
             "calls": [],
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
             "statement_key": placeholder_key(1),
         },
     }))
@@ -69,6 +72,8 @@ pub struct Flight {
     pub transaction: Identifier,
     pub secrets: Vec<Name>,
     pub started_at: Time,
+    /// The running release's parts' digests, as the platform would name them; none unless a test sets them.
+    pub program: Option<Parts<Digest>>,
 }
 
 impl Flight {
@@ -80,6 +85,7 @@ impl Flight {
             transaction: Identifier::new(transaction.to_owned()).expect("an id"),
             secrets: vec![name("api.key")],
             started_at: Time::new("2026-11-09T12:00:00Z".to_owned()).expect("a time"),
+            program: None,
         }
     }
 
@@ -98,6 +104,7 @@ impl Flight {
             secrets: &self.secrets,
             started_at: &self.started_at,
             due: None,
+            program: self.program.as_ref(),
         }
     }
 }

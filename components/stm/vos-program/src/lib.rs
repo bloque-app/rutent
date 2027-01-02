@@ -51,10 +51,23 @@
 //! untouched: no `DEC-4` bump, no `DEC-20` path.
 //!
 //! What stays live, one small fixed-size row per record or order: `written` (the write order), `ids` (the record
-//! id's place, which dedup needs across the whole host), `orders`, and `places`. They keep the effect driver's
-//! cursor and the export in write order, and the host-wide record-id check. [`Status::live_records`] counts the
-//! records still in `records`, the payload this bounds. Bounding the index rows too needs a cold store outside the
-//! actor, which this does not add.
+//! id's place, which dedup needs across the whole host), `digests` (each record's input digest), `orders`, `places`
+//! and `latest` (each order's latest state). They keep the effect driver's cursor and the export in write order, the
+//! host-wide record-id check, and the next transition. [`Status::live_records`] counts the records still in
+//! `records`, the payload this bounds.
+//!
+//! # The cold store (`T-030-06` (5), the milestone reviewer's rulings of 2026-12-04)
+//!
+//! An ended order's archive rows go to a cold store off the replicas, which the client writes: it reads a row
+//! ([`Rutent::droppable_from`], [`Rutent::archived`]), writes it to the cold store durably and reads it back, and only
+//! then asks [`Rutent::drop_archived`], which drops the row only if its BLAKE2b-256 digest is the one the client
+//! names, and keeps that digest (`cold`). Every row of an ended order may go: nothing the actor does needs one. A
+//! repeat is checked against the record id's input digest, never the row ([`Submitted::AlreadyCold`] names the record
+//! for the client to read); the next transition reads the order's latest state from `latest`; and a record written to
+//! an ended order whose last row went cold opens a new row. A read that reaches a cold row stops before it and answers
+//! [`Refused::Cold`], naming the row, its first sequence number and its digest, and the client reads it from the cold
+//! store, checks the digest and carries on: `journal`, `state` and the export stay complete, as the host contract's
+//! `replay` asks.
 //!
 //! # Formats
 //!
@@ -70,6 +83,8 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use blake2::digest::consts::U32;
+use blake2::{Blake2b, Digest as _};
 use rutent_contracts::state_machine::host::{MAX_SEQ, SnapshotEntry, VERSION as HOST_VERSION};
 use rutent_contracts::state_machine::{
     Order, RecordedInput, StateMachine, VERSION as MACHINE_VERSION,
@@ -85,8 +100,13 @@ use rutent_stm::archive::{
 use serde::Serialize;
 use vos_sdk::prelude::*;
 
+/// The BLAKE2b-256 digest of `bytes`: a record's input, for the repeat check; an archive row, for the cold store.
+pub fn digest(bytes: &[u8]) -> [u8; 32] {
+    Blake2b::<U32>::digest(bytes).into()
+}
+
 /// The layout of this version's rows. A change to [`RecordRow`] changes this number.
-pub const FORMAT: u32 = 2;
+pub const FORMAT: u32 = 3;
 
 /// This build's version of the program, apart from its format.
 pub const PROGRAM: u32 = 2;
@@ -143,6 +163,10 @@ pub enum Submitted {
     /// The order's next sequence number would pass `MAX_SEQ`. Nothing was written.
     #[codec(index = 7)]
     Full,
+    /// An equal input is recorded already, in a row that went to the cold store: the client reads the record there.
+    /// Nothing was written.
+    #[codec(index = 8)]
+    AlreadyCold { order: Vec<u8>, seq: u64 },
 }
 
 /// Why a read or an operator's handler refused.
@@ -160,6 +184,32 @@ pub enum Refused {
     /// An archive row is missing or damaged, or is too large for one reply: the reason.
     #[codec(index = 3)]
     Archive(Vec<u8>),
+    /// The read reached an archive row that went to the cold store: the order, its place, the row's number, the
+    /// sequence number of the row's first record, the row's digest, and the record the read was at (its sequence
+    /// number, and its place in write order for the released records' cursor, else 0). The client reads the row from
+    /// the cold store, checks its digest, and goes on past it.
+    #[codec(index = 4)]
+    Cold {
+        order: Vec<u8>,
+        place: u64,
+        chunk: u64,
+        first: u64,
+        digest: [u8; 32],
+        seq: u64,
+        index: u64,
+    },
+}
+
+/// Why a record couldn't be read in the actor.
+enum Unread {
+    /// Its archive row went to the cold store: the row's number, its first sequence number and its digest.
+    Cold {
+        chunk: u64,
+        first: u64,
+        digest: [u8; 32],
+    },
+    /// A row is missing or damaged: the reason.
+    Damaged(Vec<u8>),
 }
 
 /// One order: its id, its last sequence number, the sequence number of its latest record that has a state (0 for
@@ -189,6 +239,8 @@ pub struct Counters {
     pub live_records: u64,
     /// The orders whose journal is archived.
     pub archived_orders: u64,
+    /// The archive rows that went to the cold store.
+    pub cold_rows: u64,
 }
 
 /// An archive row read and unpacked, kept while a page of reads goes through it.
@@ -240,6 +292,8 @@ pub struct Status {
     pub live_records: u64,
     /// The orders whose journal is packed in the archive.
     pub archived_orders: u64,
+    /// The archive rows that went to the cold store.
+    pub cold_rows: u64,
 }
 
 /// What an import step did.
@@ -283,6 +337,12 @@ pub struct Rutent {
     written: Table<u64, (u64, u64), Ordered>,
     /// Where each record id is recorded.
     ids: Table<Vec<u8>, (u64, u64)>,
+    /// Each record's input digest, by its record id: what a repeat is checked against, its row read or not.
+    digests: Table<Vec<u8>, [u8; 32]>,
+    /// Each order's latest state, as canonical JSON, by its place: what its next input transitions from.
+    latest: Table<u64, Vec<u8>>,
+    /// The archive rows that went to the cold store, by their order's place and number: each row's digest.
+    cold: Table<(u64, u64), [u8; 32]>,
     /// The refusal log, from 1.
     refusals: Table<u64, RefusalRow, Ordered>,
 }
@@ -317,23 +377,30 @@ impl Rutent {
         open: &mut Option<Opened>,
         place: u64,
         seq: u64,
-    ) -> Result<Option<RecordRow>, Vec<u8>> {
+    ) -> Result<Option<RecordRow>, Unread> {
+        let damaged = |why: &str| Unread::Damaged(why.as_bytes().to_vec());
         if let Some(row) = self.records.get(&(place, seq)) {
             return Ok(Some(row));
         }
         let Some(head) = self.archive.get(&place) else {
             return Ok(None);
         };
-        let chunk = chunk_of(&head.starts, seq).map_err(|e| e.0.as_bytes().to_vec())? as u64;
+        let chunk = chunk_of(&head.starts, seq).map_err(|e| damaged(e.0))? as u64;
         if !open
             .as_ref()
             .is_some_and(|o| o.place == place && o.chunk == chunk)
         {
-            let packed = self
-                .chunks
-                .get(&(place, chunk))
-                .ok_or_else(|| b"an archive row is missing".to_vec())?;
-            let entries = unpack(&packed).map_err(|e| e.0.as_bytes().to_vec())?;
+            let Some(packed) = self.chunks.get(&(place, chunk)) else {
+                return Err(match self.cold.get(&(place, chunk)) {
+                    Some(digest) => Unread::Cold {
+                        chunk,
+                        first: head.starts[chunk as usize],
+                        digest,
+                    },
+                    None => damaged("an archive row is missing"),
+                });
+            };
+            let entries = unpack(&packed).map_err(|e| damaged(e.0))?;
             *open = Some(Opened {
                 place,
                 chunk,
@@ -342,16 +409,36 @@ impl Rutent {
             });
         }
         let opened = open.as_ref().expect("opened above");
-        let entry =
-            entry_in(&opened.entries, opened.first, seq).map_err(|e| e.0.as_bytes().to_vec())?;
+        let entry = entry_in(&opened.entries, opened.first, seq).map_err(|e| damaged(e.0))?;
         Ok(Some(RecordRow {
             input: entry.input.clone(),
             state: entry.state.clone(),
         }))
     }
 
-    fn row_of(&self, place: u64, seq: u64) -> Result<Option<RecordRow>, Vec<u8>> {
+    fn row_of(&self, place: u64, seq: u64) -> Result<Option<RecordRow>, Unread> {
         self.row_in(&mut None, place, seq)
+    }
+
+    /// The refusal a query answers for a record it couldn't read at `(place, seq)`, the `index`-th written (0 for
+    /// none).
+    fn refused(&self, unread: Unread, place: u64, seq: u64, index: u64) -> Refused {
+        match unread {
+            Unread::Cold {
+                chunk,
+                first,
+                digest,
+            } => Refused::Cold {
+                order: self.orders.get(&place).map(|o| o.id).unwrap_or_default(),
+                place,
+                chunk,
+                first,
+                digest,
+                seq,
+                index,
+            },
+            Unread::Damaged(why) => Refused::Archive(why),
+        }
     }
 
     /// Writes one record at the order's next place; the caller checked the record id and the sequence.
@@ -389,8 +476,9 @@ impl Rutent {
             live_bytes: 0,
         });
         order_row.len += 1;
-        if row.state.is_some() {
+        if let Some(state) = &row.state {
             order_row.latest_state = order_row.len;
+            self.latest.insert(&place, state);
         }
         let seq = order_row.len;
         let head = self.archive.get(&place);
@@ -409,6 +497,7 @@ impl Rutent {
                 }
             }
         }
+        self.digests.insert(&record_id, &digest(&row.input));
         self.ids.insert(&record_id, &(place, seq));
         self.orders.insert(&place, &order_row);
         self.record_count += 1;
@@ -430,10 +519,18 @@ impl Rutent {
             state: row.state.clone(),
         };
         let last = head.starts.len() as u64 - 1;
-        let packed = self
-            .chunks
-            .get(&(place, last))
-            .ok_or_else(|| b"an archive row is missing".to_vec())?;
+        // The last row went to the cold store: the record opens a new row, and the cold one is never written again.
+        let packed = match self.chunks.get(&(place, last)) {
+            Some(packed) => packed,
+            None if self.cold.contains(&(place, last)) => {
+                head.starts.push(seq);
+                head.covered = seq;
+                self.chunks.insert(&(place, last + 1), &pack(&[entry]));
+                self.archive.insert(&place, &head);
+                return Ok(());
+            }
+            None => return Err(b"an archive row is missing".to_vec()),
+        };
         let mut entries = unpack(&packed).map_err(|e| e.0.as_bytes().to_vec())?;
         if packed.len() + entry_len(&entry) > CHUNK_BYTES {
             head.starts.push(seq);
@@ -497,8 +594,8 @@ impl Rutent {
             return Ok(None);
         }
         let state = self
-            .row_of(place, row.latest_state)?
-            .and_then(|r| r.state)
+            .latest
+            .get(&place)
             .ok_or_else(|| b"an order's latest state is missing".to_vec())?;
         serde_json::from_slice(&state)
             .map(Some)
@@ -534,7 +631,8 @@ impl Rutent {
                         }
                     }
                 };
-                import_cost(held, line, ends)
+                // And its input digest and, at most, the order's latest state again (`T-030-06`'s format 3).
+                import_cost(held, line, ends) + line + 64
             }
             _ => line + 256,
         }
@@ -653,6 +751,9 @@ impl Rutent {
             meta: Table::default(),
             written: Table::default(),
             ids: Table::default(),
+            digests: Table::default(),
+            latest: Table::default(),
+            cold: Table::default(),
             refusals: Table::default(),
         }
     }
@@ -682,17 +783,17 @@ impl Rutent {
         };
         if let Some((place, at)) = self.ids.get(&record_id) {
             let order = self.orders.get(&place).map(|o| o.id).unwrap_or_default();
-            let held = match self.row_of(place, at) {
-                Ok(held) => held,
-                Err(e) => return Submitted::Invalid(e),
-            };
-            if let Some(row) = held
-                && row.input == bytes
-            {
-                return Submitted::Already {
-                    order,
-                    seq: at,
-                    row,
+            // Checked against the input's digest, never the row, which may be in the cold store (`T-030-06`).
+            if self.digests.get(&record_id) == Some(digest(&bytes)) {
+                return match self.row_of(place, at) {
+                    Ok(Some(row)) => Submitted::Already {
+                        order,
+                        seq: at,
+                        row,
+                    },
+                    Ok(None) => Submitted::Invalid(b"a recorded record is missing".to_vec()),
+                    Err(Unread::Cold { .. }) => Submitted::AlreadyCold { order, seq: at },
+                    Err(Unread::Damaged(why)) => Submitted::Invalid(why),
                 };
             }
             self.refusal_count += 1;
@@ -854,6 +955,7 @@ impl Rutent {
             refusals: self.refusal_count,
             live_records: self.counters().live_records,
             archived_orders: self.counters().archived_orders,
+            cold_rows: self.counters().cold_rows,
         }
     }
 
@@ -902,10 +1004,7 @@ impl Rutent {
         if row.latest_state == 0 {
             return Ok(None);
         }
-        Ok(self
-            .row_of(place, row.latest_state)
-            .map_err(Refused::Archive)?
-            .and_then(|r| r.state))
+        Ok(self.latest.get(&place))
     }
 
     /// Row number `chunk` (from 0) of an archived order's journal, as the library packs it: the journal to
@@ -920,6 +1019,20 @@ impl Rutent {
             return Ok(None);
         };
         let Some(packed) = self.chunks.get(&(place, chunk)) else {
+            if let (Some(digest), Some(head)) =
+                (self.cold.get(&(place, chunk)), self.archive.get(&place))
+            {
+                return Err(self.refused(
+                    Unread::Cold {
+                        chunk,
+                        first: head.starts[chunk as usize],
+                        digest,
+                    },
+                    place,
+                    head.starts[chunk as usize],
+                    0,
+                ));
+            }
             return Ok(None);
         };
         if packed.len() > REPLY_BYTES {
@@ -928,6 +1041,75 @@ impl Rutent {
             ));
         }
         Ok(Some(packed))
+    }
+
+    /// The archive rows that may go to the cold store, from place `from`: each row still in the actor of an order that
+    /// has ended, as its order's place, id and the row's number, as many as a page holds (`T-030-06`).
+    #[msg(gas = 100_000_000)]
+    pub async fn droppable_from(&self, from: u64) -> Result<Vec<(u64, Vec<u8>, u64)>, Refused> {
+        if let Some((stored, expected)) = self.format_error() {
+            return Err(Refused::Format { stored, expected });
+        }
+        let mut out = Vec::new();
+        let mut place = from.max(1);
+        while place <= self.order_count && out.len() < 64 {
+            if let Some(head) = self.archive.get(&place).filter(|h| h.ended)
+                && let Some(order) = self.orders.get(&place)
+            {
+                for chunk in 0..head.starts.len() as u64 {
+                    if self.chunks.contains(&(place, chunk)) {
+                        out.push((place, order.id.clone(), chunk));
+                    }
+                }
+            }
+            place += 1;
+        }
+        Ok(out)
+    }
+
+    /// Drops row `chunk` of an ended order's archive, which the client has written to the cold store and read back
+    /// (`T-030-06`, the milestone reviewer's ruling of 2026-12-04): only where the row's BLAKE2b-256 digest is `digest`,
+    /// which the actor keeps in its place, so every later read of the row is checked against it. Refused, nothing
+    /// changed, for an order that hasn't ended, a row that isn't there, another digest, or a host halted or importing:
+    /// a halted host is being exported. A row already dropped under the same digest is `Ok`.
+    #[msg]
+    pub async fn drop_archived(
+        &mut self,
+        order: Vec<u8>,
+        chunk: u64,
+        digest: [u8; 32],
+    ) -> Result<(), Refused> {
+        if let Some((stored, expected)) = self.format_error() {
+            return Err(Refused::Format { stored, expected });
+        }
+        let refused = |why: &str| Err(Refused::Archive(why.as_bytes().to_vec()));
+        if self.importing || self.halted {
+            return refused("a halted or importing host drops no archive row");
+        }
+        let Some(place) = self.place_of(&order) else {
+            return refused("no such order");
+        };
+        let Some(head) = self.archive.get(&place).filter(|h| h.ended) else {
+            return refused("only an ended order's archive rows go to the cold store");
+        };
+        if chunk >= head.starts.len() as u64 {
+            return refused("no such archive row");
+        }
+        let Some(packed) = self.chunks.get(&(place, chunk)) else {
+            return match self.cold.get(&(place, chunk)) {
+                Some(kept) if kept == digest => Ok(()),
+                _ => refused("the archive row is gone under another digest"),
+            };
+        };
+        if crate::digest(&packed) != digest {
+            return refused("the digest is not the archive row's");
+        }
+        self.chunks.remove(&(place, chunk));
+        self.cold.insert(&(place, chunk), &digest);
+        let mut counters = self.counters();
+        counters.cold_rows += 1;
+        self.meta.insert(&0, &counters);
+        Ok(())
     }
 
     /// An order's records from `from`, as many as a page holds, and at least one if any is there.
@@ -948,11 +1130,12 @@ impl Rutent {
         let mut seq = from.max(1);
         let mut open = None;
         while seq <= row.len && out.len() < 64 {
-            let Some(record) = self
-                .row_in(&mut open, place, seq)
-                .map_err(Refused::Archive)?
-            else {
-                break;
+            let record = match self.row_in(&mut open, place, seq) {
+                Ok(Some(record)) => record,
+                Ok(None) => break,
+                // A page stops before a cold row; the next one, from it, answers where the row is.
+                Err(Unread::Cold { .. }) if !out.is_empty() => break,
+                Err(unread) => return Err(self.refused(unread, place, seq, 0)),
             };
             bytes += record.input.len() + record.state.as_ref().map_or(0, Vec::len);
             if !out.is_empty() && bytes > PAGE_BYTES {
@@ -1009,11 +1192,12 @@ impl Rutent {
             let Some((place, seq)) = self.written.get(&index) else {
                 break;
             };
-            let (Some(order), Some(row)) = (
-                self.orders.get(&place),
-                self.row_in(&mut open, place, seq)
-                    .map_err(Refused::Archive)?,
-            ) else {
+            let row = match self.row_in(&mut open, place, seq) {
+                Ok(row) => row,
+                Err(Unread::Cold { .. }) if !out.is_empty() => break,
+                Err(unread) => return Err(self.refused(unread, place, seq, index)),
+            };
+            let (Some(order), Some(row)) = (self.orders.get(&place), row) else {
                 break;
             };
             bytes += row.input.len() + row.state.as_ref().map_or(0, Vec::len) + order.id.len();

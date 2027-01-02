@@ -34,7 +34,8 @@
           "::/0",
           "169.254.169.254/32",
           "64:ff9b::a9fe:a9fe/128"
-        ]
+        ],
+        "response_cap_bytes": 1048576
       },
       {
         "name": "bank_files",
@@ -43,7 +44,8 @@
         "port": 443,
         "addresses": [
           "185.12.65.16/28"
-        ]
+        ],
+        "response_cap_bytes": 1048576
       }
     ],
     "secrets": [
@@ -51,6 +53,11 @@
       "bank.client_key"
     ],
     "calls": [],
-    "statement_key": "HvS3CmRGklgGj3dx11GPDEIaYTqzPwUZ1R4wUIPKul8"
+    "statement_key": "HvS3CmRGklgGj3dx11GPDEIaYTqzPwUZ1R4wUIPKul8",
+    "sensitive_response_headers": [],
+    "state": {
+      "max_keys": 0,
+      "max_bytes": 0
+    }
   }
 }

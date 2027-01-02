@@ -10,7 +10,7 @@
 mod segments_support;
 
 use rutent_conformance::sim::{Act, Behaviour};
-use rutent_contracts::core_internal::calls::StuckOrders;
+use rutent_contracts::core_internal::calls::{Authorisations, StuckOrders};
 use rutent_contracts::core_internal::{
     Action, Actor, Decided, Entry, Receipt, Resolution, Role, What,
 };
@@ -20,14 +20,17 @@ use rutent_contracts::provider_role::{
 };
 use rutent_contracts::router_api::{Id, PolicyBounds, PositiveAmount, Timestamp};
 use rutent_contracts::state_machine::{OrderState, PartPlan, SourceKind};
-use rutent_core_orch::hand_on::{Basis, HandOn, HandOnError, HandedOn, Handing, Unproven};
+use rutent_core_orch::hand_on::{
+    Basis, HandOn, HandOnError, HandedOn, Handing, ReserveStartProof, Unproven,
+};
 use rutent_core_orch::recalc::Recalculation;
 use rutent_core_orch::segments::{NoProxy, Ran, SegmentOutcome, SegmentsError};
 use rutent_core_orch::snapshot::Clock;
 use rutent_core_orch::stuck::{
-    AcceptedRoute, Carrying, Confirming, Deciding, HandingOn, LinkedRoutes, LogRead, Moved, Mover,
-    Moving, NoRouteLeft, NotTaken, OperatorSigns, ResolveError, Resolved, Show, Stated, Stuck,
-    Withdrawals,
+    AcceptedRoute, Carrying, Confirming, Deciding, HandOnStartAsk, HandingOn, LinkedRoutes,
+    LogRead, Moved, Mover, Moving, NoRouteLeft, NotTaken, OperatorSigns, ReserveHanding,
+    ReserveReads, ReserveStartError, ReserveStarted, ReserveStarts, ResolveError, Resolved, Show,
+    ShowStart, Stated, Stuck, Withdrawals,
 };
 use rutent_prov::holding::wallet::{
     HandedOnStart, Operator as WalletOperator, StartError, WalletError, WithdrawalRecord,
@@ -38,9 +41,12 @@ use segments_support::handing::{
 };
 use segments_support::rerouting::Rerouting;
 use segments_support::resolving::{
-    PermitsEveryStep, follow, on_parts, on_platform, on_platform_handing, staff,
+    PermitsEveryStep, follow, on_parts, on_platform, on_platform_handing, on_platform_reserving,
+    staff,
 };
 use segments_support::*;
+use std::cell::RefCell;
+use std::rc::Rc;
 
 const LINKED: &str = "ord-2";
 const SEGMENT: &str = "p1-s1-of-2";
@@ -169,6 +175,7 @@ impl Withdrawals for Wallet {
             amount: stated.to_owned(),
             dry_run: false,
             inputs: [("order".to_owned(), order.to_owned())].into(),
+            funding: None,
         });
         let signer = OperatorSigns::new(
             &mut self.key,
@@ -230,10 +237,10 @@ impl LinkedRoutes for Routes {
 }
 
 /// The log's entries, as they stand when the move is asked.
-struct Entries(Vec<Entry>);
+struct Entries(rutent_contracts::core_internal::Frozen<(Receipt, Entry)>);
 
 impl LogRead for Entries {
-    fn entries(&self) -> Vec<Entry> {
+    fn entries(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
         self.0.clone()
     }
 }
@@ -257,7 +264,26 @@ fn stuck_with_a_linked_order() -> (World, Core, Stuck) {
 
 /// [`stuck_with_a_linked_order`], in `world`: in the two-party world ([`World::two_parties`], `T-020-39`) the
 /// route's deposit is another party's, whose word about the hand-on is a party's word.
-fn stuck_with_a_linked_order_in(mut world: World) -> (World, Core, Stuck) {
+fn stuck_with_a_linked_order_in(world: World) -> (World, Core, Stuck) {
+    stuck_with_a_linked_order_after(world, |_, _| {})
+}
+
+/// [`stuck_with_a_linked_order_in`], `after_run` run on Core and the world as the withdrawal has settled and before the
+/// part is left no route: a restart there, say.
+fn stuck_with_a_linked_order_after(
+    world: World,
+    after_run: impl FnOnce(&mut Core, &World),
+) -> (World, Core, Stuck) {
+    stuck_with_a_linked_order_ending(world, after_run, |_| {})
+}
+
+/// [`stuck_with_a_linked_order_after`], the linked order's authorisation changed by `ends` before policy decides it:
+/// a linked order whose ends are not the stuck order's.
+fn stuck_with_a_linked_order_ending(
+    mut world: World,
+    after_run: impl FnOnce(&mut Core, &World),
+    ends: impl FnOnce(&mut rutent_contracts::core_internal::Authorisation),
+) -> (World, Core, Stuck) {
     let mut core = Core::over(&mut world);
     // The log attributes each statement, as the real one does.
     core.log.borrow_mut().attribute_from_now();
@@ -269,6 +295,7 @@ fn stuck_with_a_linked_order_in(mut world: World) -> (World, Core, Stuck) {
         panic!("the part ran: {ran:?}");
     };
     assert!(matches!(done[0].outcome, SegmentOutcome::Settled { .. }));
+    after_run(&mut core, &world);
     world
         .fleet
         .world()
@@ -295,11 +322,17 @@ fn stuck_with_a_linked_order_in(mut world: World) -> (World, Core, Stuck) {
     .expect("recorded");
     assert_eq!(declared.state, OrderState::Stuck);
     follow(&core, &mut stuck).expect("its ends are Core's");
-    seed_linked(
+    // As intake's `accept_linked` gives it: no origin account of its own (the value starts at the holding account where
+    // it rests), then whatever `ends` changes.
+    seed_linked_ending(
         &mut core,
         &Named::another(2),
         &customer(),
         &linked_record(LINKED),
+        |a| {
+            a.origin_account = None;
+            ends(a);
+        },
     );
     (world, core, stuck)
 }
@@ -385,12 +418,13 @@ fn move_it(
 ) -> Result<Moved, ResolveError> {
     let (order, actor) = (id(ORDER), segments_support::core());
     let entries = Entries(
-        core.log
-            .borrow()
-            .entries
-            .iter()
-            .map(|(e, _)| e.clone())
-            .collect(),
+        {
+            let log = core.log.borrow();
+            (0..log.entries.len())
+                .map(|i| (log.receipt_at(i), log.entries[i].0.clone()))
+                .collect::<Vec<_>>()
+        }
+        .into(),
     );
     let mut watched = Watched::new(&mut world.fleet.platform);
     on_platform_handing(
@@ -1435,12 +1469,13 @@ fn a_hand_on_resolved_directly_for_less_than_the_part_holds_is_refused() {
     let mut wallet = Wallet::of(&core, Script::Pays);
     let routes = Routes(Some(accepted(&core)));
     let entries = Entries(
-        core.log
-            .borrow()
-            .entries
-            .iter()
-            .map(|(e, _)| e.clone())
-            .collect(),
+        {
+            let log = core.log.borrow();
+            (0..log.entries.len())
+                .map(|i| (log.receipt_at(i), log.entries[i].0.clone()))
+                .collect::<Vec<_>>()
+        }
+        .into(),
     );
     let (order, actor) = (id(ORDER), segments_support::core());
     let mut watched = Watched::new(&mut world.fleet.platform);
@@ -2418,4 +2453,1413 @@ fn recovered_start_follows_the_hand_on_that_succeeded_not_an_earlier_refused_one
         .collect();
     let mut restarted = rutent_core_orch::segments::Segments::new();
     assert_eq!(HandOn::recover_starts(&mut restarted, &all), 1);
+}
+
+/// The log as it stands, read back by a restarted Core ([`Segments::reopened`]), with the evidence of the order's
+/// first settled segment keeping `holder` as the holder of the ledger node (F1): what Core's own comparison would have
+/// written for a public record at the registered address.
+fn reopened_keeping(core: &mut Core, world: &World, holder: serde_json::Value) {
+    let mut history = recorded_with_receipts(core);
+    let mut kept = false;
+    for (_, entry) in &mut history {
+        let Entry::Verified(verified) = entry else {
+            continue;
+        };
+        let What::Evidence { order, .. } = &verified.what else {
+            continue;
+        };
+        if kept || order.as_str() != ORDER {
+            continue;
+        }
+        let mut value = serde_json::to_value(&*entry).unwrap();
+        value["what"]["movement"] = serde_json::json!({
+            "network": "sim-chain", "id": "0x9f3c2a",
+            "read_by": { "reader": "sim-reader", "version": "0.1.0" },
+            "held": {
+                "node": ledger_node(),
+                "address": "0x00000000000000000000000000000000000a11ce",
+                "holder": holder,
+            },
+        });
+        *entry = serde_json::from_value(value).expect("an evidence entry keeping a holder");
+        kept = true;
+    }
+    assert!(kept, "the log holds the order's evidence");
+    let records = vec![core.record.clone()];
+    segments_support::reopen_segments_over(core, &world.catalogue, records, &history);
+}
+
+/// F2: a stuck part whose value the log keeps as a reserve's at the node is handed on by no wallet, though the operator's
+/// register holds one at the node: the mover refuses before the wallet is shown anything, the part stays held, and
+/// the kept holder is the one a restarted Core read back from the log. Over an operator's holder, the same wallet
+/// is shown the statement as before (C1).
+// verifies: REQ-CAT-23, REQ-ORD-43
+#[test]
+fn the_wallet_arm_refuses_under_a_kept_reserve_and_not_under_an_operators_holder() {
+    for (holder, handed) in [
+        (
+            serde_json::json!({ "kind": "reserve", "owner": origin_reserve(), "publisher": "sim-publisher" }),
+            false,
+        ),
+        (
+            serde_json::json!({ "kind": "operator", "reference": "wallet-module" }),
+            true,
+        ),
+    ] {
+        let (mut world, mut core, mut stuck) =
+            stuck_with_a_linked_order_after(World::of(&[RESERVE, OTHER_RESERVE]), |core, world| {
+                reopened_keeping(core, world, holder)
+            });
+        assert_eq!(
+            core.segments.holds_kept_reserve(ORDER, &ledger_node()),
+            !handed,
+            "the reopened Core reads back the kept holder"
+        );
+        let mut mover = Mover::new();
+        let mut policy = PermitsEveryStep::new(&core.log);
+        let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+        let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+        let mut wallet = Wallet::of(&core, Script::Pays);
+        let routes = Routes(Some(accepted(&core)));
+        let moved = move_it(
+            &mut core,
+            &mut world,
+            &mut stuck,
+            &mut mover,
+            &mut policy,
+            &carries_out,
+            &bob,
+            &mut wallet,
+            &routes,
+        );
+        let (_, resolved) = carried_out(moved);
+        if handed {
+            assert_eq!(resolved, Resolved::Done);
+            assert_eq!(
+                wallet.shown, 1,
+                "an operator's holder is handed on as before"
+            );
+        } else {
+            assert_eq!(resolved, Resolved::Failed);
+            assert_eq!(wallet.shown, 0, "the wallet is shown nothing");
+            assert!(wallet.handed.is_empty());
+            still_held(&core);
+        }
+    }
+}
+
+// The reserve arm, run whole (Shape A, `REQ-ORD-40`) --------------------------------------------------------
+
+/// A reserve that is asked how often, and answers nothing: a refusal that stops the arm earlier never reaches it.
+struct Reserves {
+    asked: usize,
+}
+
+impl ReserveStarts for Reserves {
+    fn handles(&self, _: &str) -> bool {
+        true
+    }
+
+    fn ask(
+        &mut self,
+        _: &HandOnStartAsk,
+        _: &mut ShowStart<'_>,
+    ) -> Result<ReserveStarted, ReserveStartError> {
+        self.asked += 1;
+        Err(ReserveStartError::NoAnswer)
+    }
+}
+
+/// The registers and the log, as the kit's world has them: the log is the kit's, and the node the part rests at is
+/// the operator's own wallet's (`wallet_holder`), the case the reserve arm never takes (G5).
+struct OperatorHeldWorld(rutent_contracts::core_internal::Frozen<(Receipt, Entry)>);
+
+impl ReserveReads for OperatorHeldWorld {
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
+        self.0.clone()
+    }
+    fn wallet_holder(&self, _: &str) -> Option<String> {
+        Some("operator-wallet".to_owned())
+    }
+    fn catalogue_holding_is_operator(&self, _: &str) -> bool {
+        true
+    }
+    fn kept_holder(&self, _: &Id, _: &Id) -> Option<rutent_core_orch::stuck::Held> {
+        None
+    }
+    fn landing_known(&self, _: &Id, _: &Id) -> bool {
+        false
+    }
+    fn live_entry(&self, _: &str) -> Option<rutent_core_orch::stuck::LiveEntry> {
+        None
+    }
+    fn declared(&self, _: &str, _: &str) -> Option<(String, String)> {
+        None
+    }
+    fn address_elsewhere(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn logged_held(&self, _: &Id, _: &Id) -> Option<rutent_core_orch::stuck::Held> {
+        None
+    }
+}
+
+/// The statements the operator made about the linked order: the question a reserve is shown.
+fn questions_about_the_linked_order(core: &Core) -> usize {
+    core.log
+        .borrow()
+        .entries
+        .iter()
+        .filter(|(e, _)| {
+            matches!(e, Entry::Stated(s) if s.about.as_ref()
+                .and_then(|a| a.order.as_ref())
+                .is_some_and(|o| o.as_str() == LINKED))
+        })
+        .count()
+}
+
+/// Every guard refuses before the question enters the log: a hand-on the reserve arm refuses, whole through the
+/// mover, leaves its effect and its `Failed` result in the log and nothing else about the linked order, the reserve
+/// is asked nothing and no start is written. An arm whose ports aren't lent (G1) and one at a node the operator's own
+/// wallet holds (G5) are the two cases here; the unit tests of `reserve.rs` hold each guard to its own fact.
+// verifies: REQ-ORD-40, REQ-MDL-8
+#[test]
+fn a_refused_reserve_hand_on_leaves_no_question_in_the_log() {
+    for lent in [false, true] {
+        let (mut world, mut core, mut stuck) = stuck_with_a_linked_order();
+        let mut mover = Mover::new();
+        let mut policy = PermitsEveryStep::new(&core.log);
+        let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+        let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+        let routes = Routes(Some(accepted(&core)));
+        let before = questions_about_the_linked_order(&core);
+        let starts_before = count(&core, |w| matches!(w, What::ReserveStart { .. }));
+        let mut reserves = Reserves { asked: 0 };
+        let reads = OperatorHeldWorld(recorded_with_receipts(&core).into());
+        let (order, actor) = (id(ORDER), segments_support::core());
+        let mut watched = Watched::new(&mut world.fleet.platform);
+        let mut no_proxy = NoProxy;
+        let run = |parts: &mut rutent_core_orch::stuck::Parts<'_>,
+                   delivering: &mut rutent_core_orch::stuck::Delivering<'_>| {
+            stuck.carry_out(
+                parts,
+                &mut policy,
+                delivering,
+                Moving {
+                    order: &order,
+                    carries_out: &carries_out,
+                    mover: &bob,
+                    core: &actor,
+                },
+            )
+        };
+        let moved = if lent {
+            on_platform_reserving(
+                &mut core,
+                &world.catalogue,
+                &mut watched,
+                &mut mover,
+                ReserveHanding {
+                    starts: &mut reserves,
+                    routes: &routes,
+                    reads: &reads,
+                },
+                &mut no_proxy,
+                run,
+            )
+        } else {
+            on_platform(&mut core, &world.catalogue, &mut watched, &mut mover, run)
+        };
+        let (_, resolved) = carried_out(moved);
+        assert_eq!(resolved, Resolved::Failed, "lent: {lent}");
+        assert_eq!(reserves.asked, 0, "the reserve is asked nothing");
+        assert_eq!(
+            questions_about_the_linked_order(&core),
+            before,
+            "no question about the linked order entered the log (lent: {lent})"
+        );
+        assert_eq!(
+            count(&core, |w| matches!(w, What::ReserveStart { .. })),
+            starts_before
+        );
+        assert_eq!(count(&core, is_hand_on_effect), 1);
+        still_held(&core);
+    }
+}
+
+/// A thread-local count of the bytes of the heap blocks this thread asks for that are big enough to be a copy of the
+/// log's history, as `assembly_real_wallet.rs`'s is (bloque-app/rutent#699, part 2).
+struct Counting;
+
+thread_local! {
+    static FROM: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn count_block(layout: std::alloc::Layout) {
+    let _ = FROM.try_with(|from| {
+        if from.get() > 0 && layout.size() >= from.get() {
+            let _ = COPIED.try_with(|n| n.set(n.get() + layout.size()));
+        }
+    });
+}
+
+// SAFETY: every call is passed to the system allocator unchanged; the count is beside it.
+unsafe impl std::alloc::GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: std::alloc::Layout) -> *mut u8 {
+        count_block(layout);
+        unsafe { std::alloc::System.alloc(layout) }
+    }
+    unsafe fn alloc_zeroed(&self, layout: std::alloc::Layout) -> *mut u8 {
+        count_block(layout);
+        unsafe { std::alloc::System.alloc_zeroed(layout) }
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: std::alloc::Layout) {
+        unsafe { std::alloc::System.dealloc(ptr, layout) }
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: std::alloc::Layout, new_size: usize) -> *mut u8 {
+        if new_size > layout.size() {
+            count_block(
+                std::alloc::Layout::from_size_align(new_size, layout.align()).unwrap_or(layout),
+            );
+        }
+        unsafe { std::alloc::System.realloc(ptr, layout, new_size) }
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// The bytes `body` allocates in blocks big enough to hold three quarters of `entries` entries.
+fn copied_by<T>(entries: usize, body: impl FnOnce() -> T) -> (T, usize) {
+    let size = std::mem::size_of::<Entry>();
+    FROM.with(|from| from.set(size * entries * 3 / 4));
+    COPIED.with(|n| n.set(0));
+    let out = body();
+    FROM.with(|from| from.set(0));
+    (out, COPIED.with(std::cell::Cell::get))
+}
+
+/// The counter sees a copy of the history, so a 0 below is no copy and not a counter that counts nothing.
+// verifies: REQ-OPS-1
+#[test]
+fn the_counter_sees_a_copy_of_the_history() {
+    let (_world, core, _stuck) = stuck_with_a_linked_order();
+    let history = recorded_with_receipts(&core);
+    let (copy, seen) = copied_by(history.len(), || {
+        history
+            .iter()
+            .map(|(_, e)| e.clone())
+            .collect::<Vec<Entry>>()
+    });
+    assert_eq!(copy.len(), history.len());
+    assert!(seen >= std::mem::size_of::<Entry>() * history.len());
+}
+
+/// A hand-on's first resolution through a mover the reserve is lent to copies none of the history: `facts_of` collected
+/// every entry into a `Vec<Entry>` before it knew whether the value rests at a reserve, and the host always lends the
+/// reserve (bloque-app/rutent#699, part 2).
+// verifies: REQ-OPS-1
+#[test]
+fn a_hand_ons_first_resolution_with_the_reserve_lent_copies_none_of_the_history() {
+    let (mut world, mut core, mut stuck) = stuck_with_a_linked_order();
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+    let routes = Routes(Some(accepted(&core)));
+    let mut reserves = Reserves { asked: 0 };
+    // The history the reserve reads is the kit's, padded after its own entries with copies of them (the rules take the
+    // first match) so that a copy of it is bigger than any other block the mover asks for.
+    let mut history = recorded_with_receipts(&core);
+    let kit = history.clone();
+    for _ in 0..8 {
+        history.extend(kit.iter().cloned());
+    }
+    let entries = history.len();
+    let reads = OperatorHeldWorld(history.into());
+    let (order, actor) = (id(ORDER), segments_support::core());
+    let mut watched = Watched::new(&mut world.fleet.platform);
+    let mut no_proxy = NoProxy;
+    let (_, copied) = copied_by(entries, || {
+        on_platform_reserving(
+            &mut core,
+            &world.catalogue,
+            &mut watched,
+            &mut mover,
+            ReserveHanding {
+                starts: &mut reserves,
+                routes: &routes,
+                reads: &reads,
+            },
+            &mut no_proxy,
+            |parts, delivering| {
+                stuck.carry_out(
+                    parts,
+                    &mut policy,
+                    delivering,
+                    Moving {
+                        order: &order,
+                        carries_out: &carries_out,
+                        mover: &bob,
+                        core: &actor,
+                    },
+                )
+            },
+        )
+    });
+    assert_eq!(
+        copied, 0,
+        "the resolution allocated in history-sized blocks with {entries} entries in the history: it copies it"
+    );
+}
+
+/// A refusal whose result the log couldn't take is made again by a mover with no memory of it, and refused again: the
+/// reserve was shown nothing the first time, so nothing may have passed out, and it is asked nothing the second.
+// verifies: INV-8, INV-2
+#[test]
+fn a_refusal_whose_result_was_not_recorded_is_refused_again_by_a_fresh_mover_asking_nothing() {
+    let (mut world, mut core, mut stuck) = stuck_with_a_linked_order();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+    let routes = Routes(Some(accepted(&core)));
+    let mut reserves = Reserves { asked: 0 };
+    let (order, actor) = (id(ORDER), segments_support::core());
+    // The first try: the effect is recorded and the log can't take its result.
+    for _ in 0..rutent_core_orch::stuck::APPEND_TRIES {
+        core.log
+            .borrow_mut()
+            .faults
+            .push_back((On::EffectResult, Fault::Unavailable));
+    }
+    let mut results = Vec::new();
+    for _ in 0..2 {
+        let mut mover = Mover::new();
+        let reads = OperatorHeldWorld(recorded_with_receipts(&core).into());
+        let mut watched = Watched::new(&mut world.fleet.platform);
+        let mut no_proxy = NoProxy;
+        let moved = on_platform_reserving(
+            &mut core,
+            &world.catalogue,
+            &mut watched,
+            &mut mover,
+            ReserveHanding {
+                starts: &mut reserves,
+                routes: &routes,
+                reads: &reads,
+            },
+            &mut no_proxy,
+            |parts, delivering| {
+                stuck.carry_out(
+                    parts,
+                    &mut policy,
+                    delivering,
+                    Moving {
+                        order: &order,
+                        carries_out: &carries_out,
+                        mover: &bob,
+                        core: &actor,
+                    },
+                )
+            },
+        );
+        results.push(moved);
+    }
+    let last = results.pop().expect("a second try");
+    let first = results.pop().expect("a first try");
+    assert!(matches!(first, Err(ResolveError::Append(_))), "{first:?}");
+    let (_, resolved) = carried_out(last);
+    assert_eq!(resolved, Resolved::Failed);
+    assert_eq!(reserves.asked, 0, "the reserve is never asked");
+    assert_eq!(count(&core, |w| matches!(w, What::ReserveStart { .. })), 0);
+}
+
+/// A reserve's start is proven only against what Core itself handed on: the linked order must be one the hand-on
+/// opened, the reserve the one the route starts at and the part's own order the one it was handed on from, and the node
+/// the route's first segment's. Each field the proof names that another record contradicts is refused before anything
+/// is written, and a linked order Core handed nothing on to is unknown.
+// verifies: REQ-ORD-40, REQ-ORD-43, INV-5
+#[test]
+fn a_reserve_start_is_refused_where_a_field_contradicts_what_core_handed_on() {
+    let (mut world, mut core, mut stuck) = stuck_with_a_linked_order();
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+    let mut wallet = Wallet::of(&core, Script::Pays);
+    let routes = Routes(Some(accepted(&core)));
+    let moved = move_it(
+        &mut core,
+        &mut world,
+        &mut stuck,
+        &mut mover,
+        &mut policy,
+        &carries_out,
+        &bob,
+        &mut wallet,
+        &routes,
+    );
+    let (effect, resolved) = carried_out(moved);
+    assert_eq!(resolved, Resolved::Done);
+    let plan = mover.withdrawn(&effect).expect("done").route.plan.clone();
+    let mut hand_on = HandOn::new();
+    let actor = segments_support::core();
+    let (linked, from, part) = (id(LINKED), id(ORDER), id(PART));
+    let (reserve, node) = (id(origin_reserve()), id(&ledger_node()));
+    let (other_reserve, other_node, other_order) =
+        (id(second_reserve()), id("elsewhere"), id("ord-9"));
+    let publisher = id("pub-a");
+    let proves =
+        |core: &mut Core, hand_on: &mut HandOn, linked: &Id, from: &Id, reserve: &Id, node: &Id| {
+            hand_parts(core, &mut Stuck::new(), |parts| {
+                hand_on.prove_reserve_start(
+                    parts,
+                    ReserveStartProof {
+                        linked,
+                        from,
+                        part: &part,
+                        reserve,
+                        node,
+                        into: &effect,
+                        effect: &effect,
+                        record: &effect,
+                        publisher: &publisher,
+                        account: None,
+                        core: &actor,
+                    },
+                )
+            })
+        };
+    let entries = |core: &Core| core.log.borrow().entries.len();
+    // Nothing was handed on to the linked order yet: it is unknown, and nothing is written.
+    let before = entries(&core);
+    assert_eq!(
+        proves(&mut core, &mut hand_on, &linked, &from, &reserve, &node),
+        Err(HandOnError::Unknown)
+    );
+    operator_hand_on(&mut core, &mut hand_on, &plan, &effect, &bob).expect("handed on");
+    let after_hand_on = entries(&core);
+    assert!(after_hand_on > before);
+    for (why, got, expected) in [
+        (
+            "another reserve",
+            proves(
+                &mut core,
+                &mut hand_on,
+                &linked,
+                &from,
+                &other_reserve,
+                &node,
+            ),
+            HandOnError::Unproven(Unproven::NotTheStartingReserves),
+        ),
+        (
+            "another order handed on from",
+            proves(
+                &mut core,
+                &mut hand_on,
+                &linked,
+                &other_order,
+                &reserve,
+                &node,
+            ),
+            HandOnError::Unproven(Unproven::NotTheStartingReserves),
+        ),
+        (
+            "another node",
+            proves(
+                &mut core,
+                &mut hand_on,
+                &linked,
+                &from,
+                &reserve,
+                &other_node,
+            ),
+            HandOnError::Unproven(Unproven::AnotherNode),
+        ),
+        (
+            "a linked order that was not handed on",
+            proves(
+                &mut core,
+                &mut hand_on,
+                &other_order,
+                &from,
+                &reserve,
+                &node,
+            ),
+            HandOnError::Unknown,
+        ),
+    ] {
+        assert_eq!(got, Err(expected), "{why}");
+    }
+    assert_eq!(entries(&core), after_hand_on, "no refusal wrote anything");
+}
+
+/// A reserve that records each question it is asked and answers nothing.
+struct Recording {
+    asks: Vec<HandOnStartAsk>,
+}
+
+impl ReserveStarts for Recording {
+    fn handles(&self, _: &str) -> bool {
+        true
+    }
+
+    fn ask(
+        &mut self,
+        ask: &HandOnStartAsk,
+        _: &mut ShowStart<'_>,
+    ) -> Result<ReserveStarted, ReserveStartError> {
+        self.asks.push(ask.clone());
+        Err(ReserveStartError::NoAnswer)
+    }
+}
+
+/// The registers and the log as the kit's world has them, for a reserve that owns the holding account at the public
+/// node the value rests at: every read a guard makes agrees with it.
+struct ReserveOwnedWorld {
+    history: Vec<(Receipt, Entry)>,
+    owner: String,
+    publisher: String,
+    node: String,
+}
+
+impl ReserveOwnedWorld {
+    const ADDRESS: &'static str = "addr-1";
+    const ASSET: &'static str = "USD";
+
+    fn held(&self) -> rutent_core_orch::stuck::Held {
+        serde_json::from_value(serde_json::json!({
+            "node": self.node,
+            "address": Self::ADDRESS,
+            "holder": { "kind": "reserve", "owner": self.owner, "publisher": self.publisher },
+        }))
+        .expect("a held_at")
+    }
+}
+
+impl ReserveReads for ReserveOwnedWorld {
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)> {
+        self.history.clone().into()
+    }
+    fn wallet_holder(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn catalogue_holding_is_operator(&self, _: &str) -> bool {
+        false
+    }
+    fn kept_holder(&self, _: &Id, _: &Id) -> Option<rutent_core_orch::stuck::Held> {
+        Some(self.held())
+    }
+    fn landing_known(&self, _: &Id, _: &Id) -> bool {
+        false
+    }
+    fn live_entry(&self, _: &str) -> Option<rutent_core_orch::stuck::LiveEntry> {
+        Some(rutent_core_orch::stuck::LiveEntry {
+            owner: self.owner.clone(),
+            address: Self::ADDRESS.to_owned(),
+            asset: Self::ASSET.to_owned(),
+        })
+    }
+    fn declared(&self, _: &str, _: &str) -> Option<(String, String)> {
+        Some((Self::ADDRESS.to_owned(), Self::ASSET.to_owned()))
+    }
+    fn address_elsewhere(&self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn logged_held(&self, _: &Id, _: &Id) -> Option<rutent_core_orch::stuck::Held> {
+        Some(self.held())
+    }
+}
+
+/// The question the reserve is asked names the value by the transaction Core signed for the segment that brought it,
+/// as `sent` holds it, never by the segment's id: a reserve keeps its books by the operation it carried out
+/// (design note 8.4.2). The arm is run whole, through every guard, over the kit's order.
+// verifies: REQ-ORD-40, INV-5
+#[test]
+fn the_question_names_the_transaction_core_signed_for_the_into_segment() {
+    let (mut world, mut core, mut stuck) = stuck_with_a_linked_order();
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+    let routes = Routes(Some(accepted(&core)));
+    let publisher = world
+        .catalogue
+        .publishers()
+        .publisher_of_provider(origin_reserve())
+        .expect("the reserve has a publisher")
+        .to_owned();
+    let reads = ReserveOwnedWorld {
+        history: recorded_with_receipts(&core),
+        owner: origin_reserve().to_owned(),
+        publisher,
+        node: ledger_node(),
+    };
+    let mut reserves = Recording { asks: Vec::new() };
+    let (order, actor) = (id(ORDER), segments_support::core());
+    let mut watched = Watched::new(&mut world.fleet.platform);
+    let mut no_proxy = NoProxy;
+    let moved = on_platform_reserving(
+        &mut core,
+        &world.catalogue,
+        &mut watched,
+        &mut mover,
+        ReserveHanding {
+            starts: &mut reserves,
+            routes: &routes,
+            reads: &reads,
+        },
+        &mut no_proxy,
+        |parts, delivering| {
+            stuck.carry_out(
+                parts,
+                &mut policy,
+                delivering,
+                Moving {
+                    order: &order,
+                    carries_out: &carries_out,
+                    mover: &bob,
+                    core: &actor,
+                },
+            )
+        },
+    );
+    let _ = moved;
+    assert_eq!(reserves.asks.len(), 1, "the arm reached the reserve");
+    let into = &reserves.asks[0].into;
+    let settled = core
+        .segments
+        .order(&order)
+        .expect("the order")
+        .parts
+        .iter()
+        .find(|p| p.part_id.as_str() == PART)
+        .expect("the part")
+        .segments
+        .iter()
+        .rfind(|s| s.state == rutent_contracts::state_machine::SegmentState::Settled)
+        .map(|s| id(s.segment_id.as_str()))
+        .expect("a settled segment");
+    let (transaction, _) = core
+        .segments
+        .sent(&order, &settled)
+        .expect("Core signed an operation for it");
+    assert_eq!(into, transaction, "the transaction, not the segment id");
+    assert_ne!(into, &settled);
+}
+
+/// The reserve the operator's question goes to, over the one platform the mover's calls go to: the question signed as
+/// the host signs it ([`rutent_core_orch::stuck::ask_the_reserve`], the same function), the answer held to it by the
+/// contract's check and its record verified by the catalogue. It records each question asked.
+struct SimReserves<'a, 'p> {
+    watched: &'a RefCell<Watched<'p>>,
+    key: TestKey,
+    bounds: PolicyBounds,
+    maker: Id,
+    clock: Rc<TestClock>,
+    catalogue: &'a rutent_prov::catalogue::Catalogue,
+    asks: Vec<HandOnStartAsk>,
+}
+
+impl ReserveStarts for SimReserves<'_, '_> {
+    fn handles(&self, provider: &str) -> bool {
+        rutent_prov::reserve::start::handles(&*self.watched.borrow().platform, provider)
+    }
+
+    fn ask(
+        &mut self,
+        ask: &HandOnStartAsk,
+        shown: &mut ShowStart<'_>,
+    ) -> Result<ReserveStarted, ReserveStartError> {
+        self.asks.push(ask.clone());
+        let now = self.clock.now();
+        let made_at = now.timestamp().expect("a clock that tells the time");
+        let at = now.floor();
+        let catalogue = self.catalogue;
+        let verifies = |received: &[u8]| catalogue.verify_statement(received, at).is_ok();
+        let operator = OperatorSigns::new(&mut self.key, &self.bounds, self.maker.clone(), made_at);
+        let mut watched = self.watched.borrow_mut();
+        rutent_core_orch::stuck::ask_the_reserve(
+            &mut *watched.platform,
+            &operator,
+            ask,
+            shown,
+            &verifies,
+        )
+    }
+}
+
+/// What the lent reserve arm did, run whole over the strict simulated reserve ([`ReserveOwnedWorld`] for the books it
+/// reads): the move, the mover, the questions asked, the balance questions put to a module, and the operations carried.
+struct Arm {
+    world: World,
+    core: Core,
+    mover: Mover,
+    effect: Receipt,
+    resolved: Resolved,
+    asks: Vec<HandOnStartAsk>,
+    balances: usize,
+    carried_before: usize,
+    carried_after: usize,
+    bob: Actor,
+}
+
+fn reserve_arm_over_the_strict_sim() -> Arm {
+    reserve_arm_over_the_strict_sim_ending(|_| {})
+}
+
+/// [`reserve_arm_over_the_strict_sim`], the linked order's authorisation changed by `ends`: ends that are not the
+/// stuck order's.
+fn reserve_arm_over_the_strict_sim_ending(
+    ends: impl FnOnce(&mut rutent_contracts::core_internal::Authorisation),
+) -> Arm {
+    let (mut world, mut core, mut stuck) = stuck_with_a_linked_order_ending(
+        World::of(&["sim-reserve-starting", OTHER_RESERVE]),
+        |_, _| {},
+        ends,
+    );
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+    let routes = Routes(Some(accepted(&core)));
+    let publisher = world
+        .catalogue
+        .publishers()
+        .publisher_of_provider(origin_reserve())
+        .expect("the reserve has a publisher")
+        .to_owned();
+    let reads = ReserveOwnedWorld {
+        history: recorded_with_receipts(&core),
+        owner: origin_reserve().to_owned(),
+        publisher,
+        node: ledger_node(),
+    };
+    let (order, actor) = (id(ORDER), segments_support::core());
+    let watched = RefCell::new(Watched::new(&mut world.fleet.platform));
+    let carried_before = watched.borrow().carried.len();
+    let mut modules = Sharing::new(&watched);
+    let mut reserves = SimReserves {
+        watched: &watched,
+        key: TestKey(core.key.0.clone()),
+        bounds: core.record.bounds.clone(),
+        maker: core.operator.acts.clone(),
+        clock: Rc::clone(&core.clock),
+        catalogue: &world.catalogue,
+        asks: Vec::new(),
+    };
+    let mut no_proxy = NoProxy;
+    let moved = on_platform_reserving(
+        &mut core,
+        &world.catalogue,
+        &mut modules,
+        &mut mover,
+        ReserveHanding {
+            starts: &mut reserves,
+            routes: &routes,
+            reads: &reads,
+        },
+        &mut no_proxy,
+        |parts, delivering| {
+            stuck.carry_out(
+                parts,
+                &mut policy,
+                delivering,
+                Moving {
+                    order: &order,
+                    carries_out: &carries_out,
+                    mover: &bob,
+                    core: &actor,
+                },
+            )
+        },
+    );
+    let (effect, resolved) = carried_out(moved);
+    let (asks, balances) = (reserves.asks, modules.balances.get());
+    let carried_after = watched.borrow().carried.len();
+    drop(watched);
+    Arm {
+        world,
+        core,
+        mover,
+        effect,
+        resolved,
+        asks,
+        balances,
+        carried_before,
+        carried_after,
+        bob,
+    }
+}
+
+/// The lent arm, whole: the guards read the books, the reserve is asked its own record of the start by the transaction
+/// Core signed for the segment that brought the value (and the simulated reserve, which keeps its books by that
+/// transaction and echoes nothing of the request, answers `started` only for it), the answer is read, and the part is
+/// handed on and the `reserve_start` written once, on the answer the log holds, however often it is proven.
+// verifies: REQ-ORD-40, REQ-ORD-43, REQ-ORD-16, INV-5
+#[test]
+fn the_lent_arm_starts_the_route_on_a_strict_reserves_record_and_writes_the_start_once() {
+    let mut arm = reserve_arm_over_the_strict_sim();
+    assert_eq!(arm.resolved, Resolved::Done);
+    assert_eq!(arm.asks.len(), 1, "the reserve was asked once");
+    let reserved = arm.mover.reserved(&arm.effect).expect("a start by record");
+    let (linked, from, part) = (
+        reserved.linked.clone(),
+        reserved.from.clone(),
+        reserved.part.clone(),
+    );
+    let (reserve, node) = (reserved.reserve.clone(), reserved.node.clone());
+    let (into, record) = (reserved.into.clone(), reserved.record.clone());
+    let (publisher, plan) = (reserved.publisher.clone(), reserved.route.plan.clone());
+    assert_eq!(reserve.as_str(), origin_reserve());
+    let mut hand_on = HandOn::new();
+    let actor = segments_support::core();
+    operator_hand_on(&mut arm.core, &mut hand_on, &plan, &arm.effect, &arm.bob).expect("handed on");
+    let proves = |core: &mut Core, hand_on: &mut HandOn| {
+        hand_parts(core, &mut Stuck::new(), |parts| {
+            hand_on.prove_reserve_start(
+                parts,
+                ReserveStartProof {
+                    linked: &linked,
+                    from: &from,
+                    part: &part,
+                    reserve: &reserve,
+                    node: &node,
+                    into: &into,
+                    effect: &arm.effect,
+                    record: &record,
+                    publisher: &publisher,
+                    account: None,
+                    core: &actor,
+                },
+            )
+        })
+    };
+    let first = proves(&mut arm.core, &mut hand_on).expect("the start is proven by the record");
+    assert_eq!(
+        proves(&mut arm.core, &mut hand_on),
+        Ok(first),
+        "proven again, it is the one start"
+    );
+    assert_eq!(
+        count(&arm.core, |w| matches!(w, What::ReserveStart { .. })),
+        1
+    );
+}
+
+/// A reserve keeps its books by the operation's transaction: asked about the segment's id, or any transaction it never
+/// ran, the strict simulated reserve answers `not_held`, never a record that echoes the request (design note 8.4.2).
+// verifies: REQ-ORD-40, INV-5
+#[test]
+fn the_strict_sim_reserve_refuses_a_value_named_by_anything_but_a_transaction_it_ran() {
+    let arm = reserve_arm_over_the_strict_sim();
+    assert_eq!(arm.asks.len(), 1);
+    let transaction = arm.asks[0].into.clone();
+    let segment = arm
+        .core
+        .segments
+        .order(&id(ORDER))
+        .expect("the order")
+        .parts
+        .iter()
+        .find(|p| p.part_id.as_str() == PART)
+        .and_then(|p| {
+            p.segments
+                .iter()
+                .find(|s| {
+                    arm.core
+                        .segments
+                        .sent(&id(ORDER), &id(s.segment_id.as_str()))
+                        .is_some_and(|(t, _)| *t == transaction)
+                })
+                .map(|s| id(s.segment_id.as_str()))
+        })
+        .expect("the segment that ran under the transaction");
+    assert_ne!(transaction, segment);
+    let mut world = arm.world;
+    let watched = RefCell::new(Watched::new(&mut world.fleet.platform));
+    let again = |into: &Id| {
+        let mut reserves = SimReserves {
+            watched: &watched,
+            key: TestKey(arm.core.key.0.clone()),
+            bounds: arm.core.record.bounds.clone(),
+            maker: arm.core.operator.acts.clone(),
+            clock: Rc::clone(&arm.core.clock),
+            catalogue: &world.catalogue,
+            asks: Vec::new(),
+        };
+        let mut ask = arm.asks[0].clone();
+        ask.into = into.clone();
+        reserves.ask(&ask, &mut |_, _| true)
+    };
+    assert!(
+        matches!(
+            again(&segment),
+            Err(ReserveStartError::Refused {
+                class: rutent_core_orch::stuck::RefusalClass::NotHeld,
+                ..
+            })
+        ),
+        "the segment's id names nothing the reserve ran"
+    );
+    assert!(
+        matches!(
+            again(&id("tx-it-never-ran")),
+            Err(ReserveStartError::Refused {
+                class: rutent_core_orch::stuck::RefusalClass::NotHeld,
+                ..
+            })
+        ),
+        "nor does a transaction it never ran"
+    );
+}
+
+/// Rule-off: a reserve hand-on reads no holding account's balance and carries no operation to a module. The reserve
+/// is asked its own record, and the books the guards read are Core's own (`REQ-ORD-40`, `REQ-MDL-8`).
+// verifies: REQ-ORD-40, REQ-MDL-8
+#[test]
+fn reserve_hand_on_reads_no_holding_balance() {
+    let arm = reserve_arm_over_the_strict_sim();
+    assert_eq!(arm.resolved, Resolved::Done);
+    assert_eq!(arm.asks.len(), 1);
+    assert_eq!(arm.balances, 0, "no balance question reached a module");
+    assert_eq!(
+        arm.carried_after, arm.carried_before,
+        "no operation was carried to a module: the question passes as the reserve's own, and moves no value"
+    );
+}
+
+// The operator's hand-on keeps the stuck order's ends ----------------------------------------------------------
+
+/// The operator hands a stuck part's value on only to a linked order that keeps the stuck order's ends: its
+/// destination, the account there (the beneficiary's) and the asset delivered. One that differs in any is refused
+/// before the wallet is shown anything, and the part stays held (`INV-10`, `REQ-ORD-43`).
+type Ending = fn(&mut rutent_contracts::core_internal::Authorisation);
+
+/// Where the customer moved the destination of the stuck order's part after it went stuck: the account its later
+/// authorisation names.
+const MOVED: &str = "acct-moved";
+
+/// The customer, with the part stuck, gives a later authorisation for it that ends at `account`: the destination in
+/// force for the part is now the customer's later one, not the first (`T-021-04`).
+fn customer_moves_the_destination_to(core: &mut Core, account: &str) {
+    let mut later = authorisation_of(&Named::first(), core.floor.clone());
+    later.authorisation = id("auth-ord-1-later");
+    later.destination.account = id(account);
+    later.parts = Some(vec![id(PART)]);
+    later.given_by = customer();
+    let decided = core.policy.authorise(&later).unwrap();
+    assert!(
+        decided.permit().is_some(),
+        "the customer's later authorisation is permitted"
+    );
+}
+
+/// The operator decides and another moves a hand-on to the linked order `ord-2`, whose authorisation `ends` changed,
+/// the customer having moved the stuck part's destination to `moved_to` first where it is given. Returns what the
+/// move left.
+fn the_operator_moves(
+    moved_to: Option<&str>,
+    ends: Ending,
+) -> (Core, Mover, Wallet, Receipt, Resolved) {
+    let (mut world, mut core, mut stuck) =
+        stuck_with_a_linked_order_ending(World::of(&[RESERVE, OTHER_RESERVE]), |_, _| {}, ends);
+    if let Some(account) = moved_to {
+        customer_moves_the_destination_to(&mut core, account);
+    }
+    let mut mover = Mover::new();
+    let mut policy = PermitsEveryStep::new(&core.log);
+    let (alice, bob) = (staff("desk-a", "alice"), staff("desk-b", "bob"));
+    let carries_out = decide(&mut core, &mut stuck, &mut policy, &alice);
+    let mut wallet = Wallet::of(&core, Script::Pays);
+    let routes = Routes(Some(accepted(&core)));
+    let moved = move_it(
+        &mut core,
+        &mut world,
+        &mut stuck,
+        &mut mover,
+        &mut policy,
+        &carries_out,
+        &bob,
+        &mut wallet,
+        &routes,
+    );
+    let (effect, resolved) = carried_out(moved);
+    (core, mover, wallet, effect, resolved)
+}
+
+fn a_linked_order_ending_differently(
+    why: &str,
+    reason: rutent_core_orch::hand_on::EndsDiffer,
+    ends: Ending,
+) {
+    let (core, mover, wallet, effect, resolved) = the_operator_moves(None, ends);
+    assert_eq!(
+        mover.take_refusals(),
+        vec![rutent_core_orch::stuck::HandOnRefusal {
+            order: id(ORDER),
+            part: id(PART),
+            linked: id(LINKED),
+            reason,
+        }],
+        "{why}: the mover names the refusal for the journal, once"
+    );
+    assert_eq!(resolved, Resolved::Failed, "{why}");
+    assert_eq!(wallet.shown, 0, "{why}: the wallet is shown nothing");
+    assert!(wallet.handed.is_empty(), "{why}");
+    assert!(mover.withdrawn(&effect).is_none(), "{why}");
+    assert!(stated_about(&core, LINKED).is_empty(), "{why}: no question");
+    still_held(&core);
+}
+
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn hand_on_to_a_linked_order_ending_at_another_account_is_refused_before_the_wallet_is_asked() {
+    a_linked_order_ending_differently(
+        "another beneficiary account",
+        rutent_core_orch::hand_on::EndsDiffer::BeneficiaryAccount,
+        |a| {
+            a.destination.account = id("acct-elsewhere");
+        },
+    );
+}
+
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn hand_on_to_a_linked_order_ending_at_another_destination_is_refused_before_the_wallet_is_asked() {
+    a_linked_order_ending_differently(
+        "another destination reserve",
+        rutent_core_orch::hand_on::EndsDiffer::Destination,
+        |a| {
+            a.destination.reserve = id("sim-reserve-elsewhere");
+        },
+    );
+}
+
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn hand_on_to_a_linked_order_delivering_another_asset_is_refused_before_the_wallet_is_asked() {
+    a_linked_order_ending_differently(
+        "another to asset",
+        rutent_core_orch::hand_on::EndsDiffer::ToAsset,
+        |a| {
+            a.to_asset = Denomination {
+                id: "EUR".into(),
+                ..a.to_asset.clone()
+            };
+        },
+    );
+}
+
+/// The pure rule, typed: the linked order's authorisation, which its acceptance names, is held to the one in force for
+/// the stuck part, and each difference is its own refusal; the same ends keep.
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn the_linked_orders_ends_are_held_to_the_stuck_orders_one_refusal_each() {
+    use rutent_core_orch::hand_on::{EndsDiffer, linked_keeps_ends};
+    let cases: [(&str, Ending, Option<EndsDiffer>); 6] = [
+        ("the same ends", |_| {}, None),
+        (
+            "another account",
+            |a| a.destination.account = id("acct-elsewhere"),
+            Some(EndsDiffer::BeneficiaryAccount),
+        ),
+        (
+            "an account differing only in case",
+            |a| a.destination.account = id(&a.destination.account.as_str().to_uppercase()),
+            Some(EndsDiffer::BeneficiaryAccount),
+        ),
+        (
+            "another reserve",
+            |a| a.destination.reserve = id("sim-reserve-elsewhere"),
+            Some(EndsDiffer::Destination),
+        ),
+        (
+            "another asset",
+            |a| {
+                a.to_asset = Denomination {
+                    id: "EUR".into(),
+                    ..a.to_asset.clone()
+                }
+            },
+            Some(EndsDiffer::ToAsset),
+        ),
+        (
+            "another node",
+            |a| a.destination.node.network = "elsewhere".into(),
+            Some(EndsDiffer::Destination),
+        ),
+    ];
+    for (why, ends, expected) in cases {
+        let (_, core, _) =
+            stuck_with_a_linked_order_ending(World::of(&[RESERVE, OTHER_RESERVE]), |_, _| {}, ends);
+        let entries: Vec<_> = recorded_with_receipts(&core)
+            .into_iter()
+            .map(|(_, e)| e)
+            .collect();
+        let held = linked_keeps_ends(
+            &entries,
+            &id(ORDER),
+            &id(PART),
+            &id(LINKED),
+            &id("auth-ord-2"),
+        );
+        assert_eq!(held.err(), expected, "{why}");
+    }
+    // A linked order whose acceptance names no authorisation the log holds has no ends to hold.
+    let (_, core, _) = stuck_with_a_linked_order();
+    let entries: Vec<_> = recorded_with_receipts(&core)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect();
+    assert_eq!(
+        linked_keeps_ends(
+            &entries,
+            &id(ORDER),
+            &id(PART),
+            &id(LINKED),
+            &id("auth-unrecorded")
+        )
+        .err(),
+        Some(EndsDiffer::NoAuthorisation)
+    );
+}
+
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn hand_on_to_a_linked_order_ending_at_an_account_differing_only_in_case_is_refused() {
+    // Ids are compared exactly: a fold of case would be a second account.
+    a_linked_order_ending_differently(
+        "an account differing only in case",
+        rutent_core_orch::hand_on::EndsDiffer::BeneficiaryAccount,
+        |a| {
+            a.destination.account = id(&a.destination.account.as_str().to_uppercase());
+        },
+    );
+}
+
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn hand_on_to_a_linked_order_ending_at_another_node_is_refused_before_the_wallet_is_asked() {
+    // The reserve and the account are the stuck order's own: the node alone differs.
+    a_linked_order_ending_differently(
+        "another destination node",
+        rutent_core_orch::hand_on::EndsDiffer::Destination,
+        |a| {
+            a.destination.node.network = "elsewhere".into();
+        },
+    );
+}
+
+/// The ends the operator's hand-on keeps are the ones in force for the part: the customer's later authorisation
+/// replaces the first, and a linked order that ends where the part first ended is refused, the wallet shown nothing.
+// verifies: REQ-ORD-43, INV-10, REQ-ORD-34
+#[test]
+fn hand_on_to_the_ends_the_customer_moved_away_from_is_refused() {
+    let (core, mover, wallet, effect, resolved) = the_operator_moves(Some(MOVED), |_| {});
+    assert_eq!(
+        resolved,
+        Resolved::Failed,
+        "the linked order ends at the first account"
+    );
+    assert_eq!(wallet.shown, 0, "the wallet is shown nothing");
+    assert!(wallet.handed.is_empty());
+    assert!(mover.withdrawn(&effect).is_none());
+    still_held(&core);
+}
+
+/// And a linked order that ends where the customer moved the part's destination keeps the ends in force: it is
+/// handed on, so the refusal above is the ends and not the later authorisation as such.
+// verifies: REQ-ORD-43, INV-10, REQ-ORD-34
+#[test]
+fn hand_on_to_the_ends_the_customer_moved_to_is_carried_out() {
+    let (_, mover, wallet, effect, resolved) = the_operator_moves(Some(MOVED), |a| {
+        a.destination.account = id(MOVED);
+    });
+    assert_eq!(resolved, Resolved::Done);
+    assert_eq!(wallet.handed.len(), 1);
+    assert!(mover.withdrawn(&effect).is_some());
+}
+
+/// The check inside the hand-on itself, which the scheduler's callers reach without the mover: the move was done
+/// while the linked order kept the ends, the customer then moved the destination, and the hand-on refuses with the
+/// typed reason before it records anything.
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn the_hand_on_itself_refuses_ends_that_differ_and_records_nothing() {
+    let (mut core, mover, _, effect, resolved) = the_operator_moves(None, |_| {});
+    assert_eq!(resolved, Resolved::Done);
+    let plan = mover
+        .withdrawn(&effect)
+        .expect("the withdrawal is done")
+        .route
+        .plan
+        .clone();
+    customer_moves_the_destination_to(&mut core, MOVED);
+    let before = core.log.borrow().entries.len();
+    let bob = staff("desk-b", "bob");
+    let mut hand_on = HandOn::new();
+    assert_eq!(
+        operator_hand_on(&mut core, &mut hand_on, &plan, &effect, &bob).err(),
+        Some(HandOnError::EndsDiffer(
+            rutent_core_orch::hand_on::EndsDiffer::BeneficiaryAccount
+        ))
+    );
+    assert_eq!(
+        core.log.borrow().entries.len(),
+        before,
+        "nothing was recorded"
+    );
+    still_held(&core);
+}
+
+/// The reserve arm holds the same ends, through its own fact: a linked order ending elsewhere is refused before the
+/// reserve is asked anything or a start is written. Without that clause the arm asks the reserve and hands on.
+// verifies: REQ-ORD-43, INV-10, REQ-ORD-40
+#[test]
+fn the_reserve_arm_refuses_a_linked_order_ending_elsewhere_before_the_reserve_is_asked() {
+    let arm = reserve_arm_over_the_strict_sim_ending(|a| {
+        a.destination.account = id("acct-elsewhere");
+    });
+    assert_eq!(arm.resolved, Resolved::Failed);
+    assert_eq!(
+        arm.mover.take_refusals(),
+        vec![rutent_core_orch::stuck::HandOnRefusal {
+            order: id(ORDER),
+            part: id(PART),
+            linked: id(LINKED),
+            reason: rutent_core_orch::hand_on::EndsDiffer::BeneficiaryAccount,
+        }],
+        "the arm names the refusal for the journal, once"
+    );
+    assert!(arm.asks.is_empty(), "the reserve is asked nothing");
+    assert_eq!(
+        count(&arm.core, |w| matches!(w, What::ReserveStart { .. })),
+        0
+    );
+    assert_eq!(
+        arm.carried_after, arm.carried_before,
+        "no operation was carried"
+    );
+}
+
+/// The authorisation the linked order's ends are read from is the linked order's own: an acceptance of the linked
+/// order that names the stuck order's authorisation (the same ends, trivially) has none of the linked order's.
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn the_linked_authorisation_is_bound_to_the_linked_order() {
+    use rutent_core_orch::hand_on::{EndsDiffer, linked_keeps_ends};
+    let (_, core, _) = stuck_with_a_linked_order();
+    let entries: Vec<_> = recorded_with_receipts(&core)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect();
+    assert_eq!(
+        linked_keeps_ends(
+            &entries,
+            &id(ORDER),
+            &id(PART),
+            &id(LINKED),
+            &id("auth-ord-1")
+        )
+        .err(),
+        Some(EndsDiffer::NoAuthorisation)
+    );
+}
+
+/// The linked order's authorisation, in the entries the log holds, changed by `change`: the one its acceptance names
+/// (`auth-ord-2`), as a log that policy never wrote could hold it. The rule reads the log, not what policy let by.
+fn entries_with_linked(
+    core: &Core,
+    change: impl FnOnce(&mut rutent_contracts::core_internal::Authorisation),
+) -> Vec<Entry> {
+    let mut entries: Vec<Entry> = recorded_with_receipts(core)
+        .into_iter()
+        .map(|(_, e)| e)
+        .collect();
+    let mut change = Some(change);
+    for entry in &mut entries {
+        if let Entry::Verified(v) = entry
+            && let What::Authorise {
+                authorisation: a, ..
+            } = &mut v.what
+            && a.authorisation.as_str() == "auth-ord-2"
+            && let Some(change) = change.take()
+        {
+            change(a);
+        }
+    }
+    assert!(
+        change.is_none(),
+        "the linked order's authorisation is in the log"
+    );
+    entries
+}
+
+/// The linked order's authorisation is the stuck order's requester's, for exactly the stuck part and naming no origin
+/// account of its own (`REQ-ORD-43`, `AMD-011`): the requester alone accepts the new order, each part is handed on to
+/// one new order, and the value starts at the holding account where it rests. Each binding refuses on its own.
+// verifies: REQ-ORD-43, INV-10
+#[test]
+fn the_linked_authorisation_is_the_requesters_for_the_stuck_part_alone_with_no_origin_account_of_its_own()
+ {
+    use rutent_core_orch::hand_on::{EndsDiffer, linked_keeps_ends};
+    type Change = fn(&mut rutent_contracts::core_internal::Authorisation);
+    let cases: [(&str, Change, Option<EndsDiffer>); 9] = [
+        ("as it is", |_| {}, None),
+        (
+            "given by another party's customer",
+            |a| a.given_by.party = id("another-customer"),
+            Some(EndsDiffer::GivenBy),
+        ),
+        (
+            "given by the operator, acting",
+            |a| a.given_by = segments_support::resolving::staff("desk-a", "alice"),
+            Some(EndsDiffer::GivenBy),
+        ),
+        (
+            "for the stuck part alone",
+            |a| a.parts = Some(vec![id(PART)]),
+            None,
+        ),
+        (
+            "for another part alone",
+            |a| a.parts = Some(vec![id("p2")]),
+            Some(EndsDiffer::Parts),
+        ),
+        (
+            "for the stuck part and another",
+            |a| a.parts = Some(vec![id(PART), id("p2")]),
+            Some(EndsDiffer::Parts),
+        ),
+        (
+            "for no part at all",
+            |a| a.parts = Some(Vec::new()),
+            Some(EndsDiffer::Parts),
+        ),
+        (
+            "naming an origin account",
+            |a| a.origin_account = Some(id("acct-1")),
+            Some(EndsDiffer::OriginAccount),
+        ),
+        (
+            "naming no origin account",
+            |a| a.origin_account = None,
+            None,
+        ),
+    ];
+    for (why, change, expected) in cases {
+        let (_, core, _) = stuck_with_a_linked_order();
+        let entries = entries_with_linked(&core, change);
+        let held = linked_keeps_ends(
+            &entries,
+            &id(ORDER),
+            &id(PART),
+            &id(LINKED),
+            &id("auth-ord-2"),
+        );
+        assert_eq!(held.err(), expected, "{why}");
+    }
 }

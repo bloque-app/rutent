@@ -21,7 +21,7 @@ pitch". The table below fills in the `REQ-DAT-18` elements for `STEP-1` only. It
 | Trace rules | Each requirement `derives-from` a `PS-`, another requirement, a threat or a profile obligation | `REQ-CHN-6`, §6.4 |
 | Normative artefact | `SPEC.md` | `REQ-DAT-1` |
 | Exports | None yet | |
-| Gates and evidence | The `STEP-1` gate: every §4.3 element present or an item; every requirement traced; every threat mitigated or accepted; the lead accepts on the form | §4.1 |
+| Gates and evidence | The `STEP-1` gate: every §4.3 element present or an item; every requirement traced; every threat mitigated or accepted; the lead accepts open for the owner's ruling | §4.1 |
 | Standards cited | STRIDE (`REQ-CHN-7`, no edition); RFC 2119; ISO 20022 where relevant, edition to pin when one is cited (`REQ-KNB-6`) | |
 
 ## Obligations this profile adds

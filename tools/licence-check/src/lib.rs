@@ -149,12 +149,14 @@ pub(crate) struct Record {
 }
 
 /// The lockfile trees that may hold a package outside the permissive set, when a `@holds` line names the lock: the
-/// VOS program and its client, and the experiment's VOS adapter. Every other lock, the root one included, refuses
+/// VOS program and its client, the experiment's VOS adapter, and Kreivo's reader (`T-031-02`, which links
+/// `smoldot-light`: item `smoldot-licence`). Every other lock, the root one included, refuses
 /// such a package whatever the record says. Every crate of rutent's own core stays MIT; a crate that must inherit a
 /// copyleft or source-available licence is its own separately licensed crate behind the runtime-host seam.
-pub const COPYLEFT_ROOTS: [&str; 2] = [
+pub const COPYLEFT_ROOTS: [&str; 3] = [
     "components/stm/vos-program/",
     "experiments/2026-11-06-runtime-host/vos-adapter/",
+    "readers/kreivo/",
 ];
 
 /// Whether a lock may never hold a package outside the permissive set.

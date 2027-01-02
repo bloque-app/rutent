@@ -38,14 +38,14 @@ pub mod outside {
 pub fn allowed_imports(part: &str) -> &'static [&'static str] {
     match part {
         "sandboxed" => &[
-            "rutent:binding/outside-requests@0.2.0",
-            "rutent:binding/denied@0.2.0",
+            "rutent:binding/outside-requests@0.3.0",
+            "rutent:binding/denied@0.3.0",
         ],
         _ => &[
-            "rutent:binding/proxy@0.2.0",
-            "rutent:binding/state@0.2.0",
-            "rutent:binding/egress@0.2.0",
-            "rutent:binding/modules@0.2.0",
+            "rutent:binding/proxy@0.3.0",
+            "rutent:binding/state@0.3.0",
+            "rutent:binding/egress@0.3.0",
+            "rutent:binding/modules@0.3.0",
         ],
     }
 }
@@ -338,6 +338,47 @@ impl state::Host for OutsideState {
             },
         )
     }
+
+    fn get(&mut self, key: String) -> wasmtime::Result<Option<state::Entry>> {
+        Ok(
+            match self.ask(FromProvider::StateGet { key }, "a state read")? {
+                Reply::StateEntry {
+                    entry: Some((value, version)),
+                } => Some(state::Entry { value, version }),
+                _ => None,
+            },
+        )
+    }
+
+    fn write(
+        &mut self,
+        key: String,
+        value: String,
+        expected: Option<u64>,
+    ) -> wasmtime::Result<Result<u64, state::WriteError>> {
+        let reply = self.ask(
+            FromProvider::StateWrite {
+                key,
+                value,
+                expected,
+            },
+            "a state write",
+        )?;
+        Ok(match reply {
+            Reply::StateWritten {
+                version: Some(version),
+                ..
+            } => Ok(version),
+            Reply::StateWritten { error, .. } => Err(match error.as_deref() {
+                Some("conflict") => state::WriteError::Conflict,
+                Some("over_bound") => state::WriteError::OverBound,
+                Some("unavailable") => state::WriteError::Unavailable,
+                // Anything else the platform says is unknown, never a refusal: the write may have been made.
+                _ => state::WriteError::Unknown,
+            }),
+            _ => Err(state::WriteError::Unknown),
+        })
+    }
 }
 
 impl egress::Host for OutsideState {
@@ -348,7 +389,7 @@ impl egress::Host for OutsideState {
         host: String,
         port: u16,
         request: egress::Request,
-    ) -> wasmtime::Result<egress::Outcome> {
+    ) -> wasmtime::Result<Result<egress::Response, egress::Outcome>> {
         let scheme = match scheme {
             egress::Scheme::Https => "https",
             egress::Scheme::Wss => "wss",
@@ -382,14 +423,28 @@ impl egress::Host for OutsideState {
             "an outbound call",
         )?;
         Ok(match reply {
-            Reply::Egress { outcome } => match outcome.as_str() {
-                "completed" => egress::Outcome::Completed,
-                "failed" => egress::Outcome::Failed,
+            Reply::Egress {
+                response: Some(response),
+                ..
+            } => match crate::module::wire::unhex(&response.body) {
+                Some(body) => Ok(egress::Response {
+                    status: response.status,
+                    headers: response
+                        .headers
+                        .into_iter()
+                        .map(|(name, value)| egress::ResponseHeader { name, value })
+                        .collect(),
+                    body,
+                }),
+                // A body the platform couldn't have written is not an answer: what the destination did is unknown.
+                None => Err(egress::Outcome::Unknown),
+            },
+            Reply::Egress { outcome, .. } => Err(match outcome.as_str() {
                 "refused" => egress::Outcome::Refused,
                 // Anything else the platform says is unknown, never refused: the call may have been made.
                 _ => egress::Outcome::Unknown,
-            },
-            _ => egress::Outcome::Unknown,
+            }),
+            _ => Err(egress::Outcome::Unknown),
         })
     }
 }

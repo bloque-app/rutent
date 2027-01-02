@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:provider-role:reserve-record",
+  "title": "Reserve record",
+  "description": "A reserve's own signed word that it holds value for a stuck order and now starts a linked order's route from it (REQ-ORD-16, REQ-ORD-40; provider-role 5.0.0), made by the reserve asked and signed with its statements key. It repeats every field of the hand-on start request it answers and adds the reserve's own reference for the re-attribution: one reference starts one route. A reserve hands it to the operator in its answer to that request (urn:rutent:provider-role:result, kind hand_on_start).",
+  "$ref": "urn:rutent:provider-role:statement-envelope",
+  "properties": {
+    "shape": {
+      "const": "urn:rutent:provider-role:reserve-record"
+    },
+    "statement": {
+      "$ref": "#/$defs/record"
+    }
+  },
+  "$defs": {
+    "record": {
+      "description": "The record.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transaction",
+        "provider",
+        "node",
+        "asset",
+        "amount",
+        "from_order",
+        "into",
+        "to_order",
+        "reference"
+      ],
+      "properties": {
+        "transaction": {
+          "description": "The transaction of the question it answers.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "provider": {
+          "description": "The reserve: the record's maker.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "node": {
+          "description": "The node the value rests at.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "asset": {
+          "description": "The asset.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "amount": {
+          "description": "How much, in the asset's unit at the node.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
+        },
+        "from_order": {
+          "description": "The stuck order the value belongs to.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "into": {
+          "description": "The transaction of the operation that brought the value to the node.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "to_order": {
+          "description": "The linked order the value goes on to.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "account": {
+          "description": "At a reserve-owned public node, the account's address.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "reference": {
+          "description": "The reserve's own reference for the re-attribution; one reference starts one route.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    }
+  }
+}

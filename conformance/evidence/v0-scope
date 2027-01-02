@@ -74,6 +74,9 @@ REQ-CAT-20 | m3
 REQ-CAT-21 | m3
 REQ-CAT-22 | m3
 REQ-CAT-23 | m3
+REQ-CAT-24 | m4 | F-031 7.1:REQ-CAT | the contract is provider-role 7.0.0's (AMD-025); Core's half comes after it
+REQ-CAT-25 | m4 | F-031 7.1:REQ-CAT | the contract is provider-role 7.0.0's (AMD-025); Core's half comes after it
+REQ-CAT-26 | m4 | F-031 7.1:REQ-CAT | the contract is provider-role 7.0.0's (AMD-025); Core's half comes after it
 
 # REQ-CPL
 REQ-CPL-1 | deferred | DEC-16 | verifiers wait for v1 (F-053)
@@ -174,6 +177,9 @@ REQ-ORD-40 | m3
 REQ-ORD-41 | m3
 REQ-ORD-42 | deferred | DEC-8 | the rule is v1's; v0 carries the shape
 REQ-ORD-43 | m3
+REQ-ORD-44 | m4 | F-031 7.1:REQ-ORD | the contract is provider-role 7.0.0's (AMD-025); Core's half comes after it
+REQ-ORD-45 | m4 | F-031 7.1:REQ-ORD | the contract is provider-role 7.0.0's (AMD-025); Core's half comes after it
+REQ-ORD-46 | m4 | F-031 7.1:REQ-ORD | the contract is provider-role 7.0.0's (AMD-025); Core's half comes after it
 
 # REQ-PRT
 REQ-PRT-1 | m3

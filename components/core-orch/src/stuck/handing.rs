@@ -14,7 +14,7 @@
 
 use std::cell::RefCell;
 
-use rutent_contracts::core_internal::Entry;
+use rutent_contracts::core_internal::{Entry, Receipt};
 use rutent_contracts::provider_role::{
     OPERATION_SHAPE, Operation as ProviderOperation, Reversal, Signature, SignatureScheme,
     Statement,
@@ -26,6 +26,7 @@ use rutent_prov::module::platform::{Platform, World};
 
 use crate::rounds::OperatorKey;
 use crate::segments::sign_operation;
+use crate::stuck::{HandOnStartAsk, RefusalClass, ReserveStartError, ReserveStarted, ShowStart};
 
 /// A linked order's route as it was accepted: the decision record the order's `route_chosen` cites and the parts'
 /// plans, each starting where the value sits, with no withdrawal (`REQ-ORD-43`).
@@ -126,8 +127,9 @@ impl LinkedRoutes for Linked {
 /// The log's entries, as it holds them: where the linked order's acceptance and decision record, and the original
 /// order's requester, are read from before the holding account is asked anything.
 pub trait LogRead {
-    /// Every entry of the log.
-    fn entries(&self) -> Vec<Entry>;
+    /// Every entry of the log, with its receipt: a frozen view that shares them with the log, so nothing is copied
+    /// (bloque-app/rutent#699).
+    fn entries(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)>;
 }
 
 /// The holding accounts' withdrawals for a route handed on.
@@ -337,6 +339,86 @@ impl Operator for OperatorSigns<'_> {
             },
             statement: operation,
         })
+    }
+}
+
+/// Asks `ask.provider`'s reserve, over `platform`, to start the route from the value `ask` names (`REQ-ORD-16`, design
+/// note 8.4.4): the operator's `hand_on_start`, signed by `operator`, shown to the caller before the
+/// reserve is handed it (a caller that answers no gets the reserve handed nothing), and the reserve's answer held to
+/// the question by the contract's check, its record verified by `verifies`, which the caller says as the catalogue
+/// verifies a statement under the versions the flight began under.
+///
+/// The one place the question is built, so the host and the scenarios ask a reserve in the same way.
+pub fn ask_the_reserve<W: World>(
+    platform: &mut Platform<W>,
+    operator: &OperatorSigns<'_>,
+    ask: &HandOnStartAsk,
+    shown: &mut ShowStart<'_>,
+    verifies: &dyn Fn(&[u8]) -> bool,
+) -> Result<ReserveStarted, ReserveStartError> {
+    let question = operator.statement(ProviderOperation::HandOnStart(
+        rutent_contracts::provider_role::HandOnStart {
+            transaction: ask.transaction.as_str().to_owned(),
+            provider: ask.provider.as_str().to_owned(),
+            node: ask.node.as_str().to_owned(),
+            asset: ask.asset.clone(),
+            amount: ask.amount.amount().as_str().to_owned(),
+            from_order: ask.from_order.as_str().to_owned(),
+            into: ask.into.as_str().to_owned(),
+            to_order: ask.to_order.as_str().to_owned(),
+            first_segment: ask.first_segment.clone(),
+            account: ask.account.clone(),
+        },
+    ));
+    // The reserve is handed nothing the caller wasn't shown first: a question its records didn't attribute, or the
+    // log refused, goes nowhere.
+    let bytes = serde_json::to_vec(&question).map_err(|_| ReserveStartError::NotShown)?;
+    if !shown(&ask.transaction, &bytes) {
+        return Err(ReserveStartError::NotShown);
+    }
+    match rutent_prov::reserve::start::ask(platform, &question, verifies) {
+        rutent_prov::reserve::start::Asked::Started(started) => Ok(ReserveStarted {
+            reserve: started.reserve,
+            node: started.node,
+            asset: started.asset,
+            amount: started.amount,
+            from_order: started.from_order,
+            into: started.into,
+            to_order: started.to_order,
+            reference: started.reference,
+            transaction: started.transaction,
+            answer: started.answer,
+        }),
+        rutent_prov::reserve::start::Asked::Refused { class, answer } => {
+            Err(ReserveStartError::Refused {
+                class: refusal_class(&class),
+                answer,
+            })
+        }
+        rutent_prov::reserve::start::Asked::Unknown { answer } if answer.is_empty() => {
+            Err(ReserveStartError::NoAnswer)
+        }
+        rutent_prov::reserve::start::Asked::Unknown { answer } => {
+            Err(ReserveStartError::Mismatch { answer })
+        }
+        rutent_prov::reserve::start::Asked::Platform(why) => {
+            Err(ReserveStartError::NothingPassedOut(why))
+        }
+    }
+}
+
+/// What a reserve's refusal says to the mover: the three that say what the question got wrong are its own classes, and
+/// any other is "not now".
+pub fn refusal_class(refusal: &rutent_contracts::provider_role::StartRefusal) -> RefusalClass {
+    use rutent_contracts::provider_role::StartRefusal;
+    match refusal {
+        StartRefusal::NotHeld(_) => RefusalClass::NotHeld,
+        StartRefusal::AnotherAmount(_) => RefusalClass::AnotherAmount,
+        StartRefusal::AlreadyStarted(_) => RefusalClass::AlreadyStarted,
+        StartRefusal::NotNow(_)
+        | StartRefusal::LiftsAtKnownTime(_)
+        | StartRefusal::WaitsOnPerson(_)
+        | StartRefusal::Final(_) => RefusalClass::NotNow,
     }
 }
 

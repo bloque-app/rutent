@@ -141,6 +141,9 @@ const FRAMING: &[&str] = &[
     "trailer",
     "keep-alive",
     "proxy-connection",
+    // An HTTP/1.1 request that asked to be told to continue would be answered by an interim `1xx` first; the connector
+    // sends the body whole and refuses an interim answer, so no request may ask for one.
+    "expect",
     // Headers a proxy or an application behind the checked address may read as the host or the target, so a request
     // that set one could reach another virtual host or path (the same reason as `Host`).
     "forwarded",

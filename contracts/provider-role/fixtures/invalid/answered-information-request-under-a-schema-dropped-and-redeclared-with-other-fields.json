@@ -1,0 +1,151 @@
+{
+  "schema": {
+    "id": "mobile-payment-made",
+    "version": 1,
+    "about": "order",
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "title": "Mobile payment made",
+      "required": [
+        "reference",
+        "bank",
+        "phone",
+        "document"
+      ],
+      "properties": {
+        "reference": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[0-9]{4,32}$",
+          "description": "The reference, as the payer remembers it."
+        },
+        "bank": {
+          "enum": [
+            "0102",
+            "0105",
+            "0108",
+            "0134"
+          ],
+          "description": "The payer's bank code."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 15,
+          "pattern": "^[0-9]{10,15}$"
+        },
+        "document": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "number"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "V",
+                "E",
+                "J"
+              ]
+            },
+            "number": {
+              "type": "string",
+              "maxLength": 12,
+              "pattern": "^[0-9]{5,12}$"
+            }
+          }
+        },
+        "amount_paid": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "consents": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Anything else the payer wants to add."
+        }
+      }
+    }
+  },
+  "accepted": [
+    {
+      "id": "mobile-payment-made",
+      "version": 1,
+      "digest": "b60bc12951ec99d23def35f213fce7ffda92af4c28b07722d355786041e12e47"
+    }
+  ],
+  "request": {
+    "deployment": {
+      "name": "rutent-test",
+      "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+    },
+    "protocol_version": "7.0.0",
+    "shape": "urn:rutent:provider-role:information-request",
+    "maker": "reserve-bank-co",
+    "made_at": "2026-12-24T15:01:00Z",
+    "signature": {
+      "scheme": "ed25519",
+      "key": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+      "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+    },
+    "statement": {
+      "request": "req-1",
+      "provider": "reserve-bank-co",
+      "about": {
+        "kind": "order",
+        "order": "ord-1"
+      },
+      "schema": {
+        "id": "mobile-payment-made",
+        "version": 1
+      },
+      "expires_at": "2026-12-25T15:00:00Z"
+    }
+  },
+  "answer": {
+    "deployment": {
+      "name": "rutent-test",
+      "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+    },
+    "protocol_version": "7.0.0",
+    "shape": "urn:rutent:provider-role:operation",
+    "maker": "rutent-operator",
+    "made_at": "2026-12-24T15:05:00Z",
+    "signature": {
+      "scheme": "ed25519",
+      "key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+      "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+    },
+    "statement": {
+      "kind": "information_answer",
+      "transaction": "tx-info-1",
+      "provider": "reserve-bank-co",
+      "request": "req-1",
+      "about": {
+        "kind": "order",
+        "order": "ord-1"
+      },
+      "schema": {
+        "id": "mobile-payment-made",
+        "version": 1
+      },
+      "answered_by": "holder",
+      "answer": {
+        "reference": "00123456",
+        "bank": "0102",
+        "phone": "04140000000",
+        "document": {
+          "kind": "V",
+          "number": "12345678"
+        },
+        "amount_paid": 150000,
+        "consents": true
+      }
+    }
+  }
+}

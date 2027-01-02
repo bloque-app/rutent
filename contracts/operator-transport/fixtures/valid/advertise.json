@@ -1,0 +1,7 @@
+{
+  "call": "advertise",
+  "body": {
+    "role": "operator",
+    "advertisement": "YSBzaWduZWQgc3RhdGVtZW50"
+  }
+}

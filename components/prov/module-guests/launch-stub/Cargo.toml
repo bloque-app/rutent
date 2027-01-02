@@ -1,0 +1,24 @@
+# A stub of a launch provider (`D-M1`'s checkpoint): a reserve whose balance answer comes from its outside part, which
+# is built on the outside-part runner (`rutent-outside`) and makes one outbound call. One crate, two parts chosen by a
+# feature, `sandboxed` or `outside`; `build.sh` builds both.
+[package]
+name = "rutent-launch-stub"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[features]
+sandboxed = ["dep:rutent-conformance", "dep:rutent-contracts", "dep:wit-bindgen"]
+outside = ["dep:rutent-outside"]
+
+[dependencies]
+serde_json = "1.0.154"
+wit-bindgen = { version = "=0.61.1", default-features = false, features = ["macros", "realloc", "std"], optional = true }
+rutent-contracts = { path = "../../../../contracts", optional = true }
+rutent-conformance = { path = "../../../../conformance", optional = true }
+rutent-outside = { path = "../outside", optional = true }

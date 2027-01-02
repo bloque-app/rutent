@@ -107,6 +107,10 @@ fn order_ends_without_completing_before_its_first_segment_settles_and_not_after(
     let (mut core, session) = core_with("AC-7", &[RESERVE]);
     core.world()
         .script_for(RESERVE, "withdrawal", Behaviour::act(Act::Unknown));
+    // The reserve doesn't answer Core's status question yet: an answer that it settled would settle the withdrawal
+    // (#634), and the move would no longer be in motion.
+    core.world()
+        .script_for(RESERVE, "status_query", Behaviour::act(Act::Refuse));
     let (order, ran) = run(
         &mut core,
         within("req-moving", &session, AMOUNT, RESERVE, OTHER),

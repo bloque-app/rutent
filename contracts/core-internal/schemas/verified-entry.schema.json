@@ -141,13 +141,17 @@
             "confirm_outcome",
             "reversal_carrier",
             "holding_withdrawal",
+            "reserve_start",
             "input_not_taken",
             "decline_outcome",
             "notice_summary",
             "public_mismatch",
             "part_evidence",
             "wait_ended",
-            "order_opened"
+            "order_opened",
+            "revocations",
+            "revoked_call",
+            "order_held"
           ]
         }
       },
@@ -729,6 +733,21 @@
             ],
             "properties": {
               "call": {
+                "const": "reserve_start"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/what_reserve_start"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "call"
+            ],
+            "properties": {
+              "call": {
                 "const": "input_not_taken"
               }
             }
@@ -825,6 +844,51 @@
           },
           "then": {
             "$ref": "#/$defs/what_order_opened"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "call"
+            ],
+            "properties": {
+              "call": {
+                "const": "revocations"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/what_revocations"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "call"
+            ],
+            "properties": {
+              "call": {
+                "const": "revoked_call"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/what_revoked_call"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "call"
+            ],
+            "properties": {
+              "call": {
+                "const": "order_held"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/what_order_held"
           }
         }
       ]
@@ -1209,7 +1273,8 @@
           "description": "Whose word its balance was.",
           "enum": [
             "checked",
-            "publisher"
+            "publisher",
+            "reserve"
           ]
         },
         "orders": {
@@ -1431,6 +1496,39 @@
             "refused",
             "owner_changed"
           ]
+        },
+        "accepted_owner": {
+          "description": "A keyed commitment to the owner the destination resolved to, on the check taken when the route is accepted and on the one taken right before the last segment moves value, for an order a customer requested (REQ-ORD-24, REQ-AUD-6): the HMAC-SHA-256, under a key kept for this alone, of the order and the owner. Absent on any other check, and on a filed or linked order's.",
+          "$ref": "#/$defs/owner_commitment"
+        },
+        "segment": {
+          "description": "The segment whose last-moment confirmation this is: the check taken right before a part's last segment moves value names it. Absent on any other check.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "owner_commitment": {
+      "description": "A keyed commitment to an owner (REQ-ORD-24, REQ-AUD-6).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "key_id",
+        "version",
+        "mac"
+      ],
+      "properties": {
+        "key_id": {
+          "description": "The key the mac was made under, by its name in the key store.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "version": {
+          "description": "The key's version as the host holds it (the key store answers only a key's current value): a mac recorded under another key or version can't be recomputed, and the order waits until the host restarts with that key.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/count"
+        },
+        "mac": {
+          "description": "The HMAC-SHA-256 of the domain rutent/destination-owner/v1, the order and the owner, each length-prefixed (a 4-byte big-endian length, then the bytes), as 64 lowercase hexadecimal digits.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     },
@@ -1954,8 +2052,82 @@
         "read_by": {
           "description": "The reader that read it, and its version, as the network's listing names them (REQ-AUD-4, DEC-28, T-020-60).",
           "$ref": "#/$defs/movement_reader"
+        },
+        "held": {
+          "description": "Where the segment's value was held, written only when Core itself compared the tied movement's own destination with the registered holding account of the inner node the segment went into (REQ-CAT-23, REQ-ORD-33). Absent where Core made no such comparison.",
+          "$ref": "#/$defs/held_at"
         }
       }
+    },
+    "held_at": {
+      "description": "What the into-segment paid: the inner node the segment went into, the registered holding account's address in canonical form that Core compared the movement's destination with, and the holder of that account then (REQ-CAT-23).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "node",
+        "address",
+        "holder"
+      ],
+      "properties": {
+        "node": {
+          "description": "The inner node the segment went into: its plan's `to`.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "address": {
+          "description": "The registered holding account's address, in canonical form, that Core compared the tied movement's destination with.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "holder": {
+          "$ref": "#/$defs/holder"
+        }
+      }
+    },
+    "holder": {
+      "description": "Who held the node's holding account when the segment settled: the operator, by the reference of its register entry, or a reserve that owns the account (REQ-CAT-23).",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "reference"
+          ],
+          "properties": {
+            "kind": {
+              "const": "operator"
+            },
+            "reference": {
+              "description": "The register entry's reference.",
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "owner",
+            "publisher"
+          ],
+          "properties": {
+            "kind": {
+              "const": "reserve"
+            },
+            "owner": {
+              "description": "The reserve provider that owns the account.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            },
+            "publisher": {
+              "description": "The owner's publisher, the party whose word the owner's records are.",
+              "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+            }
+          }
+        }
+      ]
     },
     "movement_reader": {
       "description": "The reader service that read a public movement, as its network's listing names it: the reader, by its name on its host, and the version that answered (REQ-AUD-4, DEC-28).",
@@ -2016,7 +2188,7 @@
           "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
         },
         "held_seconds": {
-          "description": "How long the funds had been held, in seconds.",
+          "description": "How long the funds had been held, in seconds. Where the segment is held unread and its start can't be read, the hold was never measured: this is the least value over the bound (twice the figure, plus one), not an observed time.",
           "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
         }
       }
@@ -2421,6 +2593,69 @@
         }
       }
     },
+    "what_reserve_start": {
+      "description": "The reserve's own record of the start of a route handed on, where the value rests in that reserve's books (REQ-ORD-40, REQ-ORD-43, INV-5): the start proof of a linked order whose first segment is the reserve's own tuple, with no withdrawal. Core writes it only where its own log places the value at the node with that reserve and the reserve's own signed record says it holds that value for the linked order. The linked order's first move rests on it.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call",
+        "order",
+        "handed_on_from",
+        "part",
+        "reserve",
+        "node",
+        "into",
+        "effect",
+        "record",
+        "publisher"
+      ],
+      "properties": {
+        "call": {
+          "const": "reserve_start"
+        },
+        "order": {
+          "description": "The linked order whose route it starts.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "handed_on_from": {
+          "description": "The stuck order whose value is handed on.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "part": {
+          "description": "The part of the stuck order handed on.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "reserve": {
+          "description": "The reserve holding the value: the effect's hand-on by, and the linked order's first segment's provider.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "node": {
+          "description": "The inner node the value rests at, where the linked order's route starts.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "into": {
+          "description": "Core's log basis: the receipt of the taken segment_settled input of the stuck order's segment that brought the value to the node (reserve-start-rests-on-its-settled-into-segment).",
+          "$ref": "urn:rutent:core-internal:receipt"
+        },
+        "effect": {
+          "description": "The receipt of the resolve_stuck effect, a hand-on by the reserve to the linked order, whose result is done (reserve-start-follows-its-done-hand-on).",
+          "$ref": "urn:rutent:core-internal:receipt"
+        },
+        "record": {
+          "description": "The receipt of the reserve's own record: its verified stated result, the signed answer to the operator's question (reserve-start-rests-on-its-record).",
+          "$ref": "urn:rutent:core-internal:receipt"
+        },
+        "publisher": {
+          "description": "Whose word the record is, labelled as such (REQ-ORD-40): the node's publisher at a private node; at a public node whose holding account is the reserve's own, the publisher of the reserve.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "account": {
+          "description": "At a public node whose holding account is the reserve's own, that account's address. Absent at a private node.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
     "what_input_not_taken": {
       "description": "An input recorded but not taken: the state machine answered it not applicable, or the host refused its record id, so it moves no order, and the log keeps its trace (REQ-AUD-1) beside the inputs it took.",
       "type": "object",
@@ -2497,6 +2732,7 @@
             "to_take_effect",
             "done",
             "failed",
+            "failed_for",
             "unanswered",
             "observed"
           ]
@@ -2591,6 +2827,21 @@
           },
           "then": {
             "$ref": "#/$defs/outcome_failed"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "status"
+            ],
+            "properties": {
+              "status": {
+                "const": "failed_for"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/outcome_failed_for"
           }
         },
         {
@@ -3173,6 +3424,124 @@
           "const": "wait_ended"
         },
         "order": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "what_revocations": {
+      "description": "The core host's revocation list as Core read it (T-030-03, the milestone reviewer's ruling of 2026-12-03): the SHA-256 digest of the list's file, the list it follows, and the logins it adds and removes against that list, each once and none in both (a rule the Rust types hold). Written when the host starts and whenever the digest changes; the list changes only through the deployment's reviewed path.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call",
+        "digest"
+      ],
+      "properties": {
+        "call": {
+          "const": "revocations"
+        },
+        "digest": {
+          "description": "The digest of the list's file.",
+          "$ref": "urn:rutent:module-interface:common#/$defs/digest"
+        },
+        "follows": {
+          "description": "The receipt of the revocations entry of the list before it; absent for the first. A list put back as it once was is a change of its own.",
+          "$ref": "urn:rutent:core-internal:receipt"
+        },
+        "added": {
+          "description": "The logins revoked since the list before it, each once.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          }
+        },
+        "removed": {
+          "description": "The logins no longer revoked, each once.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          }
+        }
+      }
+    },
+    "what_revoked_call": {
+      "description": "A call the core host's transport refused before any entry point, because the login its caller's certificate names is on the revocation list in force (T-030-03): the login's first refusal under that list; its later ones under the same list are counted, not recorded.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call",
+        "refusal",
+        "login",
+        "asked",
+        "revocations"
+      ],
+      "properties": {
+        "call": {
+          "const": "revoked_call"
+        },
+        "refusal": {
+          "description": "The refusal's id, fresh from Core's source: two refusals of the same call are two entries.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "login": {
+          "description": "The login.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "asked": {
+          "description": "The call it asked for.",
+          "$ref": "urn:rutent:core-internal:common#/$defs/token"
+        },
+        "revocations": {
+          "description": "The receipt of the revocations entry of the list in force.",
+          "$ref": "urn:rutent:core-internal:receipt"
+        }
+      }
+    },
+    "outcome_failed_for": {
+      "description": "It failed, for a reason the result names (T-030-16): a result's alone, which the Rust types check.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "why"
+      ],
+      "properties": {
+        "status": {
+          "const": "failed_for"
+        },
+        "why": {
+          "description": "Why: a binary not the assertion's by digest, the platform's refusal, or the platform's refusal of a statement of another deployment (REQ-PRT-1).",
+          "enum": [
+            "digest_mismatch",
+            "refused_by_the_platform",
+            "of_another_deployment"
+          ]
+        }
+      }
+    },
+    "what_order_held": {
+      "description": "An order the log holds that the state machine's store lacks once it was restored from a backup (T-030-06): Core holds it for the operator, never feeding its inputs or running it, until a decided release_held releases it. Written when the core host first starts on the restored store, before anything is fed.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "call",
+        "order",
+        "restore"
+      ],
+      "properties": {
+        "call": {
+          "const": "order_held"
+        },
+        "order": {
+          "description": "The order.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "restore": {
+          "description": "The restore that found it missing, fresh from Core's source: an order held again after a later restore is a new entry.",
           "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
         }
       }

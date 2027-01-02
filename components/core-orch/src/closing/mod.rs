@@ -39,9 +39,16 @@
 //!   On a route through two private nodes with a public node between them, each is replayed in turn, as the value
 //!   leaves it; two adjacent ones are replayed together, as one passes the value to the other. A mismatch is
 //!   recorded and stops nothing: replay detects, it doesn't prove (`THR-131`).
+//! - **A private rail's close** (`REQ-ORD-33`, `REQ-CAT-23`). The movement into a private rail is tied only where the
+//!   node the value leaves has a holding account in force, which the question names as the sender, and the reported
+//!   transaction holds exactly one transfer of the asset and amount from it; otherwise the deposit waits. The operator is
+//!   told at once of a missing holding account or of several transfers, and of none once the stuck watch finds the
+//!   segment past its time, since an EVM reader answers a transaction it has not read yet as one holding none. A read
+//!   that fails holds and releases nothing. It rests on the transaction the provider reported.
 //! - **One movement, one segment** (`REQ-ORD-38`). Each public record names its movement, so the log refuses a second
 //!   segment relying on one (`movement-evidences-one-segment`), and [`Closing`], which keeps across orders which
-//!   segment each movement evidences, is rebuilt from the log after a restart ([`Closing::recorded`]). A movement
+//!   segment each movement evidences, is rebuilt from the log after a restart ([`Closing::recorded`]). The movement a
+//!   final deposit closes on into a private rail evidences that segment alone, whatever else its order holds. A movement
 //!   already evidencing another order's segment backs nothing for a second: that segment is graded on its other
 //!   evidence, so it is recorded as its provider's word unless that grades higher, and a final deposit on it doesn't
 //!   close. Each order keeps its own segment.
@@ -104,20 +111,25 @@ impl PublicRecords for Public<'_> {
         self.records().status(network, id)
     }
 
-    fn movement(&self, network: &str, transaction: &Id) -> Result<Option<Moved>, Unreadable> {
-        self.records().movement(network, transaction)
+    fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable> {
+        self.records().movement(network, matching)
+    }
+
+    fn spelling(&self, network: &str, asset: &str) -> Result<Option<Id>, Unreadable> {
+        self.records().spelling(network, asset)
     }
 }
 
 use rutent_contracts::core_internal::calls::AppendFailure;
 use rutent_contracts::core_internal::{
-    About, Actor, Entry, FeeTo, MismatchKind, MovementReader, Outcome, PublicMovement, Receipt,
-    ReplayFound, ReplayMismatch, TimeSource, VerifiedEntry, VerifiedKind, What, When,
+    About, Actor, Entry, FeeTo, MismatchKind, MovementReader, Outcome, PublicMovement, RailNotTied,
+    Receipt, ReplayFound, ReplayMismatch, TimeSource, VerifiedEntry, VerifiedKind, What, When,
+    closes_into_a_rail,
 };
 use rutent_contracts::provider_role::{
     ConversionOutcome, Denomination, EvidenceGrade, EvidencePiece, InnerSegments, NodeRef,
-    Operation as ProviderOperation, Payouts, ReserveMovementOutcome, ResultBody, Statement,
-    TransferOutcome,
+    Operation as ProviderOperation, Payouts, PublicTransaction, ReserveMovementOutcome, ResultBody,
+    Statement, TransferOutcome,
 };
 use rutent_contracts::router_api::{Amount, Id, Operation, OperationKind, Timestamp};
 use rutent_evidence::replay::{
@@ -143,6 +155,46 @@ pub struct Moved {
     /// The reader that read it, and its version, as the network's listing names them (`REQ-AUD-4`, `T-020-60`): what
     /// every entry naming the movement names.
     pub read_by: MovementReader,
+}
+
+/// What Core matches a segment's movement by on a public network (`T-031-09`, `DEC-13`): the reader contract's
+/// `movement_of` question, less its network. A holding account at a public node is shared by every order that rests
+/// there, so its address alone never singles out a segment's movement: the reader verifies the transaction the provider
+/// reported, or, where none was, finds the one transfer of the asset and exact amount between both addresses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Matching {
+    /// The segment's transaction, Core's own.
+    pub transaction: Id,
+    /// The asset, by its id on the network.
+    pub asset: Id,
+    /// The amount the segment moved there.
+    pub amount: Amount,
+    /// The address the movement reaches, where Core knows it: the route's destination at a part's final deposit, or
+    /// the holding account's where the segment leaves value at a public node. A final deposit into a private rail
+    /// names none: it is matched at its public source side.
+    pub to: Option<Id>,
+    /// The address it leaves, where Core knows it: the holding account's where the segment takes value from one.
+    pub from: Option<Id>,
+    /// The on-chain transaction the segment's provider reported, as its result names it.
+    pub reported: Option<PublicTransaction>,
+}
+
+impl Matching {
+    /// The question a reader is asked, where it is one a reader can match by: a reported transaction, or both
+    /// addresses (`Asked::check`). `None` otherwise, and the segment has no public match. Core names every address it
+    /// knows, so a question with neither, a withdrawal from a customer's account, rests on the reported transaction
+    /// alone: a residual until reserves register their receiving addresses (the milestone reviewer, 2026-12-03).
+    pub fn asked(&self) -> Option<rutent_contracts::reader::Asked> {
+        let asked = rutent_contracts::reader::Asked::MovementOf {
+            transaction: self.transaction.clone(),
+            asset: self.asset.clone(),
+            amount: self.amount.clone(),
+            to: self.to.clone(),
+            from: self.from.clone(),
+            reported: self.reported.clone(),
+        };
+        asked.check().ok().map(|()| asked)
+    }
 }
 
 /// The public networks Core reads, and how each ties a movement to a segment: each network's finality, reorg rule and
@@ -173,13 +225,24 @@ pub trait PublicRecords {
     /// Where its reader is unreadable now.
     fn status(&self, network: &str, id: &MovementId) -> Result<Status, Unreadable>;
 
-    /// The movement on `network` that the segment run under `transaction` made, by the network's own matching;
-    /// `None` where it ties none to it.
+    /// The movement on `network` that the segment `matching` describes made, matched as [`Matching`] says (`T-031-09`);
+    /// `None` where the network ties none to it, or where `matching` names nothing a reader can match by.
     ///
     /// # Errors
     ///
-    /// Where its reader is unreadable now.
-    fn movement(&self, network: &str, transaction: &Id) -> Result<Option<Moved>, Unreadable>;
+    /// Where its reader is unreadable now, where several movements match equally ([`Unreadable::Ambiguous`]), or where
+    /// the movement tied isn't its network's canonical spelling ([`Unreadable::NotCanonical`]).
+    fn movement(&self, network: &str, matching: &Matching) -> Result<Option<Moved>, Unreadable>;
+
+    /// How `network` spells the route asset `asset` on chain, as the network's listing in force names it (its
+    /// `assets`): what Core asks the network's reader about, and what it holds the movement the reader answers to. `None`
+    /// where the listing names no spelling of it: Core asks the reader nothing of that asset, never a guess at its
+    /// spelling, and grades nothing on the network.
+    ///
+    /// # Errors
+    ///
+    /// Where no listing in force names the network ([`Unreadable::NotListed`]).
+    fn spelling(&self, network: &str, asset: &str) -> Result<Option<Id>, Unreadable>;
 }
 
 /// One public network, as `CMP-EVIDENCE` reads it, through [`PublicRecords`]: its rules, and where each movement the
@@ -205,18 +268,44 @@ impl PublicNetwork for Network {
     }
 }
 
+/// `net`, each movement of the token the network spells `spelled` read as the route's asset `asset`: what a replay of
+/// private nodes' records, which name the route's asset, holds the network's exit to. Any other token's movement is
+/// read under a name no route asset can take (its spelling behind a `~`, which no identifier holds), so it is still
+/// another asset than the route's, even where a route asset's id is itself another token's spelling on the network, as
+/// a Substrate asset number can be (the clean review of #639, finding 5).
+fn in_route_terms(mut net: Network, spelled: &str, asset: &str) -> Network {
+    for status in net.statuses.values_mut() {
+        if let Status::Pending(movement) | Status::Final(movement) = status {
+            movement.asset = if movement.asset == spelled {
+                asset.to_owned()
+            } else {
+                format!("~{}", movement.asset)
+            };
+        }
+    }
+    net
+}
+
+/// The [`Short`] a reader's `why` makes of a read of `network`.
+fn unread(network: &str) -> impl Fn(Unreadable) -> Short + '_ {
+    move |why| Short::ReaderUnreadable {
+        network: network.to_owned(),
+        why,
+    }
+}
+
 /// `name`, as its records stand for the movements `ids`: `None` for a network Core reads no record of.
 fn network_of(
     records: &dyn PublicRecords,
     name: &str,
     ids: &[&MovementId],
 ) -> Result<Option<Network>, Short> {
-    let Some(rules) = records.rules(name).map_err(Short::ReaderUnreadable)? else {
+    let Some(rules) = records.rules(name).map_err(unread(name))? else {
         return Ok(None);
     };
     let mut statuses = BTreeMap::new();
     for id in ids {
-        let status = records.status(name, id).map_err(Short::ReaderUnreadable)?;
+        let status = records.status(name, id).map_err(unread(name))?;
         statuses.insert((*id).clone(), status);
     }
     Ok(Some(Network {
@@ -279,12 +368,42 @@ struct Taker {
     order: String,
     segment: String,
     node: bool,
+    /// The taker closed a final deposit into a private rail on it: it is that segment's alone.
+    rail: bool,
+}
+
+/// A movement the log admitted before one movement evidenced one segment: a final deposit closed on it into a private
+/// rail and another segment of the same order names it too. Core opens on such a log, takes what it holds, and reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedRailClose {
+    /// The order.
+    pub order: String,
+    /// The network.
+    pub network: String,
+    /// The movement's id on it.
+    pub movement: String,
+    /// The segments whose evidence names it.
+    pub segments: Vec<String>,
+}
+
+impl SharedRailClose {
+    /// The line the host writes for it as it reopens.
+    pub fn line(&self) -> String {
+        format!(
+            "rutent-core: ALERT reopened with a movement that closed a final deposit into a private rail and evidences another segment too, admitted before one movement evidenced one segment: order={} network={} movement={} segments={}",
+            self.order,
+            self.network,
+            self.movement,
+            self.segments.join(",")
+        )
+    }
 }
 
 /// Core's record of the evidence it relied on, across orders: every public movement Core checked and which segments
 /// took it, and what each settled segment's grading found. It takes a movement exactly as the log does
 /// (`movement-evidences-one-segment`): a segment of another order never takes one taken, and one of the same order
-/// only as a node's movement in or out. The production assembly keeps it as durably as `Segments` (`F-030`); after a
+/// only as a node's movement in or out, and never the movement a final deposit closed on into a private rail, which is
+/// that segment's alone. The production assembly keeps it as durably as `Segments` (`F-030`); after a
 /// restart [`Closing::recorded`] rebuilds it from the log, which names every movement Core checked.
 #[derive(Debug, Clone, Default)]
 pub struct Closing {
@@ -336,7 +455,14 @@ impl Closing {
             };
             let key = (order.as_str().to_owned(), segment.as_str().to_owned());
             if let Some(m) = &movement {
-                closing.take(m.network.as_str(), m.id.as_str(), &key, m.node.is_some());
+                let rail = closes_into_a_rail(history, m, &order, &segment);
+                closing.take(
+                    m.network.as_str(),
+                    m.id.as_str(),
+                    &key,
+                    m.node.is_some(),
+                    rail,
+                );
             }
             let own = movement.filter(|m| m.node.is_none());
             if !cited.contains(&evidence.as_str().to_owned()) {
@@ -368,6 +494,33 @@ impl Closing {
         closing
     }
 
+    /// The movements this record holds as both a private rail's close and another segment's evidence: none unless the
+    /// log it was rebuilt from admitted one before the rule.
+    pub fn shared_rail_closes(&self) -> Vec<SharedRailClose> {
+        let mut shared = Vec::new();
+        for ((network, movement), takers) in &self.relied {
+            for rail in takers.iter().filter(|t| t.rail) {
+                let mut segments: Vec<String> = takers
+                    .iter()
+                    .filter(|t| t.order == rail.order)
+                    .map(|t| t.segment.clone())
+                    .collect();
+                segments.sort();
+                segments.dedup();
+                let found = SharedRailClose {
+                    order: rail.order.clone(),
+                    network: network.clone(),
+                    movement: movement.clone(),
+                    segments,
+                };
+                if found.segments.len() > 1 && !shared.contains(&found) {
+                    shared.push(found);
+                }
+            }
+        }
+        shared
+    }
+
     /// The raises of a non-final public end's mismatch the log refused, each with its order, segment and why: a refusal
     /// is deterministic and the raise advisory, so the part runs on and the refusal stays readable here
     /// (`T-020-22`).
@@ -383,8 +536,6 @@ impl Closing {
             .map(|t| (t.order.as_str(), t.segment.as_str()))
     }
 
-    /// Whether the segment `key` may take the movement, as its own (`node` false) or as a node's movement in or out:
-    /// no other order took it, and no other segment of its order took it as its own where this one would too.
     /// Whether any segment's evidence relies on the movement `movement` on `network` already: a movement one segment
     /// took is no one else's, a reversal's movement back included (`T-020-60` (6), the review of round 1, L3).
     pub fn relied_on(&self, network: &str, movement: &str) -> bool {
@@ -393,13 +544,16 @@ impl Closing {
             .is_some_and(|takers| !takers.is_empty())
     }
 
-    fn free_for(&self, network: &str, movement: &str, key: &(String, String), node: bool) -> bool {
+    /// Whether the segment `key` may take the movement as its own, or, where `rail`, as the one its final deposit closes
+    /// on into a private rail: no other order took it; for a rail's close, no other segment of its order did either; and
+    /// otherwise each other segment of its order that did took it as a node's movement in or out.
+    fn free_for(&self, network: &str, movement: &str, key: &(String, String), rail: bool) -> bool {
         self.relied
             .get(&(network.to_owned(), movement.to_owned()))
             .is_none_or(|takers| {
-                takers
-                    .iter()
-                    .all(|t| t.order == key.0 && (t.segment == key.1 || t.node || node))
+                takers.iter().all(|t| {
+                    t.order == key.0 && (t.segment == key.1 || (!rail && !t.rail && t.node))
+                })
             })
     }
 
@@ -414,7 +568,14 @@ impl Closing {
             })
     }
 
-    fn take(&mut self, network: &str, movement: &str, key: &(String, String), node: bool) {
+    fn take(
+        &mut self,
+        network: &str,
+        movement: &str,
+        key: &(String, String),
+        node: bool,
+        rail: bool,
+    ) {
         let takers = self
             .relied
             .entry((network.to_owned(), movement.to_owned()))
@@ -423,6 +584,7 @@ impl Closing {
             order: key.0.clone(),
             segment: key.1.clone(),
             node,
+            rail,
         };
         if !takers.contains(&taker) {
             takers.push(taker);
@@ -511,7 +673,7 @@ pub fn admits(catalogue: &Catalogue, operation: &Operation, last: bool) -> Resul
     }
     if !last
         && let NodeRef::Inner(node) = &operation.to.node
-        && catalogue.nodes().holding(node).is_none()
+        && catalogue.holding_in_force(node).is_none()
     {
         return Err(Unadmitted::NoHoldingAccount);
     }
@@ -519,7 +681,7 @@ pub fn admits(catalogue: &Catalogue, operation: &Operation, last: bool) -> Resul
 }
 
 /// The catalogue's key for the tuple `operation` runs through.
-fn tuple_of(operation: &Operation) -> TupleKey {
+pub(crate) fn tuple_of(operation: &Operation) -> TupleKey {
     let category = match operation.kind {
         OperationKind::Withdrawal | OperationKind::Deposit => Category::Reserve,
         OperationKind::Exchange => Category::Exchange,
@@ -639,19 +801,33 @@ impl Grading for Evidenced<'_> {
     fn grade(&mut self, settled: &ToGrade<'_>) -> Graded {
         match self.graded(settled) {
             Ok(graded) => graded,
-            Err(short) => Graded::Waits(short),
+            Err(short) => {
+                // The one place a wait on a network no listing names is seen, whichever read of the segment's evidence
+                // met it (the spelling, the movement, the network's rules and status, the exit's): the operator is told
+                // once, advisory, and the segment goes on waiting (`REQ-CAT-22`, `UnlistedNetwork`).
+                if let Short::ReaderUnreadable {
+                    network,
+                    why: Unreadable::NotListed,
+                } = &short
+                    && let Ok(network) = id(network)
+                {
+                    self.closing.unraised.unlisted(
+                        (settled.order.clone(), settled.segment.clone()),
+                        network,
+                        settled.result.clone(),
+                    );
+                }
+                Graded::Waits(short)
+            }
         }
     }
 
+    fn overdue(&mut self, order: &Id, segment: &Id) {
+        self.closing.unraised.overdue(order, segment);
+    }
+
     fn can_close(&self, deposit: &Operation) -> bool {
-        match &deposit.to.node {
-            // A private rail closes on the public movement into it, which only a deposit from a public node makes.
-            NodeRef::Outer(_) if self.private(&deposit.to.node) => self.public(&deposit.from.node),
-            // A network whose reader is unreadable, or that no listing names, has no public record Core reads now
-            // (`REQ-ORD-33`, `T-020-60`).
-            NodeRef::Outer(outer) => matches!(self.records.rules(&outer.network), Ok(Some(_))),
-            NodeRef::Inner(_) => false,
-        }
+        closes(self.catalogue, &self.records, deposit)
     }
 
     fn recorded(&mut self, settled: &ToGrade<'_>, receipts: &[Receipt]) {
@@ -677,21 +853,27 @@ struct Settlement {
     fee_asset: String,
     billed_separately: Option<bool>,
     pieces: Vec<EvidencePiece>,
+    /// The on-chain transaction at the segment's public end, as its provider reported it (`T-031-09`).
+    public_transaction: Option<PublicTransaction>,
 }
 
 fn settlement_of(bytes: &[u8]) -> Option<Settlement> {
     let result: Statement<ResultBody> = serde_json::from_slice(bytes).ok()?;
-    let (amount_in, fee, pieces) = match result.statement {
+    let (amount_in, fee, pieces, public_transaction) = match result.statement {
         ResultBody::Withdrawal(r) | ResultBody::Deposit(r) => match r.outcome {
-            ReserveMovementOutcome::Succeeded(s) => (s.amount_in, s.fee, s.evidence),
+            ReserveMovementOutcome::Succeeded(s) => {
+                (s.amount_in, s.fee, s.evidence, s.public_transaction)
+            }
             _ => return None,
         },
         ResultBody::Transfer(r) => match r.outcome {
-            TransferOutcome::Succeeded(s) => (s.amount_in, s.fee, s.evidence),
+            TransferOutcome::Succeeded(s) => (s.amount_in, s.fee, s.evidence, s.public_transaction),
             _ => return None,
         },
         ResultBody::Conversion(r) => match r.outcome {
-            ConversionOutcome::Succeeded(s) => (s.amount_in, s.fee, s.evidence),
+            ConversionOutcome::Succeeded(s) => {
+                (s.amount_in, s.fee, s.evidence, s.public_transaction)
+            }
             _ => return None,
         },
         _ => return None,
@@ -702,6 +884,7 @@ fn settlement_of(bytes: &[u8]) -> Option<Settlement> {
         fee_asset: fee.asset,
         billed_separately: fee.billed_separately,
         pieces,
+        public_transaction,
     })
 }
 
@@ -753,6 +936,7 @@ fn public_movement(
         id: id(movement.as_str())?,
         node: node.map(id).transpose()?,
         read_by: read_by.clone(),
+        held: None,
     })
 }
 
@@ -776,23 +960,163 @@ struct Contradicted {
     stated: Option<rutent_contracts::core_internal::PublicFigures>,
 }
 
+/// Whether a part ending in `deposit` could close at all (`REQ-ORD-33`): the one rule the router's snapshot keeps its
+/// deposits by ([`Catalogue::deposit_could_close`]) and the route guard refuses by, so what is quoted is never what the guard
+/// refuses. A deposit into a private rail closes on the public movement into it, which only a deposit from a public node
+/// makes; a deposit to a network closes on that network's public record, which Core reads only where its reader is listed
+/// and readable (`records`, the readers' state the guard runs against). An inner node is no destination.
+pub(crate) fn closes(
+    catalogue: &Catalogue,
+    records: &dyn PublicRecords,
+    deposit: &Operation,
+) -> bool {
+    let (from, to) = (
+        rutent_prov::catalogue::Endpoint::from(&deposit.from.node),
+        rutent_prov::catalogue::Endpoint::from(&deposit.to.node),
+    );
+    if !catalogue.deposit_could_close(&from, &to) {
+        return false;
+    }
+    match &deposit.to.node {
+        NodeRef::Outer(outer) if !is_private(catalogue, &deposit.to.node) => {
+            matches!(records.rules(&outer.network), Ok(Some(_)))
+        }
+        NodeRef::Outer(_) => true,
+        NodeRef::Inner(_) => false,
+    }
+}
+
+/// Whether `node` is declared private by its publisher (`REQ-ORD-33`, `REQ-CAT-22`): the catalogue's own test, the one
+/// [`Catalogue::deposit_could_close`] is built on.
+fn is_private(catalogue: &Catalogue, node: &NodeRef) -> bool {
+    catalogue.is_private_node(node_name(node))
+}
+
+/// Whether `node` is public (the catalogue's own test, [`Catalogue::is_public_end`]).
+fn is_public(catalogue: &Catalogue, node: &NodeRef) -> bool {
+    catalogue.is_public_end(&rutent_prov::catalogue::Endpoint::from(node))
+}
+
 impl Evidenced<'_> {
     /// Whether `node` is declared private by its publisher: an inner node, or a rail with no public record of its
     /// own (`REQ-ORD-33`, `REQ-CAT-22`).
     fn private(&self, node: &NodeRef) -> bool {
-        self.catalogue
-            .publishers()
-            .publisher_of_node(node_name(node))
-            .is_some()
+        is_private(self.catalogue, node)
     }
 
     /// Whether `node` is public: an outer node no publisher declares private, or an inner node on the operator's
     /// public list.
     fn public(&self, node: &NodeRef) -> bool {
-        match node {
-            NodeRef::Outer(outer) => !self.private(node) && !outer.network.is_empty(),
-            NodeRef::Inner(id) => self.catalogue.nodes().is_public(id),
+        is_public(self.catalogue, node)
+    }
+
+    /// The holder of the inner node a segment paid into, where Core itself compared the tied movement's own destination
+    /// with the node's registered address, both in canonical form, and they are equal (`REQ-CAT-23`, F1). `None` for
+    /// a node with no registered account, a publisher's, no movement tied, or a destination that is another address.
+    fn held_at(
+        &self,
+        node: &NodeRef,
+        tied_to: Option<&str>,
+    ) -> Result<Option<rutent_contracts::core_internal::HeldAt>, Short> {
+        use rutent_contracts::core_internal::{HeldAt, Holder, RegisterText};
+        use rutent_prov::catalogue::{HoldingSource, canonical_address};
+        let NodeRef::Inner(node) = node else {
+            return Ok(None);
+        };
+        let Some(account) = self.catalogue.holding_in_force(node) else {
+            return Ok(None);
+        };
+        let (Some(registered), Some(tied)) = (account.address.as_deref(), tied_to) else {
+            return Ok(None);
+        };
+        let registered = canonical_address(registered);
+        if canonical_address(tied) != registered {
+            return Ok(None);
         }
+        let holder = match &account.source {
+            HoldingSource::Operator => Holder::Operator {
+                reference: RegisterText::new(account.reference.clone()).ok_or(Short::Unreadable)?,
+            },
+            HoldingSource::Reserve {
+                owner, publisher, ..
+            } => Holder::Reserve {
+                owner: id(owner)?,
+                publisher: id(publisher)?,
+            },
+            HoldingSource::Publisher(_) => return Ok(None),
+        };
+        Ok(Some(HeldAt {
+            node: id(node)?,
+            address: RegisterText::new(registered).ok_or(Short::Unreadable)?,
+            holder,
+        }))
+    }
+
+    /// What the segment's movement at its public end `side` is matched by (`T-031-09`): the asset, as the network's
+    /// listing spells it ([`PublicRecords::spelling`]), and the amount Core holds it to, the addresses there it knows, and the transaction its provider reported. Value leaving onto the
+    /// public node (`leaves`) reaches the route's destination at a part's final deposit (`to_destination`), or the
+    /// node's holding account; value taken from one leaves its holding account. Only an inner node has one: value from
+    /// an outside node leaves a customer's account, and Core names no address for it.
+    fn matching(
+        &self,
+        settled: &ToGrade<'_>,
+        settlement: &Settlement,
+        (side, leaves, to_destination): (&rutent_contracts::router_api::Endpoint, bool, bool),
+    ) -> Result<Matching, Short> {
+        // A holding account is an inner node's, the operator's (`REQ-CAT-23`): an outside node, though it may share its
+        // network's name with a public node, is a customer's account, whose address Core doesn't know (the row review
+        // of #379, M1).
+        let holding = || match &side.node {
+            NodeRef::Inner(node) => self
+                .catalogue
+                .holding_in_force(node)
+                .and_then(|account| account.address.as_deref())
+                .and_then(Id::new),
+            NodeRef::Outer(_) => None,
+        };
+        let (asset, amount) = if to_destination {
+            (settled.end.to_asset.id.as_str(), settled.arrives)
+        } else if leaves {
+            (side.asset.id.as_str(), settled.arrives)
+        } else {
+            (side.asset.id.as_str(), settlement.amount_in.as_str())
+        };
+        // The reader is asked about the asset as the network spells it, as the network's listing in force names it:
+        // the route's asset id is Core's own name for it, which no reader matches a token by. A listing that spells
+        // no such asset grades nothing here, never a guess and never a provider's word for the token. The route's asset
+        // id is held to an identifier first, as before the spelling: a malformed one is unreadable, never looked up and
+        // never written into an operator's line ([`Short::NoSpelling`]).
+        let asset = id(asset)?;
+        let network = node_name(&side.node);
+        let asset = match self.records.spelling(network, asset.as_str()) {
+            Ok(Some(spelled)) => spelled,
+            Ok(None) => {
+                return Err(Short::NoSpelling {
+                    network: network.to_owned(),
+                    asset: asset.as_str().to_owned(),
+                });
+            }
+            Err(why) => {
+                return Err(Short::ReaderUnreadable {
+                    network: network.to_owned(),
+                    why,
+                });
+            }
+        };
+        Ok(Matching {
+            transaction: settled.transaction.clone(),
+            asset,
+            amount: Amount::new(amount.to_owned()).ok_or(Short::Unreadable)?,
+            to: if to_destination {
+                Id::new(settled.end.destination.account.as_str())
+            } else if leaves {
+                holding()
+            } else {
+                None
+            },
+            from: if leaves { None } else { holding() },
+            reported: settlement.public_transaction.clone(),
+        })
     }
 
     fn graded(&mut self, settled: &ToGrade<'_>) -> Result<Graded, Short> {
@@ -821,14 +1145,54 @@ impl Evidenced<'_> {
         let to_destination = last && !into_private_rail;
         let mut why = None;
         let mut movement: Option<Checked> = None;
+        // Where the tied movement itself went, as the network records it: the one thing the node's holder is compared by
+        // (F1). Never the question's `to`, and never what the reader echoes of it.
+        let mut tied_to: Option<String> = None;
         // What a non-final segment's public record contradicts of what its provider said (`T-020-22`).
         let mut contradicted: Option<Contradicted> = None;
         if let Some(side) = side {
             let network = node_name(&side.node).to_owned();
-            let moved = self
-                .records
-                .movement(&network, settled.transaction)
-                .map_err(Short::ReaderUnreadable)?;
+            let matching = self.matching(settled, &settlement, (side, leaves, to_destination))?;
+            // A final deposit into a private rail closes only on a transfer from the source node's holding account:
+            // with none in force Core knows no sender, asks no question and closes on nothing.
+            if into_private_rail && matching.from.is_none() {
+                // What an earlier read held is for a transfer from an account no longer in force: one reason is told.
+                self.closing
+                    .unraised
+                    .release(settled.order, settled.segment);
+                self.closing.unraised.rail(
+                    (settled.order.clone(), settled.segment.clone()),
+                    id(&network)?,
+                    RailNotTied::NoSourceAccount,
+                    settled.result.clone(),
+                );
+                return Err(Short::NoSourceAccount);
+            }
+            let moved = match self.records.movement(&network, &matching) {
+                Ok(moved) => moved,
+                Err(Unreadable::Ambiguous(candidates)) => {
+                    // Only this segment waits, and the operator is told once (`T-031-09` (7)).
+                    self.closing
+                        .unraised
+                        .release(settled.order, settled.segment);
+                    self.closing.unraised.ambiguous(
+                        (settled.order.clone(), settled.segment.clone()),
+                        id(&network)?,
+                        candidates.clone(),
+                        settled.result.clone(),
+                    );
+                    return Err(Short::ReaderUnreadable {
+                        network: network.clone(),
+                        why: Unreadable::Ambiguous(candidates),
+                    });
+                }
+                Err(why) => {
+                    return Err(Short::ReaderUnreadable {
+                        network: network.clone(),
+                        why,
+                    });
+                }
+            };
             let ids: Vec<&MovementId> = moved.iter().map(|m| &m.id).collect();
             match (network_of(&self.records, &network, &ids)?, moved) {
                 (Some(net), Some(moved)) => {
@@ -839,11 +1203,9 @@ impl Evidenced<'_> {
                         } else {
                             moved.destination.clone()
                         },
-                        asset: if to_destination {
-                            settled.end.to_asset.id.clone()
-                        } else {
-                            side.asset.id.clone()
-                        },
+                        // The asset as the network spells it, as the reader was asked about it: what the movement
+                        // the reader answers names.
+                        asset: matching.asset.as_str().to_owned(),
                         // What the network moved at this end: onto a public node, what arrives by the segment, its
                         // charge staying with the reserve; from one, what entered, the charge included.
                         amount: if leaves {
@@ -872,6 +1234,7 @@ impl Evidenced<'_> {
                     }
                     let check = public_record_check(&net, &moved.id, &expected);
                     if check.movement().is_some() {
+                        tied_to = Some(moved.destination.clone());
                         movement = Some((network, moved.id, check, moved.read_by));
                     }
                 }
@@ -887,6 +1250,32 @@ impl Evidenced<'_> {
         });
         if shared {
             movement = None;
+            tied_to = None;
+        }
+        // No transfer of the asset and exact amount from the source account read in the reported transaction. An EVM
+        // reader answers the same of a transaction it has not read yet, so nothing is raised now: it is held, and the
+        // operator is told once the stuck watch finds the segment past its time. Several are the reader's ambiguous
+        // answer, raised above.
+        if into_private_rail && let Some(side) = side {
+            let unmatched = movement.is_none()
+                && !shared
+                && matches!(
+                    why,
+                    Some(
+                        Unmatched::UnknownMovement | Unmatched::WrongAsset | Unmatched::WrongAmount
+                    )
+                );
+            if unmatched {
+                self.closing.unraised.hold(
+                    (settled.order.clone(), settled.segment.clone()),
+                    id(node_name(&side.node))?,
+                    settled.result.clone(),
+                );
+            } else {
+                self.closing
+                    .unraised
+                    .release(settled.order, settled.segment);
+            }
         }
 
         // The pieces, graded: a claim of grade 1 or 2 is backed only by the check of this movement, on the piece
@@ -1022,10 +1411,17 @@ impl Evidenced<'_> {
         } else {
             // Every movement Core checked is named, whatever the grade, so the log holds what Core took; a public
             // record is the network's, anything else its provider's.
-            let named = movement
+            let mut named = movement
                 .as_ref()
                 .map(|(network, id_, _, by)| public_movement(network, id_, None, by))
                 .transpose()?;
+            // A public record tied to this segment alone, into a held public node, keeps what Core compared: the node,
+            // the address, and whose account it is (F1). Anything less keeps nothing.
+            if relies && let Some(named) = named.as_mut() {
+                named.held = self
+                    .held_at(&operation.to.node, tied_to.as_deref())?
+                    .map(Box::new);
+            }
             let whose = match (&movement, relies) {
                 (Some((network, _, _, _)), true) => id(network)?,
                 _ => settled.provider.clone(),
@@ -1187,11 +1583,16 @@ impl Evidenced<'_> {
 
         // What it took, kept only now that it settles: every movement its records name, as the log takes them.
         if let Some((network, movement, _, _)) = &movement {
-            self.closing
-                .take(network, movement.as_str(), &key, into_private_rail);
+            self.closing.take(
+                network,
+                movement.as_str(),
+                &key,
+                into_private_rail,
+                into_private_rail,
+            );
         }
         for (network, movement, inner) in &node_takes {
-            self.closing.take(network, movement, inner, true);
+            self.closing.take(network, movement, inner, true, false);
         }
         if let Some((figures, index)) = mismatch {
             self.closing.unraised.expect(
@@ -1437,10 +1838,23 @@ impl Evidenced<'_> {
                 _ => silent.push(id(node)?),
             }
         }
+        // The value leaves the private nodes onto `operation.to`'s network, matched as grading matches a movement there
+        // (`T-031-09`).
+        let settlement = settlement_of(settled.bytes).ok_or(Short::Unreadable)?;
+        let into_private_rail = is_final_deposit(settled) && self.private(&operation.to.node);
+        let matching = self.matching(
+            settled,
+            &settlement,
+            (
+                &operation.to,
+                true,
+                is_final_deposit(settled) && !into_private_rail,
+            ),
+        )?;
         let moved = self
             .records
-            .movement(&network, settled.transaction)
-            .map_err(Short::ReaderUnreadable)?;
+            .movement(&network, &matching)
+            .map_err(unread(&network))?;
         let exit_movement = match (movement, &moved) {
             (Some((n, id_, _, by)), _) => Some(public_movement(n, id_, None, by)?),
             (None, Some(moved)) => {
@@ -1457,6 +1871,15 @@ impl Evidenced<'_> {
             let ids: Vec<&MovementId> = exit_id.into_iter().collect();
             match (network_of(&self.records, &network, &ids)?, moved) {
                 (Some(net), Some(moved)) => {
+                    // The private nodes' records name the route's asset, as the stated outcome does; the network's
+                    // movement names the token as the network spells it, the spelling the reader was asked about. The
+                    // replay reads the network's movement of that one token as the route's asset, so it holds the exit
+                    // to the records in one naming, and a movement of any other token still mismatches.
+                    let net = in_route_terms(
+                        net,
+                        matching.asset.as_str(),
+                        operation.to.asset.id.as_str(),
+                    );
                     let exit = PublicExit {
                         movement: movement.map_or(moved.id, |(_, id, _, _)| id.clone()),
                         network: network.clone(),

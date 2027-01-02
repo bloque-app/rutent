@@ -76,6 +76,7 @@ fn reaches(edges: &Edges, krate: &str) -> BTreeSet<String> {
 
 const CORE: [&str; 3] = ["rutent-core-orch", "rutent-core-authz", "rutent-core-audit"];
 const SCENARIOS: &str = "rutent-scenarios";
+const CORE_HOST: &str = rutent_boundary_check::CORE_HOST;
 
 /// The manifest check reads the same graph cargo does, edge for edge.
 // verifies: DEC-2
@@ -90,8 +91,9 @@ fn the_manifest_graph_is_the_graph_cargo_resolves() {
 }
 
 /// `CMP-CORE-AUDIT` builds the log, and with it both its handles; `CMP-CORE-AUTHZ` holds policy's. No part of Core,
-/// nor anything but the assembly, reaches either crate, directly or through another, so the assembly alone hands
-/// out the handles, and policy's only to the policy engine.
+/// nor anything but the two assemblies, the scenarios' and production's core host (`T-030-01`), reaches either crate,
+/// directly or through another, so an assembly alone hands out the handles, and policy's only to the policy engine.
+/// Neither assembly reaches the other, and nothing reaches either.
 // verifies: DEC-2, REQ-AUZ-1
 #[test]
 fn only_the_assembly_reaches_the_log_and_the_policy_engine() {
@@ -107,12 +109,75 @@ fn only_the_assembly_reaches_the_log_and_the_policy_engine() {
             .keys()
             .filter(|k| reaches(&edges, k).contains(minted))
             .collect();
-        assert_eq!(reaching, vec![SCENARIOS], "the crates that reach {minted}");
+        assert_eq!(
+            reaching,
+            vec![CORE_HOST, SCENARIOS],
+            "the crates that reach {minted}"
+        );
+    }
+    for assembly in [SCENARIOS, CORE_HOST] {
+        assert!(
+            edges.keys().all(|k| !reaches(&edges, k).contains(assembly)),
+            "nothing reaches {assembly}"
+        );
+    }
+}
+
+/// The production assembly's build, as cargo resolves it for the core host alone (`cargo tree -p rutent-core-host`,
+/// its normal and build edges): no test-only crate of ours is in it, and no crate of ours in it has a test-only
+/// feature on (`T-030-01`, `REQ-OPS-4`). The manifest check holds the spellings; this holds what cargo builds. A build
+/// of the whole workspace unifies the scenario assembly's features into the same libraries, so the release binary is
+/// built from its own package alone.
+// verifies: REQ-OPS-4, DEC-2
+#[test]
+fn core_hosts_build_as_cargo_resolves_it_holds_nothing_test_only() {
+    let out = Command::new(std::env::var_os("CARGO").unwrap_or("cargo".into()))
+        .args([
+            "tree",
+            "--locked",
+            "-p",
+            CORE_HOST,
+            "--edges",
+            "normal,build",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}|{f}",
+            "--manifest-path",
+        ])
+        .arg(root().join("Cargo.toml"))
+        .output()
+        .expect("cargo runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let tree = String::from_utf8(out.stdout).expect("cargo tree is text");
+    let mut ours = BTreeSet::new();
+    for line in tree.lines() {
+        let (package, features) = line.split_once('|').unwrap_or((line, ""));
+        // A package cargo printed before is marked ` (*)`, after its features.
+        let features = features.trim_end_matches(" (*)");
+        let name = package.split_whitespace().next().unwrap_or_default();
+        if !name.starts_with("rutent-") {
+            continue;
+        }
+        ours.insert(name.to_owned());
+        assert!(
+            !rutent_boundary_check::is_test_only_crate(name),
+            "{name} is in the core host's build"
+        );
+        for (krate, feature) in rutent_boundary_check::PRODUCTION_TEST_ONLY_FEATURES {
+            assert!(
+                !(name == krate && features.split(',').any(|f| f == feature)),
+                "{krate}/{feature} is on in the core host's build"
+            );
+        }
     }
     assert!(
-        edges
-            .keys()
-            .all(|k| !reaches(&edges, k).contains(SCENARIOS))
+        ours.contains(CORE_HOST) && ours.contains("rutent-core-orch"),
+        "{tree}"
     );
 }
 

@@ -87,4 +87,9 @@ pub enum PlatformRefusal {
     /// read as nothing having happened, and the operation is not asked again as if it had not run: what became of it
     /// is read from its outbound and cross-module call records (`REQ-ORD-1`, `REQ-MDL-8`, `REQ-MDL-21`).
     OutcomeUnknown,
+    /// The operation isn't the one its effect permits: its action names another provider, kind or transaction than
+    /// the operation carries. Nothing was sent, and the platform was never asked: whoever handed it over made a
+    /// mistake, which is a bug in the caller and not the provider's. Asking again under the same effect changes
+    /// nothing (`INV-7`, `REQ-AUZ-1`).
+    NotPermitted,
 }

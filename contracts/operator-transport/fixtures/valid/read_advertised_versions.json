@@ -1,0 +1,6 @@
+{
+  "call": "read_advertised_versions",
+  "body": {
+    "role": "operator"
+  }
+}

@@ -604,6 +604,7 @@ pub fn unplant_crashes(core: &mut Core) {
     core.disk.unplant();
     core.faults.crash_before_effect = None;
     core.faults.crash_after_effect = None;
+    core.faults.crash_before_begin = None;
 }
 
 /// Plants `fault` in `core`: what a [`Step::Plant`] does, for a test that drives Core's own calls and plants the

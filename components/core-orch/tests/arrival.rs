@@ -1671,11 +1671,21 @@ fn automatic_deposit_filing_ends_or_waits_as_its_destination_reserve_and_policy_
     );
     assert_eq!(providers.asked(), 0);
     assert!(env.policy.asked.is_empty());
+    // The money has arrived, so the assembly is told that it waits: the reserve, and the arrival's receipt.
+    assert_eq!(
+        env.register.money_waiting,
+        vec![(RESERVE.to_owned(), one.arrival.clone())]
+    );
     env.register
         .answers
         .insert(ADDRESS.into(), Resolution::Owner(customer().party));
     let again = file(&mut env, &mut providers, &mut arrivals, &one).unwrap();
     assert!(matches!(&again, Filed::Started { .. }), "{again:?}");
+    assert_eq!(
+        env.register.money_waiting.len(),
+        1,
+        "a filing that starts tells no one"
+    );
     assert_admitted(&env);
 
     // The reserve says the funds aren't there: ended, never routed.

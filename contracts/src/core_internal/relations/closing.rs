@@ -31,6 +31,21 @@ fn final_deposit(order: &str, segment: &str, history: &History) -> bool {
     })
 }
 
+/// Whether `movement`, named by evidence of `segment` of `order`, is the movement a part's final deposit closes on into
+/// a private rail: the segment is its part's final deposit and the movement names its destination's network as the rail
+/// (`node`). Such a movement evidences that segment alone (`REQ-ORD-38`).
+pub fn closes_into_a_rail(
+    history: &History,
+    movement: &PublicMovement,
+    order: &Id,
+    segment: &Id,
+) -> bool {
+    movement.node.as_ref().is_some_and(|node| {
+        final_deposit(order.as_str(), segment.as_str(), history)
+            && authorised_network(order, segment, history) == Some(node.as_str())
+    })
+}
+
 /// The network of the destination the `move_value` effect for `segment` of `order` names: where its route ends, as
 /// policy held it against the authorisation (`move-rests-on-its-authorisation`).
 fn authorised_network<'a>(order: &Id, segment: &Id, history: &'a History) -> Option<&'a str> {
@@ -80,8 +95,24 @@ fn relied_on(entry: &VerifiedEntry) -> Option<(&PublicMovement, &Id, &Id)> {
     }
 }
 
+/// The plan segments a route entry of `order` holds: a `route_chosen`'s, a `route_recalculated`'s or a
+/// `destination_changed`'s.
+fn planned<'a>(entry: &'a VerifiedEntry, order: &Id) -> Vec<&'a crate::state_machine::SegmentPlan> {
+    let Some(i) = input(entry).filter(|i| i.subject.order.as_str() == order.as_str()) else {
+        return Vec::new();
+    };
+    match &i.observed {
+        Observed::RouteChosen { parts, .. } => {
+            parts.iter().flat_map(|p| p.segments.iter()).collect()
+        }
+        Observed::RouteRecalculated { segments, .. }
+        | Observed::DestinationChanged { segments, .. } => segments.iter().collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// The rows, in the order the engine reads them. `contracts/core-internal/README.md` lists them with the rest.
-pub static CLOSING_RELATIONS: [Relation; 5] = [
+pub static CLOSING_RELATIONS: [Relation; 6] = [
     Relation {
         name: "final-deposit-closes-on-a-public-record",
         spec: &["REQ-ORD-33", "REQ-ORD-39"],
@@ -150,19 +181,25 @@ pub static CLOSING_RELATIONS: [Relation; 5] = [
         refusal: "one public movement evidences one segment of one order: another relied on it already",
         fields: &[],
         cites: |e, _| relied_on(e).map_or_else(none, |_| by_fields(0)),
-        answers: |e, _, t, _| {
+        answers: |e, _, t, h| {
             let (Some((movement, order, segment)), Some((other, o, s))) =
                 (relied_on(e), verified(t).and_then(relied_on))
             else {
                 return Match::NotTarget;
             };
+            if other.network != movement.network || other.id != movement.id {
+                return judge(false, &[]);
+            }
             // A node's movements in and out evidence each segment inside it, of its one order (`REQ-ORD-33`): only
-            // another order, or another segment where neither names the node, relies on it a second time.
+            // another order, or another segment where neither names the node, relies on it a second time. The movement
+            // a final deposit closes on into a private rail is no node's to share: it is that segment's alone.
             let node_level = other.node.is_some() || movement.node.is_some();
             judge(
-                other.network == movement.network
-                    && other.id == movement.id
-                    && (o != order || (s != segment && !node_level)),
+                o != order
+                    || (s != segment
+                        && (!node_level
+                            || closes_into_a_rail(h, movement, order, segment)
+                            || closes_into_a_rail(h, other, o, s))),
                 &[],
             )
         },
@@ -339,6 +376,43 @@ pub static CLOSING_RELATIONS: [Relation; 5] = [
                 ],
             ),
             _ => Match::NotTarget,
+        },
+    },
+    Relation {
+        name: "held-at-names-the-segments-node",
+        spec: &["REQ-CAT-23", "REQ-ORD-33"],
+        quantifier: Quantifier::Exists,
+        refusal: "what a movement shows an into-segment paid (`held`) rests on that segment's plan: a route of its order names the segment",
+        fields: &[(
+            "node",
+            "`held` names the inner node the segment's plan goes into: the plan's `to`, never another node",
+        )],
+        // The register isn't in the log, so the comparison with it is Core's own word; the log holds what it can: the
+        // node the comparison names is the node the segment goes into.
+        cites: |e, _| match relied_on(e) {
+            Some((movement, _, _)) if movement.held.is_some() => by_fields(0),
+            _ => none(),
+        },
+        answers: |e, _, t, _| {
+            let (Some((movement, order, segment)), Some(target)) = (relied_on(e), verified(t))
+            else {
+                return Match::NotTarget;
+            };
+            let Some(held) = movement.held.as_ref() else {
+                return Match::NotTarget;
+            };
+            let Some(plan) = planned(target, order)
+                .into_iter()
+                .find(|p| p.segment_id.as_str() == segment.as_str())
+            else {
+                return Match::NotTarget;
+            };
+            judge(
+                true,
+                &[
+                    matches!(&plan.to.node, crate::state_machine::NodeRef::Inner(n) if n.as_str() == held.node.as_str()),
+                ],
+            )
         },
     },
 ];

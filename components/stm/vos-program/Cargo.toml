@@ -35,6 +35,8 @@ probe-machine = ["dep:rutent-probe"]
 rutent-contracts = { path = "../../../contracts", default-features = false }
 rutent-probe = { package = "rutent-probe-nostd", path = "probe-nostd", optional = true }
 rutent-stm = { path = "..", default-features = false }
+# BLAKE2b-256, for the input digests and the cold store's rows (T-030-06): already in this lock, through vos-sdk.
+blake2 = { version = "0.10.6", default-features = false }
 serde = { version = "1.0.229", default-features = false, features = ["alloc"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["alloc"] }
 # VOS at vos-core 5c78975, pinned by SHA (DEC-26). `sources` names where each source is fetched from.

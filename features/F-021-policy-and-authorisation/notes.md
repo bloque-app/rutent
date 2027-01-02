@@ -35,7 +35,7 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
   `T-021-04`'s fixed rule, and until then the log refuses the effect (`move-rests-on-its-authorisation`).
 - **`AC-17` against `REQ-AUZ-5`.** `AC-17` says an unreachable verifier gives a refusal; `REQ-AUZ-5` and
   core-internal's README make it not known, never a refusal and never a permit. The engine answers not known, and
-  nothing moves either way. Pending on the owner's form as `spec-ac17-not-known`, default "not known"; the test
+  nothing moves either way. Pending awaiting the owner's ruling as `spec-ac17-not-known`, default "not known"; the test
   keeps its `AC-17` tag. Unless the owner amends `AC-17`, `T-024-07`'s scenario test "unreachable verifier gives a
   refusal and nothing moves" (`PLAN.md` §4.4) contradicts the engine: the engine gives not known, so that test, as
   named, expects a refusal it won't get.
@@ -136,7 +136,7 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
   own part of an order, `REQ-AUD-5`), and a checker reads one by a permission over it. Every other read rests on a
   permission. A permission is granted only to a regulator or a checker (core-internal's `PermissionChange`), and held
   to the reader's party, so the operator reads the trail only where its party holds such a grant. Whether the
-  operator may read the trail with no permission is on the owner's form, default no.
+  operator may read the trail with no permission is for the owner's ruling, default no.
 - **A read naming a permission is held to the register.** The permission was granted, through `grant_permission`,
   to the reader's party over a scope that covers the read, and isn't revoked: the log's rows
   `permitted-read-rests-on-its-grant` and `permitted-read-is-not-revoked`, held by policy first. That rule reads what
@@ -239,7 +239,7 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
   permitted decision for that change. The platform still takes any `by`: `T-020-08` must pass it the permitting
   decision's caller, so the platform's records name the same actor as the log's.
 - **Left as they are.** `roll_back` ends a staging and keeps the version in force (ADR-0014); no row names it a
-  permission, so it stays in `CARRIES_OUT_NOTHING`, an item for the owner's form beside promotion. `admit` starts
+  permission, so it stays in `CARRIES_OUT_NOTHING`, a question for the owner's ruling beside promotion. `admit` starts
   only a release that needs no fresh acceptance (`REQ-MDL-3`'s automated acceptance); a widened one waits for
   `accept`, which is decided. Its reason in the scan said "before acceptance", which was inaccurate, and now says so.
   Whether an automated acceptance should itself be a decision is the same item.
@@ -295,10 +295,10 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
   extend the read before it, and one that lacks the engine's own last permitted append, keeping the register it read
   last. What it can't detect is the trait's doc: a first read, or one frozen after the engine's last append, that is
   of another log or misses another engine's appends, passes both checks, and that the read is the very log the handle
-  appends to, whole and current, is the assembly's word. The coordinator's default, on the owner's form: the register
+  appends to, whole and current, is the assembly's word. The coordinator's default, for the owner's ruling: the register
   rebuilt from the log's permitted `authorise` entries, and an engine that can't read refusing. This row reads it
   before every call rather than once when the engine opens, since one rebuild leaves two engines over one log apart.
-  This row's own defaults, reversible and not on the form: the read is a core-authz trait over the log's own
+  This row's own defaults, reversible and not open for the owner's ruling: the read is a core-authz trait over the log's own
   `entries()` (core-audit's `AuditLog` has it, so nothing was added there), not a read on core-internal's
   `PolicyLog`, which is the contract author's to add if wanted; and the whole log is read each time, O(n) in its
   entries, with no index kept across reads, since a v0 log is small.
@@ -827,7 +827,7 @@ Branch `f-021/t-021-04b-per-part`, from `m3` at `8cac73f`, with core-internal's 
   transaction fresh (`stuck-resolution-transaction-is-its-own`) and the effect under it. A hand-on
   (`resolution: hand_on`) and a delivery are decided and moved on the same two permissions. Reversible.
 - **One accountable actor: "reaches", never "meets"** (the coordinator's ruling on the review of `fa19450`,
-  reversible, on the owner's form). Two actors count as one where they share a login, share a party, or either's
+  reversible, for the owner's ruling). Two actors count as one where they share a login, share a party, or either's
   `ActsFor` chain reaches the other's party (`Source::Reaches { from, to }`). Two whose chains only meet at a party
   both reach, two desks of the operator, are distinct: ADR-0011's separate staff within one party. One rule
   (`Engine::one_actor`) holds the decider against the mover and the reporter against the confirmer. The same reading
@@ -1012,7 +1012,7 @@ Branch `f-021/t-021-04b-per-part`, from `m3` at `8cac73f`, with core-internal's 
 ### T-021-06, the review of `fa19450`
 
 The reviewer confirmed each security finding with a probe; findings 1 and 2 blocked. The coordinator ruled on each
-(reversible defaults, on the owner's form), and m3 at `066b2a7` (`T-021-04b`) was merged in the same round, cleanly.
+(reversible defaults, for the owner's ruling), and m3 at `066b2a7` (`T-021-04b`) was merged in the same round, cleanly.
 The rules and the tests above describe the code after this round.
 
 | # | Finding | Answer | Test |
@@ -1091,7 +1091,7 @@ The rules and the tests above describe the code after this round.
 ### T-021-06, round 2 of the review
 
 All four round-1 probes were refused; the coordinator refined the ruling, and these are its points as built
-(reversible defaults, on the owner's form). The tests were written first this round and seen red against the round-1
+(reversible defaults, for the owner's ruling). The tests were written first this round and seen red against the round-1
 rules: the three probes' tests failed (`one actor attempting both ...`, `neither the customer ...`,
 `confirmer whose chain reaches ...`) and the assembly's source test (Core's party), before any rule changed.
 
@@ -1660,7 +1660,7 @@ path: it waits for the owner's click at the release into `main`.
   - The override needs both permissions (fix round 1, the reviewer's finding: the contract exempts an erasure from the
     citation check wherever its permitting decision sets `overrides_citations`, cited or not, so an override permission
     that stood alone would erase any kept statement without the erase permission, the stronger permission under a
-    weaker name). This is the owner's form default for `override-permission-shape`, "Both permissions". The round-0
+    weaker name). This is the recommended default for `override-permission-shape`, "Both permissions". The round-0
     reading, two independent permissions, is withdrawn.
   - It is an operator's login alone, never carried onward by Core's actors.
   - Policy doesn't read whether the statement is cited: whether anything rests on it is the log's and the store's.
@@ -1809,7 +1809,7 @@ party-wide, and policy is stricter than the log.
   but `op-login-2` the operator's; the engine's call table says the grant fixture's grantee isn't; `parties/tests.rs`'
   register says `examiner-3` isn't. The roles tests' register already followed chains.
 - **Defaults, reversible, each failing closed.** A read by a permission matches the grantee's login as well as its role
-  (the reviewer left the login to the owner's form; holding it is the stricter reading, and a party with several
+  (the reviewer left the login to the owner's rulings; holding it is the stricter reading, and a party with several
   regulator logins needs a grant per login). A grantee whose login the register can't place is a missing input, so a
   refusal.
 - **Red first.** Each of the three tests failed on its assertion before the fix: `fr-bot` `Allowed`, the operator's
@@ -2021,7 +2021,7 @@ untouched. No `Source` is added, so no test kit or assembly needs a new answer.
   run on a fresh world, and the later decisions name transactions of their own. And policy, not the log, refused the
   `world--sdh` hand-on as `missing_input`: the test's register kept no evidence under its digest (`31`x32), now kept
   about `ord-1`.
-- **The conflict this rule opened: a hand-on through a node's holding account** (closed in round 2, below, by (a)). The owner's form
+- **The conflict this rule opened: a hand-on through a node's holding account** (closed in round 2, below, by (a)). The owner's rulings
   choice `hand-on-wallet-holder` (`T-020-33`) has a hand-on's `by` name the holding account of the public inner node
   the value rests at: the operator's plain wallet, which runs no segment and is no origin reserve and no arrival's
   reserve. The value lands there by `Holdings::land`, through the platform, and the log records nothing of it. Probed

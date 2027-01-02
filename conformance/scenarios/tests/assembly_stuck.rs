@@ -371,3 +371,287 @@ fn stuck_command_is_a_core_entry_point() {
     assert_eq!(core.operations_received(RESERVE), handled + 1);
     assert!(!core.is_stuck(&order, &part));
 }
+
+/// A stuck order whose move the reserve refused finally: the move's outcome is unknown and the part stays held. Alice
+/// decided, bob moved; erin holds the right to confirm and is of neither desk.
+struct Unknown {
+    core: Core,
+    order: rutent_contracts::router_api::Id,
+    part: rutent_contracts::router_api::Id,
+    carries_out: Decided,
+    bob: Actor,
+    erin: Actor,
+}
+
+fn unknown_move() -> Unknown {
+    let (mut core, orders) = Scenario::new(
+        "a stuck order, its move unknown",
+        "AC-6",
+        Given::one_reserve(Staged::AtOnce),
+    )
+    .when(Step::Order {
+        request: "req-1".to_owned(),
+        amount: AMOUNT.to_owned(),
+    })
+    .core(1, &mut Reference);
+    let order = orders[0].clone();
+    let part = core.first_part(&order).expect("a started order");
+    core.faults.refuse_begin = Some(1);
+    core.ran_on_tick(&order).expect("the order runs");
+    stuck_on_ticks(&mut core, &order, &part);
+    let alice = staff(&core, "desk-a", "alice");
+    let bob = staff(&core, "desk-b", "bob");
+    let erin = staff(&core, "desk-e", "erin");
+    {
+        let mut registers = core.registers();
+        registers.permit(&alice, Permission::DecideStuck);
+        registers.permit(&bob, Permission::MoveStuck);
+        registers.permit(&erin, Permission::ConfirmOutcome);
+    }
+    let resolution = Resolution::Deliver {
+        by: id(RESERVE),
+        to: destination(&core),
+        asset: Denomination {
+            id: "COP".into(),
+            decimals: 2,
+        },
+        amount: PositiveAmount::new(AMOUNT).unwrap(),
+    };
+    let evidence = evidence_about(&core, &order);
+    let decision = core
+        .decide_stuck_in_core(&order, &alice, &resolution, &evidence)
+        .expect("asked");
+    assert_eq!(decision.outcome, Answer::Permit {});
+    let carries_out = Decided {
+        request: decision.request,
+        decision: decision.decision,
+    };
+    core.world()
+        .script_for(RESERVE, "deposit", Behaviour::act(Act::Refuse));
+    let moved = core
+        .move_stuck_in_core(&order, &carries_out, &bob)
+        .expect("moved");
+    assert!(
+        matches!(
+            moved,
+            Moved::CarriedOut {
+                resolved: Resolved::Unknown,
+                ..
+            }
+        ),
+        "{moved:?}"
+    );
+    assert!(core.is_stuck(&order, &part), "the part stays held");
+    Unknown {
+        core,
+        order,
+        part,
+        carries_out,
+        bob,
+        erin,
+    }
+}
+
+impl Unknown {
+    /// The reserve's own statement of the move as Core kept it: the bytes a caller of the operator transport hands over.
+    fn statement(&mut self) -> Vec<u8> {
+        self.core
+            .kept_result_about(&self.order)
+            .expect("the reserve's statement of the move")
+    }
+
+    fn report(&mut self, who: &Actor, bytes: &[u8]) -> Result<Moved, ResolveError> {
+        rutent_core_orch::stuck::report_stuck_outcome(
+            &mut self.core.ports(),
+            &self.order,
+            &self.carries_out,
+            who,
+            Resolved::Failed,
+            bytes,
+        )
+    }
+
+    /// The receipt of the statement the report rests on: the last result of the reserve's the log holds about the order.
+    fn named(&mut self) -> rutent_contracts::core_internal::Receipt {
+        self.core
+            .log()
+            .entries()
+            .iter()
+            .rev()
+            .find_map(|(r, e)| match e {
+                Entry::Stated(s)
+                    if s.what.statement.as_str()
+                        == rutent_contracts::provider_role::RESULT_SHAPE
+                        && s.about
+                            .as_ref()
+                            .is_some_and(|a| a.order.as_ref() == Some(&self.order)) =>
+                {
+                    Some(r.clone())
+                }
+                _ => None,
+            })
+            .expect("the statement the report rests on")
+    }
+
+    /// The reserve's statement again, made now and signed with its statements key: a statement of its own for the
+    /// confirmer, other than the report's.
+    fn restated(&mut self, bytes: &[u8]) -> Vec<u8> {
+        let mut answer: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        answer["made_at"] = rutent_core_orch::snapshot::Clock::now(&self.core.clock)
+            .timestamp()
+            .unwrap()
+            .as_str()
+            .into();
+        let spec =
+            rutent_conformance::sim::Spec::of(rutent_conformance::sim::Role::Reserve, RESERVE);
+        let placeholder = spec
+            .make(&rutent_conformance::role::SuiteContext::default())
+            .advertisement()
+            .into_statement()
+            .statement
+            .keys
+            .iter()
+            .find(|k| k.purpose == rutent_contracts::provider_role::KeyPurpose::Statements)
+            .unwrap()
+            .public_key
+            .clone();
+        rutent_conformance::signing::sign_value(
+            &mut answer,
+            &rutent_conformance::signing::real(placeholder.as_str()),
+        );
+        serde_json::to_vec(&answer).unwrap()
+    }
+}
+
+fn stated_results(core: &Core) -> usize {
+    core.log()
+        .entries()
+        .iter()
+        .filter(|(_, e)| {
+            matches!(e, Entry::Stated(s)
+                if s.what.statement.as_str() == rutent_contracts::provider_role::RESULT_SHAPE)
+        })
+        .count()
+}
+
+fn count_of(core: &Core, wanted: fn(&What) -> bool) -> usize {
+    core.verified_whats().iter().filter(|w| wanted(w)).count()
+}
+
+/// An unknown move is settled through the operator's calls alone (`T-030-18`): the mover reports the reserve's
+/// statement, another actor confirms it on its own copy, and only then is the part freed; Core reads and verifies the
+/// bytes, so a statement that is not the reserve's is taken as no evidence. One actor can't report and confirm, and an
+/// actor holding no permission reaches nothing.
+// verifies: REQ-AUZ-4, REQ-ORD-28
+#[test]
+fn unknown_move_is_held_after_a_report_and_is_never_freed_by_its_own_party_through_core() {
+    let mut u = unknown_move();
+    let bytes = u.statement();
+
+    // Bytes that are not a statement are no evidence, and nothing is recorded.
+    let bob = u.bob.clone();
+    assert!(matches!(
+        u.report(&bob, b"not a statement"),
+        Err(ResolveError::StatementNotTaken(_))
+    ));
+    assert_eq!(
+        count_of(&u.core, |w| matches!(w, What::ReportOutcome { .. })),
+        0
+    );
+
+    // An actor holding no permission to report reaches nothing.
+    let dave = staff(&u.core, "desk-d", "dave");
+    let stated_before = stated_results(&u.core);
+    let refused = u.report(&dave, &bytes);
+    assert!(
+        !matches!(refused, Ok(Moved::AwaitsConfirmation { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(
+        count_of(&u.core, |w| matches!(w, What::ReportOutcome { .. })),
+        0
+    );
+    // Core takes the statement as evidence before the engine is asked about the actor (the report names its receipt): a
+    // refused actor leaves the provider's statement on the log, and nothing of a report.
+    assert_eq!(
+        stated_results(&u.core),
+        stated_before + 1,
+        "the statement is recorded, as the evidence a report would name"
+    );
+    assert!(u.core.is_stuck(&u.order, &u.part));
+
+    // The mover's report stands and settles nothing.
+    let reported = u.report(&bob, &bytes).expect("reported");
+    let Moved::AwaitsConfirmation { report } = reported else {
+        panic!("{reported:?}")
+    };
+    assert!(u.core.is_stuck(&u.order, &u.part));
+    let with = u.named();
+
+    let own_statement = u.restated(&bytes);
+
+    // The reporter doesn't confirm its own report.
+    let own = rutent_core_orch::stuck::confirm_stuck_outcome(
+        &mut u.core.ports(),
+        &u.order,
+        &u.carries_out,
+        &bob,
+        rutent_core_orch::stuck::ConfirmedReport {
+            outcome: Resolved::Failed,
+            version: report,
+            evidence: &with,
+        },
+        &own_statement,
+    );
+    assert!(
+        !matches!(own, Ok(Moved::CarriedOut { .. })),
+        "one actor does not do both: {own:?}"
+    );
+    assert!(u.core.is_stuck(&u.order, &u.part));
+
+    // Another actor's confirmation on the reserve's statement again rests on the party that made the report's own: it
+    // is refused, and the part stays held. (Settling needs a statement of another party to the order, which this
+    // route of one reserve has none; `stuck_mover` settles on one.)
+    let erin = u.erin.clone();
+    let confirmed = rutent_core_orch::stuck::confirm_stuck_outcome(
+        &mut u.core.ports(),
+        &u.order,
+        &u.carries_out,
+        &erin,
+        rutent_core_orch::stuck::ConfirmedReport {
+            outcome: Resolved::Failed,
+            version: report,
+            evidence: &with,
+        },
+        &own_statement,
+    );
+    assert!(
+        matches!(confirmed, Err(ResolveError::ReportersOwnParty)),
+        "{confirmed:?}"
+    );
+    assert!(u.core.is_stuck(&u.order, &u.part));
+    assert_eq!(effects(&u.core), 1, "only the move's own effect");
+    assert_eq!(
+        count_of(&u.core, |w| matches!(w, What::ConfirmOutcome { .. })),
+        0
+    );
+}
+
+/// A report stands until another actor answers it: a second report of the same move is refused while it does, and the
+/// part stays held (`T-030-18`).
+// verifies: REQ-AUZ-4
+#[test]
+fn second_report_is_refused_while_one_stands_through_core() {
+    let mut u = unknown_move();
+    let bytes = u.statement();
+    let bob = u.bob.clone();
+    let reported = u.report(&bob, &bytes).expect("reported");
+    assert!(matches!(reported, Moved::AwaitsConfirmation { .. }));
+    let again = u.report(&bob, &bytes);
+    assert!(
+        matches!(again, Err(ResolveError::AlreadyReported)),
+        "{again:?}"
+    );
+    assert!(u.core.is_stuck(&u.order, &u.part));
+    assert_eq!(effects(&u.core), 1, "only the move's own effect");
+}

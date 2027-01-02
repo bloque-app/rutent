@@ -532,6 +532,12 @@ fn drive(driving: &mut Driving<'_>, orders: &mut Vec<Id>) -> Result<(), Stopped>
             }
             Kind::SilentAtTheEnd | Kind::RestartWhileStuck => {
                 core.world().script_for(last, "deposit", Behaviour::late());
+                // Silent to Core's status question too: an answer that its deposit settled would settle it (#634),
+                // and the order wouldn't go stuck.
+                for _ in 0..64 {
+                    core.world()
+                        .script_for(last, "status_query", Behaviour::act(Act::Refuse));
+                }
             }
             Kind::CrashAfterRecord(nth) | Kind::RestartAfterRecord(nth) => plant(
                 core,

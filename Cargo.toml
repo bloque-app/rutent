@@ -12,10 +12,12 @@ members = [
     "components/core-audit",
     "components/evidence",
     "components/reader-host",
+    "components/core-host",
     "tools/boundary-check",
     "tools/records",
     "tools/licence-check",
     "tools/contract-guard",
+    "tools/image-labels",
 ]
 exclude = ["tools/boundary-check/tests/fixtures/undocumented"]
 

@@ -3,8 +3,8 @@ name: STM on VOS
 # T-010-05: CMP-STM as a VOS program, tested on real VOS nodes, one and three, with the JIT (the host-contract suite
 # and the leader killed mid-submit). The nodes run on the runner host, never in a container or a Docker step, whose
 # default seccomp profile blocks userfaultfd. Every binary is built on the runner that runs it, with no cache.
-# It never runs on a pull request. A push starts it on this task's branch, a milestone branch or develop, when the
-# program, the contracts or the suite it runs change.
+# A pull request, or a push to `m4`, `develop` or `main`, starts it when the program, the contracts or the suite it runs
+# change.
 # T-010-08 adds, as steps of the vos job: the production-host check (G-37, host-check.sh) on the runner, its tests, a
 # node built without native codegen with the host-contract suite run on it, and the recovery drill (a test of
 # vos_node.rs, so the full-suite step runs it). The default build and `cargo test --workspace` never need VOS;
@@ -20,18 +20,31 @@ name: STM on VOS
 # a secret's plaintext and a module's private state that the run was planted with, and shows it can see by letting
 # each kind through the boundary once. A hit, or a scan that can't see the nodes' files, fails the job. That step is a
 # DEC-20 path, like the rest of this file.
-# GitHub runs a workflow_dispatch only for a workflow file on the default branch, so until this file reaches main
-# the run is the push of this task's branch; the run id goes in F-010's notes (F-024's for T-024-02's steps).
+# A branch is run by a workflow_dispatch; the run id goes in F-010's notes (F-024's for T-024-02's steps).
+# T-030-02 adds its branches: the host server's reattach to an existing cluster, and its test in vos_node.rs (the
+# full-suite step runs it), are F-010's code edited in that row; its run id goes in F-030's notes. T-030-06 adds its
+# branches likewise: the cluster's spare and replacement, and each node's host check before it starts, with their
+# tests in vos_node.rs.
 on:
   push:
     branches:
-      - "f-010/t-010-05-vos-program"
-      - "f-010/t-010-06-g54-damaged-frame"
-      - "f-010/t-010-08-production-host-check"
-      - "f-024/t-024-02-assembly"
-      - "f-025/t-025-03-secrets-scan-vos"
-      - "m*"
-      - "develop"
+      - main
+      - develop
+      - m4
+    paths:
+      - "components/stm/**"
+      - "components/core-orch/**"
+      - "components/core-authz/**"
+      - "components/core-audit/**"
+      - "components/prov/**"
+      - "components/router/**"
+      - "components/evidence/**"
+      - "contracts/**"
+      - "conformance/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/stm-vos.yml"
+  pull_request:
     paths:
       - "components/stm/**"
       - "components/core-orch/**"
@@ -46,6 +59,13 @@ on:
       - "Cargo.lock"
       - ".github/workflows/stm-vos.yml"
   workflow_dispatch:
+
+# A newer commit on the same pull request cancels the older run. A second run at the same commit (ready for review,
+# reopened) waits instead: a cancelled run's checks stay in the commit's rollup. A push run has a group of its own
+# commit: GitHub keeps one pending run in a group and cancels the older one, whatever `cancel-in-progress` says.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 permissions:
   contents: read
@@ -109,16 +129,62 @@ jobs:
             rustup run "$GUEST_TOOLCHAIN" rustc --version
           } | tee "$OUT/toolchains.txt"
 
+      # cargo's git database, restored from an earlier run (the engineer, 2026-12-04): VOS's build fetches git sources from
+      # codeberg.org (CipherClerk, s4), which answered 504 often enough to fail runs. The key is the list of sources,
+      # which pins VOS's commit and so its lockfile, and the program's lockfiles: each git source is locked to a commit,
+      # so a restored database changes nothing built, and cargo fetches only what it lacks. A miss behaves as before.
+      # It is saved right after VOS's build (below), not at the job's end, so a later step's failure doesn't lose it.
+      - name: cargo's git database, from an earlier run
+        id: cargo-git
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cargo/git/db
+          key: cargo-git-${{ runner.os }}-${{ hashFiles('components/stm/vos-program/sources', 'components/stm/vos-program/**/Cargo.lock') }}
+          restore-keys: cargo-git-${{ runner.os }}-
+
       - name: VOS at its pinned commit
         run: $PROGRAM/fetch-vos.sh "$VOS_DIR"
 
+      # VOS's git sources, fetched before the build and tried again with back-off (the engineer, 2026-12-04): codeberg.org
+      # answers 504 at times, and a branch's first run has no cache to restore. The same sources_git_config the build
+      # uses, so the same locked revisions: this builds nothing, and the build that follows fetches nothing new.
+      - name: VOS's git sources, fetched with retries
+        run: |
+          export SOURCES="$GITHUB_WORKSPACE/$PROGRAM/sources"
+          . "$GITHUB_WORKSPACE/$PROGRAM/sources.sh"
+          sources_git_config "$VOS_DIR"
+          for try in 1 2 3 4 5; do
+            if (cd "$VOS_DIR" && cargo fetch --locked) && (cd "$PROGRAM/client" && cargo fetch --locked); then
+              exit 0
+            fi
+            if [ "$try" = 5 ]; then
+              exit 1
+            fi
+            echo "try $try failed: again in $((60 * try)) s"
+            sleep $((60 * try))
+          done
+
       - name: Build on this runner
         run: $PROGRAM/build.sh "$BUILD"
+
+      - name: cargo's git database, kept for the next run
+        if: steps.cargo-git.outputs.cache-hit != 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.cargo/git/db
+          key: ${{ steps.cargo-git.outputs.cache-primary-key }}
 
       - name: The client's retry tests, which need no node
         run: |
           set -o pipefail
           $PROGRAM/test.sh "$BUILD" --test retry 2>&1 | tee "$OUT/retry-tests.txt"
+
+      # STM-APPARMOR: the platform facts serve and the host check assert, read with no subprocess (the release's
+      # AppArmor profile lets them exec only the release's own binaries), and the library's own tests.
+      - name: The platform facts, read with no program to run
+        run: |
+          set -o pipefail
+          $PROGRAM/test.sh "$BUILD" --lib --test platform 2>&1 | tee "$OUT/platform-tests.txt"
 
       - name: The suite on one node and on three, and the leader killed mid-submit
         run: |
@@ -157,6 +223,13 @@ jobs:
           ln -s "$BUILD/client-target" "$BUILD-portable/client-target"
           cp "$BUILD-portable/node-build.log" "$OUT/node-build-portable.log" || true
           RUN_ID="T-010-08-$GITHUB_RUN_ID" $PROGRAM/test.sh "$BUILD-portable" --test vos_node the_host_contract_suite 2>&1 | tee "$OUT/vos-tests-portable.txt"
+
+      # The test's own helpers (the torn cut, the newest journal, the byte search), which need no node. Their names all
+      # begin `unit_`; this step gates the job, and the cluster cases of the next step do not.
+      - name: G-54's helper unit tests
+        run: |
+          set -o pipefail
+          $PROGRAM/test.sh "$BUILD" --test damaged_frame unit_ 2>&1 | tee "$OUT/g54-unit-tests.txt"
 
       - name: G-54, a damaged last acknowledged append on one node and on the leader of three; its result is recorded and need not pass
         continue-on-error: true

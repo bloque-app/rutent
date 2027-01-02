@@ -13,8 +13,10 @@
 //!   for one name or address serves another. No TLS 1.3 early data is sent.
 //! - **Redirects come back.** A `3xx` is returned as a [`Response`] with its `Location`; the egress layer decides.
 //!
-//! It speaks HTTP/1.0 with `Connection: close`, as the proxy's transport does, so no answer is chunked, and an
-//! answer with a transfer encoding is refused as [`ConnectError::NoAnswer`].
+//! It speaks HTTP/1.1 with `Connection: close`, as the proxy's transport does (rutent#629), so an answer is framed: by
+//! one `Content-Length`, or chunked to its last chunk, and its end is known without the peer's TLS `close_notify`. An
+//! unframed answer still stands only on a clean close. Anything else (a cut, a conflicting frame, another transfer
+//! coding, an interim `1xx`) is refused as [`ConnectError::NoAnswer`].
 
 use std::io;
 use std::net::{IpAddr, SocketAddr, TcpStream};
@@ -191,7 +193,7 @@ pub(crate) fn request_bytes(dial: &Dial<'_>, request: &Request) -> Vec<u8> {
         (_, port) => format!("{name}:{port}"),
     };
     let mut head = format!(
-        "{} {} HTTP/1.0\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        "{} {} HTTP/1.1\r\nHost: {host}\r\nContent-Length: {}\r\nConnection: close\r\n",
         request.method().as_str(),
         request.target(),
         request.body().len()
@@ -300,7 +302,7 @@ mod tests {
             assert_eq!(lines.len(), 4 + headers.len(), "seed {seed}: {head:?}");
             assert_eq!(
                 lines[0],
-                format!("{} {target} HTTP/1.0", method.as_str()),
+                format!("{} {target} HTTP/1.1", method.as_str()),
                 "seed {seed}"
             );
             assert_eq!(lines[1], format!("Host: {expected_host}"), "seed {seed}");

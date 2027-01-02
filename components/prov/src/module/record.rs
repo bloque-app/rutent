@@ -16,7 +16,6 @@
 //!
 //! This is the platform's admission lifecycle's state, a `DEC-20` path.
 
-use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -394,6 +393,9 @@ pub(crate) enum Entry {
         /// The providers still held, in name order.
         held: Vec<String>,
     },
+    /// The providers' state is acknowledged by a set of one (`profile`, standalone or test), written when the platform
+    /// opens: a production deployment's set holds three, and has no such entry (`T-031-11`). Read back as nothing.
+    StateSet { profile: String, set: u64 },
     /// The transaction ended: its segment ended, or its record was freed after its provider's evidence window. It
     /// never begins or carries out anything again.
     Ended { transaction: String },
@@ -526,11 +528,13 @@ impl ReleasesEntry {
                 })
                 .transpose()?;
         Ok(ReleaseState {
-            accepted: self
-                .accepted
-                .iter()
-                .map(|a| a.version.clone())
-                .collect::<BTreeSet<_>>(),
+            // In the order accepted, each version once: the order the releases were first placed (`in_force_after`).
+            accepted: self.accepted.iter().fold(Vec::new(), |mut accepted, a| {
+                if !accepted.contains(&a.version) {
+                    accepted.push(a.version.clone());
+                }
+                accepted
+            }),
             in_force: self.in_force.clone(),
             history: self.history.clone(),
             staged,
@@ -670,6 +674,10 @@ pub(crate) struct CarriedEntry {
     /// platform hands it over each time it is asked until then, a restart included, and frees nothing of it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) late: bool,
+    /// When, in seconds of the world's clock, a refusal that lifts may next be asked about
+    /// ([`Platform::repeat_operation`]). `None` is at Core's own cadence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ask_after: Option<u64>,
 }
 
 /// A segment in flight.
@@ -762,6 +770,40 @@ mod tests {
     /// The lines of the file at `path`, as a record reads them.
     fn lines_at(path: &Path) -> Vec<String> {
         whole_lines(&fs::read_to_string(path).expect("reads"))
+    }
+
+    /// An earlier build can't open a record holding `ask_after`, so the runbook names the command that shows whether
+    /// one does: the key it looks for is the one a lifting refusal writes, and no other line has it.
+    // verifies: NFR-6
+    #[test]
+    fn the_runbooks_command_finds_the_records_that_hold_an_ask_after() {
+        const KEY: &str = r#""ask_after":"#;
+        let operation = serde_json::from_str(include_str!(
+            "../../../../contracts/provider-role/fixtures/valid/operation-withdrawal-from-a-bank-reserve.json"
+        ))
+        .expect("an operation");
+        let mut carried = CarriedEntry {
+            transaction: "t".to_owned(),
+            scope: String::new(),
+            provider: "p".to_owned(),
+            operation,
+            answer: None,
+            free_at: None,
+            version: None,
+            late: false,
+            ask_after: None,
+        };
+        let line = |carried: &CarriedEntry| {
+            Entry::Carried(Box::new(carried.clone()))
+                .line()
+                .expect("a line")
+        };
+        assert!(!line(&carried).contains(KEY));
+        carried.ask_after = Some(1);
+        assert!(line(&carried).contains(KEY));
+        let runbook = include_str!("../../../../operations/runbooks/restart-and-reopen.md");
+        let command = format!("grep -c '{KEY}' <platform.record>");
+        assert!(runbook.contains(&command), "the runbook gives: {command}");
     }
 
     /// A record opened through a directory link holds on to the directory the link named when it was opened: its

@@ -1,0 +1,236 @@
+{
+  "actors": {
+    "core": {
+      "acts": "core",
+      "party": "core-party"
+    },
+    "operator": {
+      "acts": "operator",
+      "party": "operator-party"
+    }
+  },
+  "backup": {
+    "dir": "BASE/run/backups",
+    "period_ms": 30000
+  },
+  "catalogue": {
+    "check_answered_within_seconds": 60,
+    "checks_per_window": 10,
+    "window_seconds": 86400
+  },
+  "checkpoints": {
+    "copy": "BASE/run/copies/checkpoints.jsonl",
+    "every_seconds": 5,
+    "first": "FIRST",
+    "publication": "BASE/run/publication",
+    "store": "BASE/run/host/checkpoints.jsonl"
+  },
+  "cold_sweep": {
+    "period_ms": 30000
+  },
+  "deployment": {
+    "apart_from": [],
+    "kind": "development",
+    "name": "rutent-standalone"
+  },
+  "evidence": {
+    "copy": "BASE/run/copies/evidence",
+    "dir": "BASE/run/host/evidence"
+  },
+  "first_start": {
+    "by": "operator-login",
+    "public_nodes": [],
+    "slippage_limits": []
+  },
+  "keys": {
+    "checkpoints": "checkpoints",
+    "notices": "notices",
+    "operator": "operator",
+    "receipts": "receipts",
+    "store": {
+      "keys": "rutent/core/keys",
+      "mount": "secret",
+      "server": "vault",
+      "store": {
+        "host": "127.0.0.1",
+        "port": 18442,
+        "scheme": "http"
+      }
+    },
+    "token": "BASE/run/secrets/key-store.token"
+  },
+  "log": {
+    "copy": "BASE/run/copies/log.jsonl",
+    "name": "rutent-standalone-log",
+    "store": "BASE/run/host/log.jsonl"
+  },
+  "metrics": {
+    "dir": "BASE/run/metrics"
+  },
+  "notices": {
+    "outbox": "BASE/run/notices/outbox.jsonl"
+  },
+  "operator_ca": {
+    "intermediates": [
+      "INTERMEDIATE"
+    ],
+    "root": "BASE/run/ca/root.pem"
+  },
+  "platform": {
+    "cgroup": "none",
+    "deadline_ms": 30000,
+    "egress_roots": "BASE/run/ca/root.pem",
+    "executables": "BASE/bin",
+    "output_limit_bytes": 1048576,
+    "proxy": "BASE/run/proxy.json",
+    "record": "BASE/run/platform.record",
+    "staging": {
+      "staged": {
+        "minimum_operations": 20,
+        "share_percent": 25,
+        "window_seconds": 3600
+      }
+    },
+    "tokens": {}
+  },
+  "prices": {
+    "validity_seconds": 3600
+  },
+  "readers": {
+    "chain": "BASE/run/certs/core.pem",
+    "hosts": {
+      "reader-host": "127.0.0.1:18441"
+    },
+    "key": "BASE/run/secrets/core.key.pem"
+  },
+  "registers": {
+    "accounts": {},
+    "actors": [
+      {
+        "acts": "core",
+        "kind": "component",
+        "party": "core-party",
+        "roles": [
+          "core"
+        ]
+      },
+      {
+        "acts": "operator",
+        "kind": "component",
+        "party": "operator-party",
+        "roles": [
+          "operator"
+        ]
+      },
+      {
+        "acts": "operator-login",
+        "kind": "person",
+        "party": "operator-party",
+        "roles": [
+          "operator"
+        ]
+      },
+      {
+        "acts": "examiner-login",
+        "kind": "person",
+        "party": "regulator-party",
+        "roles": [
+          "regulator"
+        ]
+      },
+      {
+        "acts": "customer-login",
+        "kind": "person",
+        "party": "customer-party",
+        "roles": [
+          "customer"
+        ]
+      }
+    ],
+    "holding_accounts": [],
+    "permissions": [
+      {
+        "acts": "core",
+        "permission": "carry_onward"
+      },
+      {
+        "acts": "core",
+        "permission": "read_node_record"
+      },
+      {
+        "acts": "core",
+        "permission": "read_holding_balance"
+      },
+      {
+        "acts": "core",
+        "permission": "repeat_operation"
+      },
+      {
+        "acts": "operator-login",
+        "permission": "grant_read"
+      },
+      {
+        "acts": "operator-login",
+        "permission": "revoke_read"
+      },
+      {
+        "acts": "operator-login",
+        "permission": "change:list_public_network"
+      },
+      {
+        "acts": "operator-login",
+        "permission": "change:delist_public_network"
+      },
+      {
+        "acts": "operator-login",
+        "permission": "release_held"
+      },
+      {
+        "acts": "operator-login",
+        "permission": "setting:operator_fee"
+      },
+      {
+        "acts": "operator-login",
+        "permission": "change:admit_release"
+      },
+      {
+        "acts": "operator-login",
+        "permission": "setting:cutover"
+      },
+      {
+        "acts": "operator-login",
+        "permission": "read_advertised_versions"
+      }
+    ],
+    "publisher_accounts": [],
+    "scopes": []
+  },
+  "releases": {
+    "admission_read_seconds": 30,
+    "copy": "BASE/run/copies/releases",
+    "max_admission_bytes": 33554432,
+    "store": "BASE/run/host/releases"
+  },
+  "routing": {
+    "excluded_providers": [],
+    "max_hops": 4,
+    "max_parts": 1,
+    "policy_version": "policy-1"
+  },
+  "state_machine": {
+    "purpose_built": {
+      "dir": "BASE/run/stm"
+    }
+  },
+  "tick": {
+    "failures_in_a_row": 3,
+    "late_after_periods": 10,
+    "period_ms": 1000
+  },
+  "transport": {
+    "chain": "BASE/run/certs/transport.pem",
+    "key": "BASE/run/secrets/transport.key.pem",
+    "listen": "127.0.0.1:18440",
+    "revoked": "BASE/run/revoked.json"
+  }
+}

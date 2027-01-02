@@ -16,7 +16,7 @@ use crate::kit;
 
 /// Core's sources' records of the orders a filing opens before the log holds them, as the filing hands them over
 /// (`FiledOrders`, `T-020-55`).
-struct FiledOn(rutent_core_authz::core_sources::OpenedOrders);
+pub(crate) struct FiledOn(pub(crate) rutent_core_authz::core_sources::OpenedOrders);
 
 impl FiledOrders for FiledOn {
     fn opened(&mut self, record: &OrderRecord) {
@@ -59,7 +59,7 @@ impl Core {
     /// The orders open at a reserve, as Core derives them (`rutent_core_orch::arrival::open::OpenAt`): the assembly
     /// answers only which account a session speaks for, and every session it opens speaks for the conformance account.
     fn open_orders(&self) -> Vec<OpenOrder> {
-        let history = self.log.borrow().entries().to_vec();
+        let history = self.log.borrow().view();
         let account = kit::id(&context().account);
         rutent_core_orch::arrival::open::OpenAt {
             intake: &self.intake,

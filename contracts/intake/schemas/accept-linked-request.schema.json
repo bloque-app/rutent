@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:intake:accept-linked-request",
+  "title": "Accept linked request",
+  "description": "The body of intake's accept_linked call (#635): the customer hands the value of a stuck part of its own order on to a linked order, from the holding account where the value rests, in its open session. It names no caller: the transport takes the caller from its certificate, and Core holds it to the original order's requester. It names no amount: Core takes the amount from its own record of the value resting there, so a body naming one is refused. Its floor is required.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "from",
+    "holder",
+    "session",
+    "route",
+    "floor"
+  ],
+  "properties": {
+    "from": {
+      "description": "The original order, the caller's own, whose stuck part's value is handed on.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "holder": {
+      "description": "The provider of the holding account where the part's value rests.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "session": {
+      "description": "The caller's open session.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+    },
+    "route": {
+      "description": "The linked route asked for, from where the value rests.",
+      "$ref": "#/$defs/linked_route"
+    },
+    "inputs": {
+      "description": "The inputs the linked route's tuples need, by name; absent where it carries none.",
+      "$ref": "urn:rutent:intake:common#/$defs/inputs"
+    },
+    "floor": {
+      "description": "The least the customer takes at route.to, in its unit (REQ-ORD-27): required on this call.",
+      "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
+    }
+  },
+  "$defs": {
+    "linked_route": {
+      "description": "The linked route asked for, in router-api's terms, with no amount: Core sets its request id, its round and its amount, the value resting where it starts.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "from",
+        "to",
+        "objective"
+      ],
+      "properties": {
+        "from": {
+          "description": "Where the value rests: the holding account's inner node and the asset there.",
+          "$ref": "urn:rutent:router-api:common#/$defs/endpoint"
+        },
+        "to": {
+          "description": "Where it must arrive: the original order's destination node and to asset.",
+          "$ref": "urn:rutent:router-api:common#/$defs/endpoint"
+        },
+        "objective": {
+          "description": "What the router optimises for (REQ-QTE-11).",
+          "$ref": "urn:rutent:router-api:request#/$defs/objective"
+        }
+      }
+    }
+  }
+}

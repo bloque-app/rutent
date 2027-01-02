@@ -1,0 +1,24 @@
+{
+  "call": "decline_stuck_outcome",
+  "body": {
+    "role": "operator",
+    "order": "ord-1",
+    "carries_out": {
+      "request": "req-1",
+      "decision": "dec-1"
+    },
+    "report": {
+      "outcome": "failed",
+      "version": 1,
+      "evidence": {
+        "log": "log-main",
+        "index": 7,
+        "entry": {
+          "algorithm": "sha-256",
+          "value": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4"
+        }
+      }
+    },
+    "statement": "YSBzaWduZWQgc3RhdGVtZW50"
+  }
+}

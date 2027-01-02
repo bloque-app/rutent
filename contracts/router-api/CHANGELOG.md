@@ -1,5 +1,27 @@
 # router-api changelog
 
+## 8.0.0
+- `pay_in_instructions`, `pay_in_confirmation`, `observation` and `information_answer`, provider-role 7.0.0's new
+  operator's questions, join the kinds no module may call for, in the schema's `call_kind` and in `Operation::check`
+  and the calls figure's check. Ignorable: no. (DEC-4, DEC-20, AMD-025)
+- Breaking, forced by provider-role 7.0.0 and module-interface 9.0.0 (`AMD-025`; the contract guard's major rule): this contract names provider-role's URNs or uses a contract that does, so its shapes changed with that major. No shape, type or rule of its own changed. Stacked after the open provider-role 6.0.0 (#521), which claims this contract's next major too, so this is the major after it (`AMD-025`'s design note). `VERSION` is `8.0.0`. (DEC-4, DEC-20, AMD-025)
+
+## 6.0.0
+- `hand_on_start`, provider-role 5.0.0's request that a reserve start a linked order's route from value it holds
+  (`REQ-ORD-16`; Shape A, lane A3), joins the kinds no module may call for, in the schema's `call_kind` and in
+  `Operation::check` and the calls figure's check, with one invalid fixture, `operation-naming-a-call-for-a-hand-on-start`.
+  Ignorable: no. (DEC-4, DEC-20, REQ-ORD-16)
+- Breaking, forced by module-interface 7.0.0 (`T-031-11`; the contract guard's major rule): its schemas name module-interface's URNs and its Rust module uses `crate::module_interface`, so its shapes changed with module-interface's major (the declaration's required
+  `response_cap_bytes`, `sensitive_response_headers` and `state`, the outbound call record's `response` and
+  `state_writes`, the refusal reason `response_too_large`). No shape, type or rule of its own changed. `VERSION` is
+  `6.0.0`. (DEC-4, DEC-20, T-031-11)
+
+## 5.0.0
+- Breaking, forced by provider-role 5.0.0 / reader 2.0.0 (`T-031-09`; the contract guard's major rule; the milestone
+  reviewer, 2026-12-03): its schemas name provider-role's URNs and its Rust module uses `crate::provider_role`, so its
+  shapes changed with provider-role's major. No shape, type or rule of its own changed. `VERSION` is `5.0.0`. (DEC-4,
+  T-031-09)
+
 ## 4.0.0
 - The bounds name the protocol versions in force (`T-020-54`, finding 11 of `M3`'s milestone review): an optional
   `older_protocol_versions`, each older version with the cutover date from which a statement under it is void

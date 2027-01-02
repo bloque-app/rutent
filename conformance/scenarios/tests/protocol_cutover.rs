@@ -298,6 +298,10 @@ fn status_answer_of_a_holdouts_late_deposit_is_taken_after_the_cutover_for_a_seg
     );
     core.world()
         .script_for(RESERVE, "deposit", Behaviour::late());
+    // The run's own question goes unanswered, so the answer asserted on is the one after the date (an answer that
+    // the deposit settled settles it, #634).
+    core.world()
+        .script_for(RESERVE, "status_query", Behaviour::act(Act::Refuse));
     let ran = core.ran_on_tick(&order).expect("the order ran");
     let segments = segments_of(&ran);
     assert!(

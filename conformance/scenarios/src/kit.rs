@@ -183,6 +183,7 @@ pub const START: u64 = WORLD_AT.0 + 2 * 86_400 + 3_600;
 pub struct Seeded {
     state: u64,
     drawn: BTreeSet<u64>,
+    seed: u64,
 }
 
 impl Seeded {
@@ -191,6 +192,7 @@ impl Seeded {
         Self {
             state: seed,
             drawn: BTreeSet::new(),
+            seed,
         }
     }
 
@@ -214,10 +216,23 @@ impl Fresh for Seeded {
         loop {
             let n = self.next_u64();
             if self.drawn.insert(n) {
+                DRAWN.with(|d| *d.borrow_mut().entry(self.seed).or_default() += 1);
                 return id(&format!("id-{n:016x}"));
             }
         }
     }
+}
+
+thread_local! {
+    /// How many identifiers each seed's sequences drew on this thread, by seed.
+    static DRAWN: std::cell::RefCell<std::collections::BTreeMap<u64, usize>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// How many identifiers the sequences drawn from `seed` have drawn on this thread, all together: for a scenario that
+/// counts what a step drew (`conformance/carry/`).
+pub fn ids_drawn(seed: u64) -> usize {
+    DRAWN.with(|d| d.borrow().get(&seed).copied().unwrap_or(0))
 }
 
 /// Fresh identifiers, counted from 1: `id-0001`, `id-0002`, and so on.
@@ -360,6 +375,7 @@ pub fn priced(tuple: TupleKey, fee: u128, seconds: u64) -> Price {
         .expect("a fee formula"),
         rate: None,
         settlement_seconds: SafeInteger::try_from(seconds).expect("a safe integer"),
+        valid_until: None,
     }
 }
 
@@ -546,7 +562,11 @@ pub fn joined(
     for node in spec.public_nodes() {
         let _ = catalogue.publish_operator_module(OPERATOR_WALLET);
         let _ = catalogue.add_public_node(&node);
-        let _ = catalogue.register_public_holding(&node, OPERATOR_WALLET);
+        let _ = catalogue.register_public_holding(
+            &node,
+            OPERATOR_WALLET,
+            &rutent_conformance::sim::holding_address(&node),
+        );
     }
 }
 
@@ -590,6 +610,12 @@ pub fn list(catalogue: &mut Catalogue, installed: &Installed) {
         for end in [&key.origin, &key.destination] {
             if let rutent_prov::catalogue::Endpoint::Outer(network) = end {
                 let _ = catalogue.list_public_network(network, true, true);
+            }
+            // A public inner node is read at the network of its own name (`REQ-CAT-22`).
+            if let rutent_prov::catalogue::Endpoint::Inner(node) = end
+                && catalogue.nodes().is_public(node)
+            {
+                let _ = catalogue.list_public_network(node, true, true);
             }
         }
     }

@@ -1,0 +1,102 @@
+# The production host's AppArmor profiles (T-030-10 (2), DEC-27): the hosts' jails may make user namespaces, and
+# nothing else on the host may. Ubuntu restricts unprivileged user namespaces
+# (kernel.apparmor_restrict_unprivileged_userns=1), and the hosts start each jailed process under
+# `unshare --user`; these profiles lift the restriction for that `unshare` alone, and keep it on.
+#
+# - Each host's own profile is enforcing and has no `userns` rule, so the host itself can't make a user namespace.
+#   It may read and write files, use the network and signal its children, and execute only the release's binaries,
+#   with `unshare` executed under the child profile `jail` alone (`Cx`). The reader host also has `capability
+#   sys_ptrace` and may read its own jail's processes (`ptrace (read) peer=rutent-reader-host//jail`): its check of a
+#   reader reads the reader's `/proc/<pid>/ns/net`.
+# - `jail` has `userns`, and what the jail does inside its own namespaces before its program runs: the
+#   capabilities it holds there, its private mounts and its pivot to an empty root. It executes the jailed
+#   programs alone (`@{rutent_jailed}`, `@{rutent_readers}`), under itself (`ix`); anything else is refused.
+#
+# Installed as /etc/apparmor.d/rutent and loaded with `apparmor_parser -r`; T-033-01's runbook. The variables below
+# are the release's layout: an operator who installs elsewhere changes them, and nothing else. CI's jail probes run
+# under a copy whose variables add the build's paths (`.github/workflows/jail-probes.yml`).
+
+abi <abi/4.0>,
+
+include <tunables/global>
+
+# The release's binaries.
+@{rutent_bin} = /usr/lib/rutent
+# The core host's jailed programs: the admitting compiler and the provider.
+@{rutent_jailed} = @{rutent_bin}/rutent-wasm-compiler @{rutent_bin}/rutent-wasm-provider
+# The reader host's jailed programs: its readers.
+@{rutent_readers} = @{rutent_bin}/readers/*
+
+profile rutent-core-host @{rutent_bin}/rutent-core-host {
+  include <abstractions/base>
+
+  network,
+  signal,
+  unix,
+  ptrace (read),
+
+  # Every file, but none executed by this rule.
+  /** rwlkm,
+
+  # The release's own binaries: the state machine's server and what it starts.
+  @{rutent_bin}/** ix,
+
+  # The jail: its `unshare` alone may make a user namespace.
+  /usr/bin/unshare Cx -> jail,
+
+  profile jail {
+    include <abstractions/base>
+
+    userns,
+    capability,
+    mount,
+    umount,
+    pivot_root,
+    network,
+    signal,
+    unix,
+
+    /** rwlkm,
+    /usr/bin/unshare mr,
+    @{rutent_jailed} ix,
+  }
+}
+
+profile rutent-reader-host @{rutent_bin}/rutent-reader-host {
+  include <abstractions/base>
+
+  network,
+  signal,
+  unix,
+  # The host's confinement check reads each reader's /proc/<pid>/ns/net, which the kernel guards with CAP_SYS_PTRACE
+  # (`ptrace_may_access`, PTRACE_MODE_READ_FSCREDS). An AppArmor rule creates no capability: it only lets the host
+  # use one it has. The reader host's unit has an empty capability bounding set and holds none, so the kernel grants
+  # CAP_SYS_PTRACE only in user namespaces the host's own uid owns, i.e. its readers' jails. This rule grants nothing
+  # in the host's own namespace. It depends on the unit's empty bounding set.
+  capability sys_ptrace,
+  ptrace (read) peer=rutent-reader-host//jail,
+
+  /** rwlkm,
+
+  /usr/bin/unshare Cx -> jail,
+
+  profile jail {
+    include <abstractions/base>
+
+    userns,
+    capability,
+    mount,
+    umount,
+    pivot_root,
+    network,
+    signal,
+    unix,
+
+    # The host's check reads the reader's namespaces (see `capability sys_ptrace` above).
+    ptrace (readby) peer=rutent-reader-host,
+
+    /** rwlkm,
+    /usr/bin/unshare mr,
+    @{rutent_readers} ix,
+  }
+}

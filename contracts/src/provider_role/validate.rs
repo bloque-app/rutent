@@ -5,6 +5,10 @@ use alloc::{format, string::String, vec::Vec};
 use core::cmp::Ordering;
 
 use super::envelope::{Signature, Statement};
+use super::information::{
+    InformationSchemaViolation, changed_under_their_version, check_information_schema,
+    repeated_schemas,
+};
 use super::types::{Advertisement, Band, Category, KeyPurpose, PublicKey, ReserveDirection, Terms};
 
 /// A rule an advertisement breaks.
@@ -65,6 +69,36 @@ pub enum RuleViolation {
     /// A reserve declaration whose `maker` is not the maker of the advertisement statement it sits in
     /// (`REQ-CAT-6`).
     ReserveDeclarationOfAnotherMaker,
+    /// A reserve declaration listing one `(node, address, asset)` twice: the address is compared as written, and
+    /// the list is a set (`REQ-CAT-6`).
+    ReserveDeclaresAHoldingAccountTwice {
+        /// Index of the repeat in the declaration's `holding_accounts`.
+        account: usize,
+        /// Index of the first entry equal to it.
+        first: usize,
+    },
+    /// A declared information schema leaves the closed subset (`REQ-CAT-25`; 7.0.0).
+    InformationSchemaOutsideTheSubset {
+        /// The schema's index in `declarations.information_schemas`.
+        schema: usize,
+        /// How.
+        violation: InformationSchemaViolation,
+    },
+    /// One information schema id and version is declared twice.
+    InformationSchemaDeclaredTwice {
+        /// The repeat's index.
+        schema: usize,
+        /// The first's index.
+        first: usize,
+    },
+    /// More information schemas than [`INFORMATION_SCHEMAS_MAX`](super::INFORMATION_SCHEMAS_MAX).
+    TooManyInformationSchemas,
+    /// A later advertisement declares an id and version the accepted one declares, with another schema or subject:
+    /// one id and version names one schema for good.
+    InformationSchemaChangedUnderItsVersion {
+        /// Its index in the later advertisement.
+        schema: usize,
+    },
     /// A tuple listed twice in one offer: two ramp or reserve tuples with one origin, destination and asset,
     /// or two exchange tuples with one node, from asset and to asset. Their terms could conflict
     /// (`REQ-CAT-11`).
@@ -109,6 +143,23 @@ pub fn validate_statement(statement: &Statement<Advertisement>) -> Result<(), Ve
     {
         violations.push(RuleViolation::ReserveDeclarationOfAnotherMaker);
     }
+    if let Some(accounts) = statement
+        .statement
+        .offers
+        .reserve
+        .as_ref()
+        .and_then(|reserve| reserve.declaration.holding_accounts.as_ref())
+    {
+        for (account, entry) in accounts.iter().enumerate() {
+            if let Some(first) = accounts[..account]
+                .iter()
+                .position(|earlier| earlier == entry)
+            {
+                violations
+                    .push(RuleViolation::ReserveDeclaresAHoldingAccountTwice { account, first });
+            }
+        }
+    }
     if violations.is_empty() {
         Ok(())
     } else {
@@ -146,6 +197,18 @@ pub fn validate_successor(
     }
     if previous.statement.purpose_of_signer(&next.signature) != Some(KeyPurpose::Advertising) {
         violations.push(RuleViolation::SuccessorNotSignedWithPreviousAdvertisingKey);
+    }
+    if let (Some(before), Some(after)) = (
+        previous
+            .statement
+            .declarations
+            .information_schemas
+            .as_deref(),
+        next.statement.declarations.information_schemas.as_deref(),
+    ) {
+        for schema in changed_under_their_version(before, after) {
+            violations.push(RuleViolation::InformationSchemaChangedUnderItsVersion { schema });
+        }
     }
     for (key, entry) in next.statement.keys.iter().enumerate() {
         if entry.purpose == KeyPurpose::Advertising
@@ -188,56 +251,93 @@ impl Advertisement {
 /// leap second, garbage) can't be ordered, so it is never newer and nothing is newer than it: this returns
 /// `false`, which fails closed.
 pub(crate) fn made_after(later: &str, earlier: &str) -> bool {
-    /// The time as (seconds as fixed-width text, fraction padded to nine digits), or `None` if it isn't in the
-    /// schema's form.
-    fn parts(time: &str) -> Option<(&str, String)> {
-        let time = time.strip_suffix('Z')?;
-        let (seconds, fraction) = match time.split_once('.') {
-            Some((seconds, fraction)) => {
-                if fraction.is_empty()
-                    || fraction.len() > 9
-                    || !fraction.bytes().all(|b| b.is_ascii_digit())
-                {
-                    return None;
-                }
-                (seconds, fraction)
-            }
-            None => (time, ""),
-        };
-        let b = seconds.as_bytes();
-        if b.len() != 19 {
-            return None;
-        }
-        let digits = |range: core::ops::Range<usize>| -> Option<u32> {
-            let field = &b[range];
-            if !field.iter().all(u8::is_ascii_digit) {
-                return None;
-            }
-            field
-                .iter()
-                .try_fold(0u32, |n, d| Some(n * 10 + u32::from(d - b'0')))
-        };
-        let separators = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
-        if separators.iter().any(|&(i, c)| b[i] != c) {
-            return None;
-        }
-        let (month, day) = (digits(5..7)?, digits(8..10)?);
-        let (hour, minute, second) = (digits(11..13)?, digits(14..16)?, digits(17..19)?);
-        digits(0..4)?;
-        if !(1..=12).contains(&month)
-            || !(1..=31).contains(&day)
-            || hour > 23
-            || minute > 59
-            || second > 59
-        {
-            return None;
-        }
-        Some((seconds, format!("{fraction:0<9}")))
-    }
-    match (parts(later), parts(earlier)) {
+    match (time_parts(later), time_parts(earlier)) {
         (Some(later), Some(earlier)) => later > earlier,
         _ => false,
     }
+}
+
+/// Whether `time` is an RFC 3339 UTC time in the schema's form, as [`made_after`] reads it.
+pub(crate) fn well_formed_time(time: &str) -> bool {
+    time_parts(time).is_some()
+}
+
+/// Whether the RFC 3339 UTC time `later` is at or after `earlier`, both in the schema's form; `false` where either
+/// isn't, failing closed as [`made_after`] does.
+pub(crate) fn not_before(later: &str, earlier: &str) -> bool {
+    match (time_parts(later), time_parts(earlier)) {
+        (Some(later), Some(earlier)) => later >= earlier,
+        _ => false,
+    }
+}
+
+/// The whole seconds from `earlier` to `later`, both RFC 3339 UTC times in the schema's form, the fraction dropped;
+/// `None` where either isn't, so a bound on it fails closed (provider-role 7.0.0's caps on a time ahead).
+pub(crate) fn seconds_between(earlier: &str, later: &str) -> Option<i64> {
+    Some(epoch_seconds(later)? - epoch_seconds(earlier)?)
+}
+
+/// The whole seconds since 1970-01-01T00:00:00Z of a time in the schema's form, by the civil-from-days rule.
+fn epoch_seconds(time: &str) -> Option<i64> {
+    let (seconds, _) = time_parts(time)?;
+    let field = |range: core::ops::Range<usize>| seconds.get(range)?.parse::<i64>().ok();
+    let (year, month, day) = (field(0..4)?, field(5..7)?, field(8..10)?);
+    let (hour, minute, second) = (field(11..13)?, field(14..16)?, field(17..19)?);
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some(days * 86_400 + hour * 3_600 + minute * 60 + second)
+}
+
+/// The time as (seconds as fixed-width text, fraction padded to nine digits), or `None` if it isn't in the
+/// schema's form.
+fn time_parts(time: &str) -> Option<(&str, String)> {
+    let time = time.strip_suffix('Z')?;
+    let (seconds, fraction) = match time.split_once('.') {
+        Some((seconds, fraction)) => {
+            if fraction.is_empty()
+                || fraction.len() > 9
+                || !fraction.bytes().all(|b| b.is_ascii_digit())
+            {
+                return None;
+            }
+            (seconds, fraction)
+        }
+        None => (time, ""),
+    };
+    let b = seconds.as_bytes();
+    if b.len() != 19 {
+        return None;
+    }
+    let digits = |range: core::ops::Range<usize>| -> Option<u32> {
+        let field = &b[range];
+        if !field.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        field
+            .iter()
+            .try_fold(0u32, |n, d| Some(n * 10 + u32::from(d - b'0')))
+    };
+    let separators = [(4, b'-'), (7, b'-'), (10, b'T'), (13, b':'), (16, b':')];
+    if separators.iter().any(|&(i, c)| b[i] != c) {
+        return None;
+    }
+    let (month, day) = (digits(5..7)?, digits(8..10)?);
+    let (hour, minute, second) = (digits(11..13)?, digits(14..16)?, digits(17..19)?);
+    digits(0..4)?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    Some((seconds, format!("{fraction:0<9}")))
 }
 
 /// Checks the rules the schemas can't express, and returns every one broken, offer by offer.
@@ -281,6 +381,20 @@ pub fn validate(advertisement: &Advertisement) -> Result<(), Vec<RuleViolation>>
                 .map(|t| (&t.node, &t.from.id, &t.to.id)),
             &mut violations,
         );
+    }
+    if let Some(schemas) = advertisement.declarations.information_schemas.as_deref() {
+        if schemas.len() > super::INFORMATION_SCHEMAS_MAX {
+            violations.push(RuleViolation::TooManyInformationSchemas);
+        }
+        for (schema, entry) in schemas.iter().enumerate() {
+            for violation in check_information_schema(entry) {
+                violations
+                    .push(RuleViolation::InformationSchemaOutsideTheSubset { schema, violation });
+            }
+        }
+        for (schema, first) in repeated_schemas(schemas) {
+            violations.push(RuleViolation::InformationSchemaDeclaredTwice { schema, first });
+        }
     }
     if let Some(ramp) = &offers.ramp {
         for (i, tuple) in ramp.tuples.iter().enumerate() {

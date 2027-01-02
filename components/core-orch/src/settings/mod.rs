@@ -132,25 +132,24 @@ pub struct Targets<'a> {
     pub cadences: Option<&'a mut Cadences>,
     /// Arrivals and their waits.
     pub arrivals: Option<&'a mut Arrivals>,
-    /// The module platform, which admits a release assertion by the protocol versions in force (`REQ-PRT-4`,
-    /// `T-020-54`).
-    pub platform: Option<&'a mut dyn Cutovers>,
     /// Core's reversals: how often a reversal is asked again (`reversal_retries`, `T-020-61`).
     pub reversals: Option<&'a mut crate::reversal::Reversals>,
-}
-
-/// What takes an older protocol version's cutover date: the module platform's admission of a release assertion.
-pub trait Cutovers {
-    /// Puts the older protocol version `version` in force until `cutover`.
-    fn set_cutover(&mut self, version: &str, cutover: &str);
-}
-
-impl<W: rutent_prov::module::platform::World> Cutovers
-    for rutent_prov::module::platform::Platform<W>
-{
-    fn set_cutover(&mut self, version: &str, cutover: &str) {
-        rutent_prov::module::platform::Platform::set_cutover(self, version, cutover);
-    }
+    /// Core's reader adapter: a public node's `confirmations`, which its start-up check holds a light client's
+    /// listing to, and which a live setting may not give a light client's network (`T-031-02` part 8). Left out, as
+    /// `Targets::default()` leaves it, a live `confirmations` on a light client's network is not refused here, only at
+    /// the next reopening's start-up check: a caller applying live settings passes it.
+    pub readers: Option<&'a mut crate::closing::Readers>,
+    /// The period, in milliseconds, at which the deployment's timer runs Core's schedule (`T-030-04`): a live cadence of
+    /// a job above zero and shorter than it is refused, since the deployment refuses to start on such a cadence and a
+    /// live setting must never keep the next restart from starting (the milestone reviewer's ruling on `T-030-04`).
+    /// Left out, as `Targets::default()` leaves it, no cadence is refused here: a caller applying live settings passes
+    /// it.
+    pub tick_period_ms: Option<u64>,
+    /// The deployment's validity window for a price, in seconds (`T-030-16`): a live `price_refresh` cadence shorter than
+    /// it is refused, so each tuple appends at most one answer a window and the log can't grow without bound (the
+    /// engineer's ruling of 2026-12-03), and since the deployment refuses to start on such a cadence. Left out, as
+    /// `Targets::default()` leaves it, none is refused here: a caller applying live settings passes it.
+    pub price_validity_seconds: Option<u64>,
 }
 
 /// The catalogue's key for the router's tuple: an exchange where both ends are one node in two assets, a reserve where
@@ -549,11 +548,6 @@ impl Settings {
                 catalogue.set_cutover(version, cutover.as_str());
             }
         }
-        if let Some(platform) = targets.platform.as_deref_mut() {
-            for (version, cutover) in &self.cutovers {
-                platform.set_cutover(version, cutover.as_str());
-            }
-        }
         if let (Some(arrivals), Some(seconds)) =
             (targets.arrivals.as_deref_mut(), self.deposit_wait)
         {
@@ -634,6 +628,13 @@ impl Settings {
         self.public_nodes.get(node).copied()
     }
 
+    /// Each public node's `confirmations`, by network, as the operator set them last, and none for a node without.
+    pub fn confirmations(&self) -> impl Iterator<Item = (&str, Option<u64>)> {
+        self.public_nodes
+            .iter()
+            .map(|(network, node)| (network.as_str(), node.confirmations))
+    }
+
     /// The cadence the operator set for the job named `job`, in whole seconds, if any.
     pub fn cadence(&self, job: &str) -> Option<u64> {
         self.cadences.get(job).copied()
@@ -668,16 +669,14 @@ impl Settings {
         }
     }
 
-    /// Puts only the cutovers into `targets`' catalogue and platform, as a reopened Core must before it lists its
-    /// providers again or judges what its log holds: an advertisement or a result taken before its cutover is read by it
-    /// still (`REQ-PRT-4`, `T-020-54`).
+    /// Puts only the cutovers into `targets`' catalogue, as a reopened Core must before it lists its providers again or
+    /// judges what its log holds: an advertisement or a result taken before its cutover is read by it still
+    /// (`REQ-PRT-4`, `T-020-54`). The catalogue's is the one copy: the module platform judges a release assertion by it
+    /// (`T-030-08`).
     pub fn apply_cutovers(&self, targets: &mut Targets<'_>) {
         for (version, cutover) in &self.cutovers {
             if let Some(catalogue) = targets.catalogue.as_deref_mut() {
                 catalogue.set_cutover(version, cutover.as_str());
-            }
-            if let Some(platform) = targets.platform.as_deref_mut() {
-                platform.set_cutover(version, cutover.as_str());
             }
         }
     }
@@ -703,7 +702,34 @@ fn apply_one(setting: &OperatorSetting, targets: &mut Targets<'_>) -> Result<(),
                 catalogue.set_evidence_floor(catalogue_tuple(tuple), *grade);
             }
         }
-        OperatorSetting::PublicNode { node, listed, .. } => {
+        OperatorSetting::PublicNode {
+            node,
+            listed,
+            confirmations,
+        } => {
+            // A light client's network is final on its relay chain's finality, which no count stands for: refused
+            // before anything changes, so the setting's result is `failed` and it isn't the operator's.
+            if let Some(readers) = targets.readers.as_deref_mut() {
+                if confirmations.is_some() && readers.lists_a_light_client(&node.network) {
+                    return Err(format!(
+                        "{} is read by a light client, final on its relay chain: it takes no confirmations",
+                        node.network
+                    ));
+                }
+                // A network read through an RPC pool is final at the depth its running reader declared, which the
+                // reader host's configuration sets: another count, taken live, would leave the reader answering final
+                // at its own depth until the next start-up check, which then holds the network off every route. Refused
+                // before anything changes (`T-031-03` part 2); the depth changes with the reader host's configuration.
+                if let Some(depth) = confirmations
+                    .and_then(|count| readers.runs_at_another_depth(&node.network, count.get()))
+                {
+                    return Err(format!(
+                        "{} is read through an RPC pool whose running reader is final at {depth} confirmations: change its depth in the reader host's configuration first",
+                        node.network
+                    ));
+                }
+                readers.set_confirmations(&node.network, confirmations.map(Count::get));
+            }
             if let Some(catalogue) = targets.catalogue.as_deref_mut() {
                 list(catalogue, &node.network, *listed)?;
             }
@@ -719,6 +745,31 @@ fn apply_one(setting: &OperatorSetting, targets: &mut Targets<'_>) -> Result<(),
                     reversals.set_retry_seconds(seconds.get());
                 }
                 return Ok(());
+            }
+            // A job's cadence above zero and shorter than the timer's period is refused before anything changes: the
+            // deployment would refuse to start on it (`T-030-04`). Zero is every tick, which no period is longer than.
+            if provider.is_none()
+                && let Some(named) = Job::named(job.as_str())
+                && let Some(period_ms) = targets.tick_period_ms
+                && seconds.get() > 0
+                && u128::from(seconds.get()) * 1000 < u128::from(period_ms)
+            {
+                return Err(format!(
+                    "the {} cadence of {} s is shorter than the timer's period of {period_ms} ms: lower the period in the core host's settings first",
+                    named.name(),
+                    seconds.get()
+                ));
+            }
+            // The price refresh's cadence is never shorter than a price's validity window (`T-030-16`).
+            if provider.is_none()
+                && Job::named(job.as_str()) == Some(Job::PriceRefresh)
+                && let Some(window) = targets.price_validity_seconds
+                && seconds.get() < window
+            {
+                return Err(format!(
+                    "the price_refresh cadence of {} s is shorter than a price's validity window of {window} s",
+                    seconds.get()
+                ));
             }
             if let Some(cadences) = targets.cadences.as_deref_mut() {
                 match provider {
@@ -747,13 +798,11 @@ fn apply_one(setting: &OperatorSetting, targets: &mut Targets<'_>) -> Result<(),
             }
         }
         // The older version is in force in the catalogue until the date, and a statement under it is void from then
-        // on (`REQ-PRT-4`, `THR-64`).
+        // on (`REQ-PRT-4`, `THR-64`): a release assertion's too, since the module platform judges by the catalogue's
+        // versions (`T-030-08`).
         OperatorSetting::Cutover { version, cutover } => {
             if let Some(catalogue) = targets.catalogue.as_deref_mut() {
                 catalogue.set_cutover(version.as_str(), cutover.as_str());
-            }
-            if let Some(platform) = targets.platform.as_deref_mut() {
-                platform.set_cutover(version.as_str(), cutover.as_str());
             }
         }
         OperatorSetting::OperatorFee { .. }

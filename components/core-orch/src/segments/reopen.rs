@@ -40,8 +40,10 @@ use rutent_contracts::provider_role::{OPERATION_SHAPE, RESULT_SHAPE};
 use rutent_contracts::router_api::Operation;
 use rutent_contracts::state_machine::SegmentPlan;
 
+use super::unread::{Unread, moved_on};
 use super::*;
 use rutent_contracts::core_internal::ReadBy;
+use rutent_contracts::core_internal::SegmentNotRead;
 
 /// What a Core that reopens reads beside its log (`T-020-46`): the decision records it signed, and the statements the
 /// evidence store keeps.
@@ -117,6 +119,7 @@ impl Segments {
                 segments.follow_recorded(clock, &inputs[at..]);
             }
         }
+        segments.note_kept(history.iter().map(|(receipt, entry)| (entry, receipt)));
         segments.transactions = Issued::recorded(history)
             .transactions()
             .map(str::to_owned)
@@ -405,6 +408,16 @@ impl Segments {
                         .entry((order.as_str().to_owned(), request.as_str().to_owned()))
                         .or_insert_with(|| receipt.clone());
                 }
+                // A segment of the order handed over after a refusal: the guard passed, and that refusal is history,
+                // not what a later refusal of the order is answered with (a Core that ran on cleared it as it passed).
+                What::Effect {
+                    action: Action::MoveValue { order, .. },
+                    ..
+                } => {
+                    segments
+                        .refused_in_log
+                        .retain(|(refused, _), _| refused != order.as_str());
+                }
                 What::Input { input } if input.observed == (Observed::WaitingAtFloor {}) => {
                     let (Some(part), Ok(general)) =
                         (&input.subject.part, GeneralEntry::try_from(entry.clone()))
@@ -587,14 +600,191 @@ impl Segments {
         if self.flights.contains_key(&key_of) {
             return None;
         }
-        let Some((rebuilt, held)) =
-            self.read_flight(clock, catalogue, history, inputs, reading, handed)
-        else {
-            self.unread.insert(key_of, handed.effect.receipt.clone());
-            return stated_value(history, inputs, reading, handed);
-        };
-        self.flights.insert(key_of, rebuilt);
+        let (rebuilt, held) =
+            match self.read_flight(clock, catalogue, history, inputs, reading, handed) {
+                Ok(read) => read,
+                Err(why) => {
+                    // Held unread: never handed over again, and held in the exposures at the value it states. It is timed
+                    // from its start effect's logged time where that reads, and declared stuck at once where it doesn't
+                    // (`Segments::unread_since`), and the reopening raises it to the operator (`Segments::raise_unread`).
+                    self.unread.insert(
+                        key_of,
+                        Unread {
+                            effect: handed.effect.receipt.clone(),
+                            why,
+                            since: logged_start(&history[handed.at].1),
+                            moved_on: moved_on(inputs, handed.order, handed.segment),
+                        },
+                    );
+                    return stated_value(history, inputs, reading, handed);
+                }
+            };
+        self.flights.insert(key_of.clone(), rebuilt);
+        self.payer_instruction_rebuilt(catalogue, history, inputs, reading, handed, &key_of);
         held.map(|operation| Hold::Route(Box::new(operation)))
+    }
+
+    /// The payer instruction a part's withdrawal rebuilt in flight, its outcome not final, still hands the payer
+    /// (provider-role 5.0.0): taken again from the withdrawal's own results the log names, about its order, segment and
+    /// transaction, each read back from the evidence store and judged again, its signature verified, as the judge
+    /// counted it when it was received; never from a field kept apart. They are read in the log's order, as a Core that
+    /// ran on took them: one carrying an instruction that passes the contract's check takes it, unless it doesn't
+    /// replace the one held (`super::replaces`: made later, or at the same time and valid until later, so the log's
+    /// order never moves the payer back to an older one). Two kinds of statement change that:
+    /// - one saying the withdrawal ended (succeeded, or failed, or refused, for good or until a known time, whatever
+    ///   its `made_at`) ends the walk with nothing held and marks the flight as a live Core does, so no later statement
+    ///   nor answer brings the instruction back;
+    /// - one that can't be read back or whose signature fails (failing closed) marks nothing itself: what it said is
+    ///   unknown, so nothing from it on is held (an older one after it may be one a live Core had already replaced),
+    ///   and no time is guessed for it (the log's own is not the reserve's). The walk goes on past it all the same,
+    ///   looking only for a final word that verifies, which marks the flight as above. Without one, the payer is told
+    ///   nothing until the reserve's next answer, which is taken live.
+    ///
+    /// One whose signature verifies but that the judge doesn't count, held to the withdrawal's reserve, is passed over,
+    /// as a live Core passes over it: another maker's statement about the same transaction (a second actor's
+    /// confirmation, say, `Segments::late_statement`'s `Says::Nothing`), or the reserve's own that doesn't count.
+    fn payer_instruction_rebuilt(
+        &mut self,
+        catalogue: &Catalogue,
+        history: &[(Receipt, Entry)],
+        inputs: &[RecordedInput],
+        reading: &mut dyn Reopening,
+        handed: &Handed<'_>,
+        key: &(String, String),
+    ) {
+        let Some(flight) = self.flights.get(key) else {
+            return;
+        };
+        if flight.place != 0 || flight.ended || flight.outcome.as_ref().is_some_and(is_final) {
+            return;
+        }
+        let (transaction, statement) = (flight.transaction.clone(), flight.statement.clone());
+        let Some((record_id, _, plan)) = plan_of(inputs, handed.order, handed.segment) else {
+            return;
+        };
+        let Some(record) = reading.record(&record_id) else {
+            return;
+        };
+        let Some(operation) = operation_of(&record, &plan) else {
+            return;
+        };
+        if operation.kind != rutent_contracts::router_api::OperationKind::Withdrawal {
+            return;
+        }
+        let (Some(cited), Some((part_at, part))) = (
+            sign::cited(&record, operation),
+            part_of(inputs, handed.order, handed.segment),
+        ) else {
+            return;
+        };
+        let units = Units {
+            origin_decimals: operation.from.asset.decimals,
+            out_decimals: operation.to.asset.decimals,
+        };
+        /// What a kept statement came to when judged again.
+        enum Read {
+            /// Counted as the withdrawal's reserve's own word, with its bytes.
+            Counted(Box<Counted>, Vec<u8>),
+            /// Its signature verifies, but a live Core took it as saying nothing of the instruction.
+            Ignored,
+            /// Unreadable, or its signature fails.
+            Lost,
+        }
+        let mut held = None;
+        let mut ended = false;
+        let mut lost = false;
+        for (_, entry) in &history[handed.at..] {
+            let Entry::Stated(stated) = entry else {
+                continue;
+            };
+            if stated.what.statement.as_str() != RESULT_SHAPE
+                || stated.about.as_ref().is_none_or(|a| {
+                    a.order.as_ref() != Some(handed.order)
+                        || a.segment.as_ref() != Some(handed.segment)
+                        || a.transaction.as_ref() != Some(&transaction)
+                })
+            {
+                continue;
+            }
+            let at = u64::try_from(stated.received_at.unix_nanos() / 1_000_000_000)
+                .ok()
+                .map(rutent_prov::catalogue::Instant);
+            let read = match (reading.kept(&stated.commitment), at) {
+                (Some(bytes), Some(at)) => {
+                    let began = Began::from_log(
+                        &statement.made_at,
+                        handed.timeline,
+                        handed.at,
+                        statement.protocol_version.as_str(),
+                        at,
+                    );
+                    match judge(
+                        catalogue,
+                        (at, &began),
+                        handed.provider,
+                        &statement.statement,
+                        cited.terms,
+                        cited.quoted.as_ref(),
+                        units,
+                        &bytes,
+                    ) {
+                        Ok(counted) => Read::Counted(Box::new(counted), bytes),
+                        // Its signature verifies, but it isn't a word of the withdrawal's reserve that counts: another
+                        // maker's, or the reserve's own that the judge doesn't count. A live Core takes it as saying
+                        // nothing of the instruction (`Segments::late_statement`'s `Says::Nothing`, or not counted),
+                        // and so does this one.
+                        Err(_)
+                            if catalogue
+                                .verify_statement_under(&bytes, at, &began.versions, began.at)
+                                .is_ok() =>
+                        {
+                            Read::Ignored
+                        }
+                        Err(_) => Read::Lost,
+                    }
+                }
+                _ => Read::Lost,
+            };
+            match read {
+                Read::Counted(counted, _)
+                    if matches!(
+                        *counted,
+                        Counted::Succeeded { .. }
+                            | Counted::Failed
+                            | Counted::Refused(Refusal::Final(_) | Refusal::LiftsAtKnownTime(_))
+                    ) =>
+                {
+                    held = None;
+                    ended = true;
+                    break;
+                }
+                Read::Ignored => {}
+                // Unreadable, or its signature fails: nothing is held from here on, but a later final word that
+                // verifies still marks the flight.
+                Read::Lost => {
+                    held = None;
+                    lost = true;
+                }
+                Read::Counted(..) if lost => {}
+                Read::Counted(_, bytes) => {
+                    held = super::newer_of(held, super::payer_instruction_made(&bytes));
+                }
+            }
+        }
+        if ended && let Some(flight) = self.flights.get_mut(key) {
+            flight.payer_instruction_ended = true;
+        }
+        if let Some((instruction, made_at)) = held {
+            self.payer_instructions.insert(
+                key.clone(),
+                super::HeldPayerInstruction {
+                    part_at,
+                    part,
+                    instruction,
+                    made_at,
+                },
+            );
+        }
     }
 
     fn read_flight(
@@ -605,10 +795,24 @@ impl Segments {
         inputs: &[RecordedInput],
         reading: &mut dyn Reopening,
         handed: &Handed<'_>,
-    ) -> Option<(InFlight, Option<Operation>)> {
-        let (record_id, place, plan) = plan_of(inputs, handed.order, handed.segment)?;
-        let record = reading.record(&record_id)?;
-        let operation = operation_of(&record, &plan)?.clone();
+    ) -> Result<(InFlight, Option<Operation>), SegmentNotRead> {
+        // When its start effect was logged: the stuck watch times a carried segment from here, so a restart doesn't reset
+        // its clock (`REQ-ORD-29`). A `move_value` effect is an entry Core stamped itself with its own clock, so this
+        // is unreachable for a Core-written log. Were it ever to fail, the flight is not rebuilt on a guessed start
+        // (the reopening's own clock would quietly bring the reset back): the segment is held unread, in debug and
+        // release alike, as any segment that can't be read back is, held at its provider and counted by the ceilings.
+        // A segment held unread is timed by the stuck watch from the logged time where that reads, and declared stuck at
+        // once where it doesn't, and the reopening raises it to the operator (`Segments::unread_since`,
+        // `Segments::raise_unread`, public issue #706).
+        let started = logged_start(&history[handed.at].1).ok_or(SegmentNotRead::StartNotTimed)?;
+        let (record_id, place, plan) =
+            plan_of(inputs, handed.order, handed.segment).ok_or(SegmentNotRead::PlanNotRead)?;
+        let record = reading
+            .record(&record_id)
+            .ok_or(SegmentNotRead::RecordNotRead)?;
+        let operation = operation_of(&record, &plan)
+            .ok_or(SegmentNotRead::OperationNotRead)?
+            .clone();
         // The operator's question about the segment, the last before its effect: its transaction and signed bytes.
         let (question_receipt, question, transaction) = history[..handed.at]
             .iter()
@@ -625,9 +829,13 @@ impl Segments {
                     Some((receipt.clone(), stated.clone(), transaction))
                 }
                 _ => None,
-            })?;
-        let bytes = reading.kept(&question.commitment)?;
-        let statement: Statement<ProviderOperation> = serde_json::from_slice(&bytes).ok()?;
+            })
+            .ok_or(SegmentNotRead::QuestionNotRead)?;
+        let bytes = reading
+            .kept(&question.commitment)
+            .ok_or(SegmentNotRead::StatementNotRead)?;
+        let statement: Statement<ProviderOperation> =
+            serde_json::from_slice(&bytes).map_err(|_| SegmentNotRead::StatementNotRead)?;
         let caller = history
             .iter()
             .find_map(|(receipt, entry)| match entry {
@@ -651,14 +859,16 @@ impl Segments {
         steps.insert(
             "question",
             Step {
-                entry: GeneralEntry::try_from(Entry::Stated(appended)).ok()?,
+                entry: GeneralEntry::try_from(Entry::Stated(appended))
+                    .map_err(|_| SegmentNotRead::EntryNotRead)?,
                 receipt: Some(question_receipt),
             },
         );
         steps.insert(
             "effect",
             Step {
-                entry: GeneralEntry::try_from(history[handed.at].1.clone()).ok()?,
+                entry: GeneralEntry::try_from(history[handed.at].1.clone())
+                    .map_err(|_| SegmentNotRead::EntryNotRead)?,
                 receipt: Some(handed.effect.receipt.clone()),
             },
         );
@@ -771,7 +981,7 @@ impl Segments {
             (Some(SegmentOutcome::Settled { .. }), Some(judged)) => {
                 let started_at = match &history[handed.at].1 {
                     Entry::Verified(v) => v.when.at.clone(),
-                    Entry::Stated(_) => return None,
+                    Entry::Stated(_) => return Err(SegmentNotRead::EntryNotRead),
                 };
                 charged_of(
                     handed,
@@ -801,11 +1011,13 @@ impl Segments {
             begun: true,
             carried: true,
             answered,
-            started: Some(clock.now()),
+            // When its start effect was logged, the time the charge above is made at (read first, above).
+            started: Some(started),
             unknown: Vec::new(),
             steps,
             evidence: None,
             graded: None,
+            graded_on: None,
             kept: None,
             fees: None,
             ended: outcome.as_ref().is_some_and(is_final),
@@ -852,8 +1064,10 @@ impl Segments {
                 ),
                 Entry::Stated(_) => false,
             }),
+            // Rebuilt from the withdrawal's own statements once the flight is in (`payer_instruction_rebuilt`).
+            payer_instruction_ended: false,
         };
-        Some((flight, held))
+        Ok((flight, held))
     }
 
     /// The measure records a restart dropped, kept again for the writer (`REQ-AUD-7`, `T-020-46`): each segment
@@ -1086,21 +1300,10 @@ impl Segments {
             else {
                 continue;
             };
-            let moved_on = inputs.iter().any(|i| {
-                i.subject.order.as_str() == order
-                    && i.subject
-                        .segment
-                        .as_ref()
-                        .is_some_and(|s| s.as_str() == segment)
-                    && matches!(
-                        i.observed,
-                        Observed::SegmentSettled { .. } | Observed::ReversalCompleted { .. }
-                    )
-            });
             let (Some(order_id), Some(segment_id)) = (Id::new(order), Id::new(segment)) else {
                 continue;
             };
-            if moved_on || self.retired_in_the_log(order, segment) {
+            if moved_on(inputs, &order_id, &segment_id) || self.retired_in_the_log(order, segment) {
                 continue;
             }
             let _ = exposures.hold_resting(&order_id, &segment_id, provider, asset, amount);
@@ -1121,7 +1324,7 @@ impl Segments {
     /// Whether `segment` of `order` is one a reopened Core holds as acted on, though it couldn't read its operation
     /// back: it is never handed over again (`INV-8`).
     pub(super) fn unread_effect(&self, at: &(String, String)) -> Option<&Receipt> {
-        self.unread.get(at)
+        self.unread.get(at).map(|unread| &unread.effect)
     }
 }
 
@@ -1357,6 +1560,23 @@ fn plan_of(inputs: &[RecordedInput], order: &Id, segment: &Id) -> Option<(Id, us
         })
 }
 
+/// The part of `order` whose first route holds `segment`: its place in the route chosen, and its id.
+fn part_of(inputs: &[RecordedInput], order: &Id, segment: &Id) -> Option<(usize, Id)> {
+    inputs
+        .iter()
+        .filter(|i| i.subject.order.as_str() == order.as_str())
+        .find_map(|input| match &input.observed {
+            Observed::RouteChosen { parts, .. } => parts.iter().enumerate().find_map(|(at, p)| {
+                p.segments
+                    .iter()
+                    .any(|s| s.segment_id.as_str() == segment.as_str())
+                    .then(|| Some((at, Id::new(p.part_id.as_str())?)))
+                    .flatten()
+            }),
+            _ => None,
+        })
+}
+
 /// The chosen route's operation a segment's plan names: its provider, kind and ends.
 fn operation_of<'a>(record: &'a DecisionRecord, plan: &SegmentPlan) -> Option<&'a Operation> {
     record
@@ -1550,6 +1770,20 @@ fn settled_result(
     })
 }
 
+/// When the log took a segment's start effect: its reading on Core's clock, to the nanosecond. `None` for an entry
+/// Core didn't stamp itself, or a time before the epoch: neither is a Core-written effect, and the flight is then not
+/// rebuilt.
+fn logged_start(entry: &Entry) -> Option<Reading> {
+    let Entry::Verified(v) = entry else {
+        return None;
+    };
+    let nanos = u128::try_from(v.when.at.unix_nanos()).ok()?;
+    Some(Reading {
+        seconds: u64::try_from(nanos / 1_000_000_000).ok()?,
+        nanos: u32::try_from(nanos % 1_000_000_000).ok()?,
+    })
+}
+
 /// The charge of a segment rebuilt settled, as the check needs it (`Segments::note_charge`'s): what its result took in
 /// and charged, when its `move_value` effect started it, and the formula its route was priced on, so a charge the log
 /// holds a raise of is answered `AlreadyRaised` and one it doesn't is checked as a Core that ran on checks it
@@ -1720,5 +1954,232 @@ mod rebuilt_tries_tests {
         assert_eq!(rebuilt_tries(&reads, &[]).get(&key("s1")), Some(&3));
         let only_tick: Vec<_> = (0..40).map(|_| (key("s1"), ReadBy::Tick)).collect();
         assert_eq!(rebuilt_tries(&only_tick, &[]).get(&key("s1")), None);
+    }
+}
+
+#[cfg(test)]
+mod refused_in_log_tests {
+    use std::cell::Cell;
+
+    use rutent_contracts::core_internal::{Entry, Receipt};
+    use serde_json::{Value, json};
+
+    use super::*;
+    use crate::snapshot::Reading;
+
+    struct At(Cell<Reading>);
+
+    impl Clock for At {
+        fn now(&self) -> Reading {
+            self.0.get()
+        }
+    }
+
+    /// A Core that reopens reads nothing beside its log: it fails closed on what it cannot read back.
+    struct Unread;
+
+    impl Reopening for Unread {
+        fn record(&self, _: &Id) -> Option<DecisionRecord> {
+            None
+        }
+
+        fn kept(&mut self, _: &Digest) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    fn receipt(index: usize) -> Receipt {
+        serde_json::from_value(json!({
+            "log": "log-1",
+            "index": index,
+            "entry": { "algorithm": "sha-256", "value": format!("{index:064x}") },
+        }))
+        .expect("a receipt")
+    }
+
+    fn fixture() -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/core-internal/fixtures/valid/verified-entry-of-an-effect.json");
+        serde_json::from_slice(&std::fs::read(path).expect("the fixture")).expect("JSON")
+    }
+
+    /// Core's refusal of `order` for no route right now, under the route's decision record `request`.
+    fn refusal(order: &str, request: &str) -> Entry {
+        let mut entry = fixture();
+        entry["what"] = json!({
+            "call": "order_refusal", "request": request, "order": order, "class": "no_route_right_now",
+        });
+        entry["outcome"] = json!({ "status": "observed" });
+        serde_json::from_value(entry).expect("a refusal")
+    }
+
+    /// The hand-over of `order`'s segment.
+    fn hand_over(order: &str) -> Entry {
+        let mut entry = fixture();
+        entry["what"]["action"]["order"] = json!(order);
+        serde_json::from_value(entry).expect("an effect")
+    }
+
+    fn reopened(entries: Vec<Entry>) -> Segments {
+        let history: Vec<(Receipt, Entry)> = entries
+            .into_iter()
+            .enumerate()
+            .map(|(at, entry)| (receipt(at), entry))
+            .collect();
+        let clock = At(Cell::new(Reading::at(1_000)));
+        Segments::reopened(
+            &clock,
+            &Catalogue::new(),
+            &history,
+            &mut Unread,
+            &mut Exposures::new(),
+        )
+    }
+
+    /// A Core that reopens keeps no transaction for a move's next try (`INV-7`): what a refused move kept lives in memory only,
+    /// so the log's hand-over of the order, however many it holds, rebuilds none, and the segment draws a fresh one.
+    // verifies: INV-7
+    #[test]
+    fn a_reopened_core_keeps_no_transaction_for_a_moves_next_try() {
+        let segments = reopened(vec![hand_over("ord-17"), refusal("ord-17", "req-a")]);
+        assert_eq!(segments.kept_moves.len(), 0);
+    }
+
+    /// A refusal the log holds and the order's hand-over after it: the guard passed, so the refusal is history and a Core
+    /// that reopens answers no later refusal of the order with it. A refusal after the hand-over, and the refusals of
+    /// another order, stay.
+    // verifies: NFR-6, INV-8
+    #[test]
+    fn refusal_before_the_orders_hand_over_is_history_after_a_reopen() {
+        let segments = reopened(vec![
+            refusal("ord-17", "req-a"),
+            refusal("ord-18", "req-b"),
+            hand_over("ord-17"),
+            refusal("ord-17", "req-c"),
+        ]);
+        let held: Vec<_> = segments.refused_in_log.keys().cloned().collect();
+        assert_eq!(
+            held,
+            vec![
+                ("ord-17".to_owned(), "req-c".to_owned()),
+                ("ord-18".to_owned(), "req-b".to_owned()),
+            ],
+            "the refusal before the hand-over is gone, the one after it and another order's stay"
+        );
+    }
+
+    fn valid(name: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../contracts/core-internal/fixtures/valid")
+            .join(format!("{name}.json"));
+        serde_json::from_slice(&std::fs::read(path).expect("the fixture")).expect("JSON")
+    }
+
+    /// The log's own entry of the raise Core made about a reserve-owned node.
+    fn reserve_raise(order: &str, why: &str) -> Entry {
+        let mut raise = valid("raise-of-a-reserve-holding-settled-into-without-a-kept-holder");
+        raise["difference"]["order"] = json!(order);
+        raise["difference"]["why"] = json!(why);
+        let mut entry = fixture();
+        entry["what"] = json!({ "call": "raise", "raise": raise });
+        entry["outcome"] = json!({ "status": "done" });
+        serde_json::from_value(entry).expect("a raise entry")
+    }
+
+    /// A Core that reopens on a log that holds a reserve refusal doesn't raise it again: L2.
+    // verifies: REQ-CAT-23
+    #[test]
+    fn a_reserve_refusal_the_log_holds_is_not_raised_again_after_a_reopen() {
+        use rutent_contracts::core_internal::ReserveHolding;
+        let segments = reopened(vec![
+            reserve_raise("ord-17", "held_not_kept"),
+            reserve_raise("ord-18", "kept_not_live"),
+        ]);
+        let held = |order: &str, why| {
+            segments
+                .reserve_raised
+                .contains(&(order.to_owned(), "polygon".to_owned(), why))
+        };
+        assert!(held("ord-17", ReserveHolding::HeldNotKept));
+        assert!(held("ord-18", ReserveHolding::KeptNotLive));
+        assert!(!held("ord-17", ReserveHolding::KeptNotLive));
+        assert!(!held("ord-19", ReserveHolding::HeldNotKept));
+    }
+
+    /// A real reopen, not `note_kept` called by hand: the holder each segment's evidence kept is back, by order, segment
+    /// and node, with the entry that keeps it (F1, M1).
+    // verifies: REQ-CAT-23
+    #[test]
+    fn a_reopened_core_has_the_holder_each_segments_evidence_kept() {
+        let mut evidence = valid("verified-entry-of-evidence-held-at-a-reserve-owned-node");
+        let mut again = evidence.clone();
+        evidence["what"]["segment"] = json!("seg-a");
+        again["what"]["segment"] = json!("seg-b");
+        again["what"]["movement"]["held"]["holder"] =
+            json!({ "kind": "operator", "reference": "wallet-module" });
+        let to_entry = |v: Value| serde_json::from_value::<Entry>(v).expect("an evidence entry");
+        let segments = reopened(vec![to_entry(evidence), to_entry(again)]);
+        let kept = |segment| segments.kept_holder("ord-17", "ledger-in", Some(segment));
+        assert_eq!(kept("seg-a").map(|k| k.evidence.clone()), Some(receipt(0)));
+        assert_eq!(kept("seg-b").map(|k| k.evidence.clone()), Some(receipt(1)));
+        assert!(matches!(
+            kept("seg-a").map(|k| &k.held.holder),
+            Some(rutent_contracts::core_internal::Holder::Reserve { .. })
+        ));
+        assert!(matches!(
+            kept("seg-b").map(|k| &k.held.holder),
+            Some(rutent_contracts::core_internal::Holder::Operator { .. })
+        ));
+        assert!(segments.holds_kept_reserve("ord-17", "ledger-in"));
+        // And the gate refuses on what it read back (rule 7: this holds across a restart): the owner's segment goes ahead
+        // while the live entry is the kept reserve's, and no other provider's does, nor anyone's once the entry is
+        // another reserve's, or is no longer in force.
+        use rutent_prov::catalogue::{HoldingAccount, HoldingSource};
+        let live = |owner: &str| HoldingAccount {
+            reference: owner.to_owned(),
+            source: HoldingSource::Reserve {
+                owner: owner.to_owned(),
+                publisher: "publisher-q".to_owned(),
+                asset: "USDC".to_owned(),
+            },
+            address: Some("0x00000000000000000000000000000000000a11ce".to_owned()),
+        };
+        let kept = segments
+            .kept_holder("ord-17", "ledger-in", Some("seg-a"))
+            .map(|k| &k.held);
+        use super::reserve::gate;
+        use rutent_contracts::core_internal::ReserveHolding;
+        assert_eq!(
+            gate(Some(&live("reserve-q")), true, kept, "reserve-q"),
+            Ok(())
+        );
+        assert_eq!(
+            gate(Some(&live("reserve-q")), true, kept, "another"),
+            Err(ReserveHolding::OutByAnother)
+        );
+        assert_eq!(
+            gate(Some(&live("reserve-r")), true, kept, "reserve-r"),
+            Err(ReserveHolding::KeptNotLive)
+        );
+        assert_eq!(
+            gate(Some(&live("reserve-q")), false, kept, "reserve-q"),
+            Err(ReserveHolding::KeptNotLive)
+        );
+        let none = segments
+            .kept_holder("ord-17", "ledger-in", Some("seg-zzz"))
+            .map(|k| &k.held);
+        assert_eq!(
+            gate(Some(&live("reserve-q")), true, none, "reserve-q"),
+            Err(ReserveHolding::HeldNotKept),
+            "a segment the log kept no holder for lets nothing leave"
+        );
+    }
+
+    /// With no hand-over after it, the refusal stands: it is the answer while the guard refuses the same route.
+    // verifies: NFR-6, INV-8
+    #[test]
+    fn refusal_with_no_hand_over_after_it_stands_after_a_reopen() {
+        let segments = reopened(vec![refusal("ord-17", "req-a")]);
+        assert_eq!(segments.refused_in_log.len(), 1);
     }
 }

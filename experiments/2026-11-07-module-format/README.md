@@ -11,7 +11,7 @@ opened by: T-008-01
 An experiment under Narthex's experiment mechanism (Narthex `REQ-EXP-1` to `REQ-EXP-7`), as `PLAN.md` `M1` and
 `DEC-7` require. It binds each candidate format to the module-boundary suite (`T-003-03`, `DEC-5`), runs one stand-in
 module per provider category in two languages, and scores each format and language, without loading the owner with
-every question it raises. Only its definitive shape reaches the owner's form, as one adoption item (Narthex
+every question it raises. Only its definitive shape reaches the owner, as one adoption item (Narthex
 `REQ-EXP-7`).
 
 This page holds the record's fields in the order Narthex `REQ-EXP-1` names them: id, start date, question, scope,
@@ -192,10 +192,9 @@ it publishes, not how safe it is.
 
 ## Decision log
 
-[`decisions.json`](decisions.json): the questions and defaults raised inside this experiment, in the decision
-form's item format (Narthex `REQ-EXP-2`, Narthex `REQ-DEC-1`). It is committed with the experiment (Narthex
-`ASM-48`) and never goes to the owner's inbox. A reserved item, such as a licence decision, is not filed here: it
-needs the owner's explicit answer, and it reaches the owner's form with the adoption item at `T-008-04`.
+[`decisions.json`](decisions.json): the questions and defaults raised inside this experiment, as items (Narthex `REQ-EXP-2`, Narthex `REQ-DEC-1`). It is committed with the experiment (Narthex
+`ASM-48`). A reserved item, such as a licence decision, is not filed here: it
+needs the owner's explicit answer, and it reaches the owner with the adoption item at `T-008-04`.
 
 ## Draft changes
 
@@ -277,10 +276,10 @@ Not promoted. The experiment is open until the owner answers the adoption item.
 for v0, with no second format kept. It drafted the adoption item `exp2-adopt-format` in
 [`drafts/adoption-item.json`](drafts/adoption-item.json), with [`outcome.md`](outcome.md) as its ref, and the licence
 item its recommended option needs first, `licence-llvm-exception`, in
-[`drafts/licence-item.json`](drafts/licence-item.json). Both are on the owner's form once published there. When the
+[`drafts/licence-item.json`](drafts/licence-item.json). Both go to the owner once published. When the
 owner answers, this section records one of:
 
-- **adopted:** the adoption item on the owner's form, with [`outcome.md`](outcome.md) as its ref (Narthex
+- **adopted:** the adoption question for the owner's ruling, with [`outcome.md`](outcome.md) as its ref (Narthex
   `REQ-EXP-7`), naming the format or formats; once the owner answers, the one amendment to ADR-0003, the one plan
   decision, the `THR-85` re-check and the questions that still need the owner, at most three, that promotion
   consolidates from this record (Narthex `REQ-EXP-5`), with where each landed;

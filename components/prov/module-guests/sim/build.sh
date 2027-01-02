@@ -5,7 +5,7 @@
 #   CARGO_TARGET_DIR=<a build directory for the guests only> ./build.sh <output directory>
 #
 # It needs: cargo and rustc with the wasm32-unknown-unknown target (rustup). It writes `sim-{role}-sandboxed.wasm`
-# for each role and `sim-outside.wasm` to the output directory, and `built` there when it is done. The core modules
+# for each role, `sim-outside.wasm` and the launch stub's two parts to the output directory, and `built` there when it is done. The core modules
 # are wrapped into components by the module guests' tool: $RUTENT_GUEST_TOOL names a built one, else it is built
 # here. It downloads nothing beyond the crates `../Cargo.lock` pins.
 set -euo pipefail
@@ -40,6 +40,16 @@ for role in "${roles[@]}"; do
         --target wasm32-unknown-unknown --features "sandboxed,$role"
     "$tool" componentize "$target/wasm32-unknown-unknown/release/rutent_sim_provider.wasm" \
         "$out/sim-$role-sandboxed.wasm"
+done
+
+# The launch stub (`D-M1`), whose outside part is built on the outside-part runner: the test deployment lets it join
+# beside the simulated providers, as `launch-stub-sandboxed.wasm` and `launch-stub-outside.wasm`.
+for part in sandboxed outside; do
+    say "building the launch stub's $part part"
+    cargo build --quiet --release --locked --manifest-path "$manifest" -p rutent-launch-stub \
+        --target wasm32-unknown-unknown --features "$part"
+    "$tool" componentize "$target/wasm32-unknown-unknown/release/rutent_launch_stub.wasm" \
+        "$out/launch-stub-$part.wasm"
 done
 
 say "building the outside part"

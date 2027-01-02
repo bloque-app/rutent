@@ -426,7 +426,9 @@ fn provider_crashing_mid_operation_leaves_the_operations_outbound_calls_recorded
         .network("sim-reserve-bank")
         .expect("its network");
     assert!(matches!(
-        network.status(&MovementId::new("tx-crash").expect("an id")),
+        network.status(
+            &MovementId::new(rutent_conformance::sim::movement_id("tx-crash", 0)).expect("an id")
+        ),
         Status::Final(_)
     ));
     // Asked again, the new process finds the book as the crashed one left it, and answers the same way.
@@ -521,8 +523,9 @@ fn a_provider_scripted_to_deliver_short_gives_less_than_it_took_in_and_the_netwo
         .world()
         .network("sim-reserve-bank")
         .expect("its network");
-    let Status::Final(movement) = network.status(&MovementId::new("tx-short").expect("an id"))
-    else {
+    let Status::Final(movement) = network.status(
+        &MovementId::new(rutent_conformance::sim::movement_id("tx-short", 0)).expect("an id"),
+    ) else {
         panic!("the network holds the movement");
     };
     assert_eq!(movement.amount, "9500");
@@ -548,8 +551,9 @@ fn a_withdrawal_scripted_to_deliver_short_still_moved_all_that_entered_on_its_ne
         .world()
         .network("sim-reserve-bank")
         .expect("its network");
-    let Status::Final(movement) = network.status(&MovementId::new("tx-short").expect("an id"))
-    else {
+    let Status::Final(movement) = network.status(
+        &MovementId::new(rutent_conformance::sim::movement_id("tx-short", 0)).expect("an id"),
+    ) else {
         panic!("the network holds the movement");
     };
     assert_eq!(movement.amount, "10000");
@@ -589,7 +593,8 @@ fn a_provider_scripted_to_deliver_in_pieces_leaves_a_movement_on_the_network_for
     let network = fleet.world().network("polygon").expect("a network");
     let mut total = 0_u128;
     for n in 1..=3 {
-        let id = MovementId::new(format!("tx-pieces.{n}")).expect("an id");
+        let id = MovementId::new(rutent_conformance::sim::movement_id("tx-pieces", n - 1))
+            .expect("an id");
         let status = network.status(&id);
         // Two confirmations settle a movement on this network, and no block has been added yet.
         let (Status::Pending(movement) | Status::Final(movement)) = status else {
@@ -629,6 +634,42 @@ fn a_reserve_confirms_a_reversal_through_the_platform_only_when_scripted_to() {
     // It is the reserve's own signed word, and it stays on its book: the next question, with no script, is yes too.
     let again = answered(fleet.handle("sim-reserve", &ask("tx-c3")));
     assert_eq!(again["outcome"]["status"], "confirmed");
+}
+
+/// A simulated provider whose world names no deployment takes the one its operation's envelope names (`T-030-16`, the
+/// engineer's ruling item 10): what it nests in its answer is in that deployment. The platform's signer still refuses
+/// a nested statement for another deployment than the platform's: a verifier asked under another deployment gets its
+/// judgement signed by no one (malformed output), and one asked under the platform's own is answered and signed.
+// verifies: REQ-PRT-1, THR-8
+#[test]
+fn nested_statement_for_another_deployment_than_the_platforms_is_refused_where_the_world_names_none()
+ {
+    let mut fleet = fleet_of(&[Spec::of(Role::Verifier, "sim-verifier")]);
+    fleet
+        .world()
+        .forget_state("sim-verifier", rutent_conformance::sim::DEPLOYMENT_KEY);
+    let ask = |context: &SuiteContext| {
+        operation(
+            context,
+            json!({
+                "kind": "judgement",
+                "provider": "sim-verifier",
+                "subject": context.subject,
+                "class": "kyc.natural_person",
+            }),
+        )
+    };
+    let mut elsewhere = SuiteContext::default();
+    elsewhere.deployment.name = "another-deployment".into();
+    // A fresh process each time, so the provider is built from the first operation it is handed.
+    assert!(fleet.platform.restart("sim-verifier"));
+    match fleet.handle("sim-verifier", &ask(&elsewhere)) {
+        Handled::Refused(PlatformRefusal::MalformedOutput) => {}
+        other => panic!("another deployment's judgement was signed: {other:?}"),
+    }
+    assert!(fleet.platform.restart("sim-verifier"));
+    let own = answered(fleet.handle("sim-verifier", &ask(&SuiteContext::default())));
+    assert_eq!(own["outcome"]["status"], "judged", "{own}");
 }
 
 // verifies: DEC-24, REQ-ORD-41
@@ -696,7 +737,8 @@ fn two_private_nodes_each_record_their_inner_segments() {
     // Replayed over both nodes against the public movement out, they are consistent.
     let exit_of = |amount: &str| {
         RouteEnd::Public(PublicExit {
-            movement: MovementId::new("tx-b-exit").expect("an id"),
+            movement: MovementId::new(rutent_conformance::sim::movement_id("tx-b-exit", 0))
+                .expect("an id"),
             network: b.bank(),
             destination: "acct-2".to_owned(),
             stated: Stated {
@@ -763,7 +805,11 @@ fn a_providers_movement_counts_on_its_network_only_when_the_network_says_so() {
     );
     let net = |fleet: &mut Fleet| fleet.world().network("polygon").expect("a network").clone();
     assert_eq!(
-        verify_movement(&net(&mut fleet), &id("tx-net"), &expected),
+        verify_movement(
+            &net(&mut fleet),
+            &id(&rutent_conformance::sim::movement_id("tx-net", 0)),
+            &expected
+        ),
         Err(Unmatched::NotFinal)
     );
     fleet
@@ -772,7 +818,11 @@ fn a_providers_movement_counts_on_its_network_only_when_the_network_says_so() {
         .expect("a network")
         .advance(1);
     assert_eq!(
-        verify_movement(&net(&mut fleet), &id("tx-net"), &expected),
+        verify_movement(
+            &net(&mut fleet),
+            &id(&rutent_conformance::sim::movement_id("tx-net", 0)),
+            &expected
+        ),
         Ok(())
     );
     // A movement the network reorgs out before it is final evidences nothing.
@@ -782,9 +832,16 @@ fn a_providers_movement_counts_on_its_network_only_when_the_network_says_so() {
         .network_mut("polygon")
         .expect("a network")
         .reorg(1);
-    assert_eq!(undone, [id("tx-reorged")]);
     assert_eq!(
-        verify_movement(&net(&mut fleet), &id("tx-reorged"), &expected),
+        undone,
+        [id(&rutent_conformance::sim::movement_id("tx-reorged", 0))]
+    );
+    assert_eq!(
+        verify_movement(
+            &net(&mut fleet),
+            &id(&rutent_conformance::sim::movement_id("tx-reorged", 0)),
+            &expected
+        ),
         Err(Unmatched::ReorgedOut)
     );
     // A provider that says it moved value and sent no movement leaves nothing on the network.
@@ -800,7 +857,11 @@ fn a_providers_movement_counts_on_its_network_only_when_the_network_says_so() {
         "succeeded"
     );
     assert_eq!(
-        verify_movement(&net(&mut fleet), &id("tx-hidden"), &expected),
+        verify_movement(
+            &net(&mut fleet),
+            &id(&rutent_conformance::sim::movement_id("tx-hidden", 0)),
+            &expected
+        ),
         Err(Unmatched::UnknownMovement)
     );
 }

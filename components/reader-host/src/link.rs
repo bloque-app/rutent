@@ -6,6 +6,11 @@
 //!   Core: its chain must lead to the operator's CA, the one trust anchor (no built-in root store), and it must be
 //!   valid for the subject name the host's configuration names for Core. A connection with no certificate, one the CA
 //!   didn't issue, or one for another name fails its handshake, and nothing is read from it.
+//!   **Through a listed intermediate** (`m4-operator-ca`, `T-030-23`): the chain must pass through one of the
+//!   [`Intermediates`] the host's configuration lists by fingerprint, as the core host's transport and Core's own link hold
+//!   theirs. A client certificate under any other intermediate, even one the root signed, or one the root signed itself,
+//!   fails its handshake, so an intermediate withdrawn from the list reaches no reader host, and a host that lists none
+//!   does not start.
 //! - **The host's certificate** is the one the operator's CA issued under the subject name the listing names. Core
 //!   holds it to that CA and that name, never to a pinned leaf, so the leaf may be rotated under the same CA and name
 //!   with no listing change; the host reads its chain and key at start.
@@ -84,6 +89,10 @@ pub struct LinkLimits {
     pub handshake: Duration,
     /// [`IDLE`] by default.
     pub idle: Duration,
+    /// Whether each accepted link is logged to standard error (`--log-links`): off by default, since a host a test
+    /// starts shares its standard error with the test's runner, and a line there can land inside libtest's own result
+    /// lines. The standalone deployment asks for it, as its test reads those lines.
+    pub log_links: bool,
 }
 
 impl Default for LinkLimits {
@@ -95,6 +104,7 @@ impl Default for LinkLimits {
             reserved_for_core: RESERVED_FOR_CORE,
             handshake: HANDSHAKE,
             idle: IDLE,
+            log_links: false,
         }
     }
 }
@@ -111,6 +121,64 @@ impl core::fmt::Display for LinkError {
 
 impl core::error::Error for LinkError {}
 
+/// The fingerprint an accepted intermediate is listed by: the SHA-256 digest of its certificate (DER), in lower-case
+/// hexadecimal.
+pub fn fingerprint_of(certificate: &[u8]) -> String {
+    use core::fmt::Write as _;
+    ring::digest::digest(&ring::digest::SHA256, certificate)
+        .as_ref()
+        .iter()
+        .fold(String::with_capacity(64), |mut text, byte| {
+            let _ = write!(text, "{byte:02x}");
+            text
+        })
+}
+
+/// The intermediates of the operator's CA the host accepts, each by the SHA-256 digest of its certificate (DER) in
+/// lower-case hexadecimal (`m4-operator-ca`, `T-030-23`): the list Core's transport and Core's link read, read here from the
+/// host's own configuration at start. A chain through any other intermediate is refused, even one the root signed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Intermediates(std::collections::BTreeSet<String>);
+
+impl Intermediates {
+    /// The intermediates `fingerprints` name.
+    ///
+    /// # Errors
+    ///
+    /// Where one isn't 64 lower-case hexadecimal digits, or none is given: a host that lists none accepts no chain, which
+    /// is never what it means.
+    pub fn new<S: AsRef<str>>(
+        fingerprints: impl IntoIterator<Item = S>,
+    ) -> Result<Self, LinkError> {
+        let mut listed = std::collections::BTreeSet::new();
+        for fingerprint in fingerprints {
+            let fingerprint = fingerprint.as_ref();
+            let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
+            if fingerprint.len() != 64 || !fingerprint.bytes().all(hex) {
+                return Err(LinkError(
+                    "an accepted intermediate's fingerprint is not a SHA-256 digest in lower-case hexadecimal",
+                ));
+            }
+            listed.insert(fingerprint.to_owned());
+        }
+        if listed.is_empty() {
+            return Err(LinkError(
+                "the host lists no accepted intermediate of the operator's CA",
+            ));
+        }
+        Ok(Intermediates(listed))
+    }
+
+    /// Those of `presented` this list names, in their order: the only intermediates a chain may be built through.
+    pub fn listed<'a>(&self, presented: &[CertificateDer<'a>]) -> Vec<CertificateDer<'a>> {
+        presented
+            .iter()
+            .filter(|c| self.0.contains(&fingerprint_of(c.as_ref())))
+            .cloned()
+            .collect()
+    }
+}
+
 /// The link's TLS: the operator's CA as the one anchor for Core's certificate, the subject name Core's must carry, and
 /// the host's own chain and key.
 #[derive(Clone)]
@@ -126,14 +194,22 @@ impl core::fmt::Debug for LinkTls {
 
 impl LinkTls {
     /// The link's TLS from PEM: `operator_ca` (the operator's CA certificate, the only anchor), `chain` (the host's
-    /// server certificate, then any intermediates), `key` (its private key) and `core_name`, the subject name the
-    /// operator's CA issues Core's client certificate under.
+    /// server certificate, then any intermediates), `key` (its private key), `core_name`, the subject name the
+    /// operator's CA issues Core's client certificate under, and `intermediates`, the fingerprints of the intermediates
+    /// that certificate may chain through.
+    ///
+    /// # Errors
+    ///
+    /// Where a file is unreadable or the certificate and key are no pair, or `intermediates` lists none or one that is no
+    /// fingerprint.
     pub fn new(
         operator_ca: &[u8],
         chain: &[u8],
         key: &[u8],
         core_name: &str,
+        intermediates: &[String],
     ) -> Result<Self, LinkError> {
+        let listed = Intermediates::new(intermediates)?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut roots = RootCertStore::empty();
         for certificate in CertificateDer::pem_slice_iter(operator_ca) {
@@ -163,7 +239,11 @@ impl LinkTls {
         let mut config = ServerConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|_| LinkError("no TLS version is available"))?
-            .with_client_cert_verifier(Arc::new(CoreOnly { inner, core }))
+            .with_client_cert_verifier(Arc::new(CoreOnly {
+                inner,
+                core,
+                listed,
+            }))
             .with_single_cert(chain, key)
             .map_err(|_| LinkError("the host's certificate and key don't make a pair"))?;
         config.session_storage = Arc::new(NoServerSessionStorage {});
@@ -182,6 +262,7 @@ impl LinkTls {
 struct CoreOnly {
     inner: Arc<dyn ClientCertVerifier>,
     core: ServerName<'static>,
+    listed: Intermediates,
 }
 
 impl ClientCertVerifier for CoreOnly {
@@ -203,12 +284,24 @@ impl ClientCertVerifier for CoreOnly {
         intermediates: &[CertificateDer<'_>],
         now: UnixTime,
     ) -> Result<ClientCertVerified, rustls::Error> {
-        let verified = self
-            .inner
-            .verify_client_cert(end_entity, intermediates, now)?;
+        // Through a listed intermediate: the presented ones the list does not name are dropped before the chain is built, and
+        // a certificate the root signed itself, through none, is refused as well.
+        let listed = self.listed.listed(intermediates);
+        let unlisted = || rustls::Error::InvalidCertificate(CertificateError::UnknownIssuer);
+        if listed.is_empty() || self.inner.verify_client_cert(end_entity, &[], now).is_ok() {
+            return Err(unlisted());
+        }
+        let verified = self.inner.verify_client_cert(end_entity, &listed, now)?;
         let parsed = ParsedCertificate::try_from(end_entity)?;
         verify_server_name(&parsed, &self.core)
             .map_err(|_| rustls::Error::InvalidCertificate(CertificateError::NotValidForName))?;
+        // The web PKI checks the purpose only where the certificate names one: Core's leaf names clientAuth
+        // (`B-M-PKI-1`).
+        if !crate::pki::names_client_auth(end_entity.as_ref()) {
+            return Err(rustls::Error::InvalidCertificate(
+                CertificateError::InvalidPurpose,
+            ));
+        }
         Ok(verified)
     }
 
@@ -349,11 +442,21 @@ fn serve_connection(
     slot: Shaking<'_>,
 ) -> io::Result<()> {
     let (source, core) = (slot.source, slot.core);
+    let peer = tcp.peer_addr().ok();
     let shaken = handshake(tcp, tls, limits.handshake);
     slot.release();
     let mut stream = shaken?;
     // The handshake held the client to Core's certificate: its source is one Core authenticates from.
     core.authenticated(source);
+    // The address and port Core's link arrived from, as the deployment's path delivers it (`T-030-07` (2), R-SLOT, L8):
+    // Core's own socket where nothing in front of the host rewrites it, which the slots kept for Core rest on, and which
+    // the core host records from its side.
+    if limits.log_links {
+        match peer {
+            Some(peer) => eprintln!("rutent-reader-host: link from Core at {peer}"),
+            None => eprintln!("rutent-reader-host: link from Core at {source}"),
+        }
+    }
     stream.sock.set_read_timeout(Some(limits.idle))?;
     stream.sock.set_write_timeout(Some(limits.idle))?;
     loop {

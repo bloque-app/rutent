@@ -1,0 +1,34 @@
+{
+  "kind": "verified",
+  "who": {
+    "party": "rutent",
+    "acts": "core-host",
+    "role": "core",
+    "kind": "component"
+  },
+  "what": {
+    "call": "revocations",
+    "digest": {
+      "algorithm": "sha-256",
+      "value": "c4b1f2e3a5d6978812ab34cd56ef7890a1b2c3d4e5f60718293a4b5c6d7e8f90"
+    },
+    "follows": {
+      "log": "log-main",
+      "index": 3,
+      "entry": {
+        "algorithm": "sha-256",
+        "value": "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+      }
+    },
+    "removed": [
+      "op-login-3"
+    ]
+  },
+  "when": {
+    "at": "2026-12-03T09:00:00Z",
+    "source": "core_clock"
+  },
+  "outcome": {
+    "status": "observed"
+  }
+}

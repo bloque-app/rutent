@@ -1,0 +1,31 @@
+{
+  "deployment": {
+    "name": "rutent-test",
+    "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+  },
+  "protocol_version": "7.0.0",
+  "shape": "urn:rutent:provider-role:operation",
+  "maker": "rutent-operator",
+  "made_at": "2026-12-24T15:05:00Z",
+  "signature": {
+    "scheme": "ed25519",
+    "key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA",
+    "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+  },
+  "statement": {
+    "kind": "information_answer",
+    "transaction": "tx-info-1",
+    "provider": "reserve-bank-co",
+    "request": "req-1",
+    "about": {
+      "kind": "order",
+      "order": "ord-1"
+    },
+    "schema": {
+      "id": "mobile-payment-made",
+      "version": 1
+    },
+    "answered_by": "holder",
+    "answer": "00123456 0102 04140000000"
+  }
+}

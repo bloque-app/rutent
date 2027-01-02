@@ -59,6 +59,15 @@
     "safe_retry": {
       "description": "Whether a repeat is safe. Where false, a retry is never sent (REQ-CAT-10).",
       "type": "boolean"
+    },
+    "information_schemas": {
+      "description": "The JSON Schemas the provider may ask for more information with (REQ-CAT-25; provider-role 7.0.0), each in the closed subset, at most eight, one id and version once (a Rust rule). Absent, it asks for none.",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 8,
+      "items": {
+        "$ref": "urn:rutent:provider-role:information-schema#/$defs/entry"
+      }
     }
   }
 }

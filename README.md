@@ -30,7 +30,7 @@ Background:
 
 - MUST, MUST NOT, SHOULD, SHOULD NOT and MAY carry their RFC 2119 meaning, and appear only in numbered tables.
 - Identifiers are stable: `REQ-*` requirements, `INV-*` invariants, `AC-*` acceptance criteria, `THR-*` threats, `PS-*` the owner's statements.
-- `R` numbers (R1 to R143) are the owner's rulings. The rulings themselves, the decision form and the working notes are kept in the project's private design repository, so a few citations name files that aren't here (`notes/…`, `decisions/…`).
+- `R` numbers (R1 to R143) are the owner's rulings. The rulings themselves and the working notes are kept in the project's private design repository, so a few citations name files that aren't here (`notes/…`, `decisions/…`).
 
 ## Licence
 

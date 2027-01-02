@@ -1,0 +1,16 @@
+{
+  "call": "revoke_permission",
+  "body": {
+    "role": "operator",
+    "permission": "perm-1",
+    "grantee": {
+      "party": "regulator",
+      "acts": "regulator-login",
+      "role": "regulator",
+      "kind": "person"
+    },
+    "scope": {
+      "kind": "advertised_versions"
+    }
+  }
+}

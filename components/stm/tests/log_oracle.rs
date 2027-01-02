@@ -14,9 +14,13 @@ use rutent_contracts::state_machine::{Order, Outcome, RecordedInput, StateMachin
 use rutent_stm::Stm;
 use serde_json::Value;
 
-/// Cases whose histories hold an input the state machine refuses on purpose, each with its reason. Empty: a case
-/// built to show a row's refusal still stands on a history the state machine would have produced.
-const REFUSED_BY_THE_MACHINE_ON_PURPOSE: [(&str, &str); 0] = [];
+/// Cases whose histories hold an input the state machine refuses on purpose, each with its reason. A case built to
+/// show a row's refusal still stands on a history the state machine would have produced, bar these.
+const REFUSED_BY_THE_MACHINE_ON_PURPOSE: [(&str, &str); 1] = [(
+    "reserve-start-rests-on-its-settled-into-segment--later",
+    "a later movement on the part after its settled segment is what the row refuses; the machine then refuses the \
+     hand-on that follows it, because the part is no longer stuck at that segment",
+)];
 
 fn admission_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

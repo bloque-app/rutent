@@ -213,11 +213,13 @@ impl PolicyLog for Log {
 }
 
 impl Receipted for Log {
-    fn receipted(&mut self) -> Result<Vec<(Receipt, Entry)>, ReadFailure> {
+    fn receipted(
+        &mut self,
+    ) -> Result<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>, ReadFailure> {
         if self.unreadable {
             return Err(ReadFailure::Unavailable);
         }
-        Ok(self.entries.clone())
+        Ok(self.entries.clone().into())
     }
 }
 

@@ -295,7 +295,7 @@ the Linux evidence is `jail-probes.yml`'s runs, recorded at the end of this sect
   `--test-threads=1` in the Linux job. The rlimits are one layer, `Limits`, not in `THR-85`'s list, so not probed.
 - **Gaps and owner items.** (1) The UTS namespace stops nothing alone against an unprivileged jail: the user namespace
   already refuses `sethostname` (`EPERM`), and the probe shows only that a rename made with the power stays inside.
-  The row's rule makes this **an item for the owner's form**: keep the namespace as depth, or drop it. Owner: Pablo.
+  The row's rule makes this **a question for the owner's ruling**: keep the namespace as depth, or drop it. Owner: Pablo.
   (2) The release scan is a string scan of a binary: it shows the names are not compiled in, not that no other
   switch can exist; `T-025-05`'s review reads the diff. Owner: `T-025-05`. (3) `ci.yml`'s `cargo test --workspace`
   builds a release provider inside the scan test when `RUTENT_RELEASE_PROVIDER` is unset, which costs minutes there;
@@ -554,7 +554,7 @@ G-54 step, whose result "is recorded and need not pass". What ran on the referen
   `cargo test --workspace` (green at `943fad16`, run `44243240720`); no run id of these tests alone is recorded in `F-022`'s notes.
 - *Residual (`THR-130`):* **a party's receipt names the log's size when it was issued**, so a party asking for receipts
   at two times learns how much the log grew between them: activity, which `REQ-AUD-14` keeps out of checkpoints. `F-022`'s
-  notes put it "on the form as accepted for v0". Also recorded by `F-022` for `T-025-05`: a receipt's inclusion proof
+  notes put it "open for the owner's ruling as accepted for v0". Also recorded by `F-022` for `T-025-05`: a receipt's inclusion proof
   holds neighbours' leaf hashes (linkage, no balance); an erased file's blocks may stay on disk (the deployment's storage,
   `F-030`). `THR-131` is unchanged: a checkpoint proves only that the log is self-consistent. `THR-132` stays
   detect-only: a skipped tick shows against the schedule, and the checker reports a tick the operator never published.
@@ -605,7 +605,7 @@ scan does not bear on these rows: it reads what a full run leaves, not what an i
 
 ### Residuals
 
-Each is an item on the owner's form (proposed in this row's report: the lead adds them). The ids are kebab-case.
+Each is for the owner's ruling (proposed in this row's report: the lead adds them). The ids are kebab-case.
 
 | Id | Residual | Threat | Evidence | Owner today |
 |---|---|---|---|---|
@@ -617,7 +617,7 @@ Each is an item on the owner's form (proposed in this row's report: the lead add
 
 Already owned elsewhere, restated and not new items: the production proxy's use records and the store behind it
 (`F-030` re-runs `T-025-03`'s scan); the AppArmor obligation (`F-033`, `F-030`, `DEC-27`); `failure.market` (a part that
-holds a market figure); `THR-130`'s receipt size (on the form, accepted for v0); RustSec's lag (closes itself); the x86-64
+holds a market figure); `THR-130`'s receipt size (accepted for v0); RustSec's lag (closes itself); the x86-64
 CI half of `T-025-01`'s flag test; the unpruned allow-list, `G-09` and `B-09`.
 
 ### Run here (reference host, arm64 macOS), 2026-11-18
@@ -749,7 +749,7 @@ None high or critical. Each is routed to its owning feature as a new row or an i
   guard. Low L2.
 - **The unlinkable questions (`T-020-06`).** Reviewed, **not counted closed**: each question is its own transaction, an
   identifier drawn fresh, carrying no order reference. The timing residual stands for the owner (`cat5-timing-residual`,
-  on the form): providers comparing when their questions arrived can still line them up. Low L1 adds to it for a
+  open for the owner's ruling): providers comparing when their questions arrived can still line them up. Low L1 adds to it for a
   deployment's identifiers.
 - **The fuzzing verdict for the admitting compiler (`B-09`).** See below.
 - **The contract rounds after `T-020-01`** (provider-role's arrival notice `T-020-18`, `T-020-21`, `T-020-30`, `T-020-32`,
@@ -807,7 +807,7 @@ them).
 | R-KEY | The log's one key signs receipts and checkpoints; the shapes and the commitment's domain keep them apart. A deployment may hand the checkpointer another key | `checkpoint/mod.rs:54`, `:214-217`, `receipts/receipt.rs:41` | `F-030` (the deployment's keys) | accepted |
 | R-DOMAIN | The commitment's domain and byte layout are `core-audit`'s, not in the contract, so a checker outside rutent's crates can't recompute a commitment (`T-022-07`'s gap). Not a v0 security finding: `audit-check` is the checker | `checkpoint/mod.rs:54`, `:155` | `F-022`, at the next contract round if an outside checker is named (`F-033`) | accepted |
 | R-CURSOR | The checkpoint store's cursor records are unsigned, so whoever writes the store can mark a checkpoint published that never was; the outside checker reports the tick missing against the schedule (`Finding::Missing`) | `checkpoint/mod.rs:128-131`, `:285-292`, `checker.rs:35` | `F-022` | accepted |
-| R-OPENING | The checkpoint store holds each opening in the clear, so whoever reads it learns each tick's size, as whoever holds the history does; a receipt names the log's size (`THR-130`, on the form) and its proof holds neighbours' leaf hashes (linkage, no balance) | `F-022`'s notes | `F-022` | accepted (`THR-130` on the form) |
+| R-OPENING | The checkpoint store holds each opening in the clear, so whoever reads it learns each tick's size, as whoever holds the history does; a receipt names the log's size (`THR-130`, awaiting the owner's ruling) and its proof holds neighbours' leaf hashes (linkage, no balance) | `F-022`'s notes | `F-022` | accepted (`THR-130` open for the owner's ruling) |
 | R-REOPEN | The opening runs no `admit_entry` over what it reads back, so someone with full access to the log's file who forges a whole erasure path is taken for an erasure until the next checkpoint's check | `log/mod.rs` (`read_back`), `T-022-08`'s gap 5 | `F-022`; operator compromise is `R119`'s | accepted |
 | R-FSYNC | After a failed `fsync` a later sync may succeed with the data gone; a record the store answered after such a failure isn't re-checked against the disk | `log/store.rs:105-135` | `F-030` (the deployment's storage) | accepted |
 | R-RELAY | A maker's resend of its own statement and a relay's copy under one presenter identity read alike; only `Presented::presented_by` tells them apart | `F-022`'s notes, finding 4 | `F-022` | accepted |
@@ -821,7 +821,7 @@ them).
 | R-FUZZ | No coverage-guided fuzzing of the admitting compiler; see the verdict | below | `F-013` | form |
 | R-SCAN | `T-025-03`'s scan sees plaintext only, not a value encoded otherwise nor a leak by length or timing | `T-025-03`, limit 2 | `F-030`, which re-runs the scan on production's stores | accepted |
 
-Restated, already owned and not new: `cat5-timing-residual` (on the form), R-JAIL-GATE, R-UTS and R-BALANCE-SCAN
+Restated, already owned and not new: `cat5-timing-residual` (awaiting the owner's ruling), R-JAIL-GATE, R-UTS and R-BALANCE-SCAN
 (`T-025-04`'s), the checker and checkpointer outside the assembled Core (`F-030`), `R-DNS`.
 
 ### The fuzzing verdict (`B-09`, left by `T-013-05`)
@@ -1031,7 +1031,7 @@ the platform directly anyway. `F-020` may narrow it to the crate when its tests 
 
 - **`T-021-12`'s low, a refused caller tells "nothing staged" from "not permitted".** Confirmed, and wider: the version
   staged is in the refusal, and the attempt goes unrecorded. Low L6.
-- **`T-020-40`'s fail-open digest** (on the form as `stuck-decision-digest-scope`, default accept). Closed by `T-020-53`, which
+- **`T-020-40`'s fail-open digest** (as ruling `stuck-decision-digest-scope`, default accept). Closed by `T-020-53`, which
   supersedes the item: orchestration refuses a digest naming no logged statement. The text below is the reading before it.
   Accept for v0. In the
   assembled Core it is closed by policy: every digest of a stuck decision must be one the store keeps
@@ -1042,7 +1042,7 @@ the platform directly anyway. `F-020` may narrow it to the crate when its tests 
 - **`T-022-09`'s skew window.** Confirmed: within the skew (300 s by default) of the log's clock, orchestration can stamp
   a statement received a few minutes before a revocation that recent, and it is attributed. It needs orchestration to
   lie about `received_at`, which it writes for every statement; the revocation's own time is orchestration's within
-  the same skew. For a compromised key alone, the owner's case, the rule holds. Accept for v0 (form item below); the
+  the same skew. For a compromised key alone, the owner's case, the rule holds. Accept for v0 (ruling id below); the
   narrowing for later is the log stamping `received_at` itself at the append.
 - **`T-020-41`'s two lows.** Not security findings. `wait_ended` has no summary in the log, so a restart with no
   ledger sends it again; a receiver's inbox takes a repeat as `Repeat` (`inbox.rs`, by the entry's index). A `shown`
@@ -1051,13 +1051,13 @@ the platform directly anyway. `F-020` may narrow it to the crate when its tests 
   for v0; `F-023`/`F-020` may add the summary and order the two.
 - **`T-020-43`'s gap 4, a batching deposit in the middle of a route.** No security finding: it fails closed. The
   middle deposit's movement evidences one segment (`movement-evidences-one-segment`), so a second order on it waits on
-  evidence and closes nothing wrongly; no value moves twice. A liveness question for the owner's scope (form item
+  evidence and closes nothing wrongly; no value moves twice. A liveness question for the owner's scope (ruling id
   below).
 
 ### Residuals, after the second pass
 
 Only those the second pass changes or adds; every other residual of the first pass's table stands as recorded there
-(R-HANDLES, R-LABEL, R-PERSONAL and R-FUZZ still wait on the form; the rest as accepted or routed).
+(R-HANDLES, R-LABEL, R-PERSONAL and R-FUZZ still wait on the owner's ruling; the rest as accepted or routed).
 
 | Id | Change | Residual now | Evidence | Owner | v0 |
 |---|---|---|---|---|---|
@@ -1068,7 +1068,7 @@ Only those the second pass changes or adds; every other residual of the first pa
 | R-MOVER | New | A stuck decide step's mover (`resolution.by`) is a party to the order once policy permits the step, and policy doesn't hold the mover to the order (`core-authz/src/stuck/mod.rs`: only that the decider isn't it or its chain). So the operator's decider can make an outside provider's word evidence for a later report or confirmation. Bounded: the decider is the operator's, holding `DecideStuck`; the confirmer is another actor, not the customer, and not of the reporter's party | `relations.rs:5596-5611`, `stuck/party.rs` | `F-021` (policy may hold `by` to a holder the order involves) | accepted (`R119`, operator) |
 | R-OVERRIDE | New | An operator's login holding both `EraseStatement` and `EraseOverridingCitations` erases the bytes of a statement a value-moving decision rested on; the commitment and the citing entries stay and the history checks, but the decision's basis can't be re-verified after. The log lifts every citation under an override; the store lifts those before the decision and reports one made after as `ERASED_YET_CITED`, which orchestration's look after the effect refuses first (a citation landing after that look is erased and reported, not prevented) | `relations.rs:3586`, `store.rs:574`, `:726`, `:797`; `roles/mod.rs:216` | `F-021` (the register's lists) | accepted (the owner's ruling `erasure-of-cited-evidence`, `REQ-AUD-13`) |
 | R-AWAITING | New | `shown.awaiting` is checked for its shape alone: the log binds neither its requester to the arrival's holder nor its slow places to the quote. Orchestration fills it from the filing it held to the arrival, and a wrong requester would send another party a waiting notice (order, quote digest, validity, slow places; no provider, amount or account) | `check.rs:599`, `filing.rs:924-930`, `notice/mod.rs:403` | `F-020`, a `core-internal` item | accepted (low) |
-| R-DIGEST | New (`T-020-40`'s item); closed by `T-020-53` | Orchestration let a stuck decision's digest that names no logged statement pass (now `NoEvidence`); policy's `Kept` closes it where the assembly answers it from the log | `stuck/mod.rs:2884`, `core-authz/src/stuck/mod.rs:223-230`, `assembly/policy.rs:301-318` | `F-020`; `F-030` for the production assembly | closed (`T-020-53`; the form item `stuck-decision-digest-scope` is superseded) |
+| R-DIGEST | New (`T-020-40`'s item); closed by `T-020-53` | Orchestration let a stuck decision's digest that names no logged statement pass (now `NoEvidence`); policy's `Kept` closes it where the assembly answers it from the log | `stuck/mod.rs:2884`, `core-authz/src/stuck/mod.rs:223-230`, `assembly/policy.rs:301-318` | `F-020`; `F-030` for the production assembly | closed (`T-020-53`; the ruling `stuck-decision-digest-scope` is superseded) |
 | R-MIDDLE | New (`T-020-43`'s gap 4) | A route through a batching reserve's deposit mid-route isn't dropped; a second order on its shared movement waits | `F-020`'s notes, `T-020-43` | `F-020` | form (scope, below); fails closed |
 
 Restated, not new: R-NODE (a private node crossed with no replay or evidence binds no publisher, so its publisher's word
@@ -1090,7 +1090,7 @@ to the log's file would have to write); `cat5-timing-residual` is now accepted f
 | A test running the contract's `revoked_before_receipt` against the register over the attribution fixtures | `F-022` | the port's drift |
 | `carry_out_roll_back` narrowed to the crate | `F-020` | informational |
 
-### For the owner's form
+### For the owner's rulings
 
 - **`thr3-skew-window`** (group: authority and evidence). Within the log's clock skew (300 s), orchestration can stamp
   a statement as received just before a revocation that recent, and it is attributed. Options: (a) accept for v0;
@@ -1099,7 +1099,7 @@ to the log's file would have to write); `cat5-timing-residual` is now accepted f
   needs orchestration to lie, and orchestration writes the revocation's time within the same skew. Reserved: only the owner may
   accept this residual, so the item has no default (worded as "default accept" above until `M3`'s milestone review of
   2026-11-24 found the two readings).
-- **`stuck-decision-digest-scope`** (on the form already; superseded by `T-020-53`, which closed it). The reviewer's verdict: accept for v0, as the default says,
+- **`stuck-decision-digest-scope`** (open for the owner's ruling already; superseded by `T-020-53`, which closed it). The reviewer's verdict: accept for v0, as the default says,
   on the condition that a production assembly answers `Source::Kept` from the log's stated entries (`F-030`).
 - **`batching-middle-deposit`** (group: deposits). Is a deposit at a batching reserve in the middle of a route in the
   scope of the ruling `shared-movement-reading`? Options: (a) out of scope for v0: it fails closed, the second order
@@ -1322,7 +1322,7 @@ New, or changed by this pass's diff. Every other residual of the two earlier tab
 
 | Id | Change | Residual now | Evidence | Owner | v0 |
 |---|---|---|---|---|---|
-| R-BACKDATE | (b) closed by `T-022-11` | The effect-to-result window (L5) is closed: a revocation counts from its admitted effect until a `failed` result undoes it. (a), the skew window, is the owner's item `thr3-skew-window`, answered on the decision form on 2026-11-25 at 23:08 UTC: "Accept for v0, fix in M4 (recommended)" (the log stamps `received_at` itself at the append) | `keys.rs:330-352`, `attribution.rs` | `F-022`; (a) `M4` | (a) accepted for v0 (the owner, 2026-11-25), fixed in `M4` |
+| R-BACKDATE | (b) closed by `T-022-11` | The effect-to-result window (L5) is closed: a revocation counts from its admitted effect until a `failed` result undoes it. (a), the skew window, is the owner's item `thr3-skew-window`, answered on 2026-11-25 at 23:08 UTC: "Accept for v0, fix in M4 (recommended)" (the log stamps `received_at` itself at the append) | `keys.rs:330-352`, `attribution.rs` | `F-022`; (a) `M4` | (a) accepted for v0 (the owner, 2026-11-25), fixed in `M4` |
 | R-HANDLES | Re-confirmed | The reader host is a second process, but it holds no log handle and makes no decision. It signs statements Core verifies, so no decision entry crosses a process boundary. The residual stands as the first pass recorded it | `calls.rs`, `reader-host/src/host.rs` | `F-021` with `F-022` | form (as before) |
 | R-REPEAT | New (routed question 3) | The log alone can't show that a repeated operation's provider declares a safe retry. The platform holds it from the catalogue, and the evidence store's kept advertisement shows it | `platform.rs:3301`, `relations.rs:2583-2620` | `F-022` | accepted |
 | R-CONFIRM | New (routed question 4) | A reversal's confirmation question is asked on an undecided, unauthenticated trigger. It moves nothing, and it is bounded by the cadence and a cap | `reversal/command.rs:316`, `reversal/mod.rs:1500-1563` | `F-020` | accepted |

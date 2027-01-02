@@ -9,7 +9,7 @@
 //! This module holds no check of its own.
 
 use ed25519_dalek::Signer as _;
-use rutent_contracts::core_internal::{Entry, Raise, Receipt, VerifiedEntry, What};
+use rutent_contracts::core_internal::{Entry, Frozen, Raise, Receipt, VerifiedEntry, What};
 use rutent_contracts::provider_role::PublicKey;
 use rutent_contracts::router_api::Id;
 use rutent_core_orch::notice::{About, Notice, NoticeKey, Receiver, Transport};
@@ -43,23 +43,38 @@ impl NoticeKey for NoticeSigner {
 }
 
 /// The assembly's transport: it takes every notice, and keeps each one with its receiver, in order.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct Wire {
     /// Every notice sent, sealed.
     pub sent: Vec<(Receiver, Vec<u8>)>,
+    /// While set, the transport takes nothing: a fault the scenarios plant ([`Core::operator_unreachable`]).
+    refusing: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl Wire {
+    /// A wire that takes nothing while `refusing` is set.
+    pub(super) fn refusing_while(refusing: std::rc::Rc<std::cell::Cell<bool>>) -> Self {
+        Self {
+            sent: Vec::new(),
+            refusing,
+        }
+    }
 }
 
 impl Transport for Wire {
     fn send(&mut self, to: &Receiver, notice: &[u8]) -> bool {
+        if self.refusing.get() {
+            return false;
+        }
         self.sent.push((to.clone(), notice.to_vec()));
         true
     }
 }
 
 /// The log's recorded entries, read by receipt.
-pub(super) struct Log<'a>(pub(super) &'a [(Receipt, Entry)]);
+pub(super) struct Log(pub(super) Frozen<(Receipt, Entry)>);
 
-impl Recorded for Log<'_> {
+impl Recorded for Log {
     fn entry(&self, receipt: &Receipt) -> Option<Entry> {
         let place = usize::try_from(u64::from(receipt.index)).ok()?;
         self.0
@@ -68,8 +83,8 @@ impl Recorded for Log<'_> {
             .map(|(_, e)| e.clone())
     }
 
-    fn history(&self) -> Vec<(Receipt, Entry)> {
-        self.0.to_vec()
+    fn history(&self) -> Frozen<(Receipt, Entry)> {
+        self.0.clone()
     }
 }
 
@@ -110,7 +125,7 @@ impl Core {
     /// Core's register of checked charges lost and rebuilt from the log, as a restart that kept the segments would
     /// leave it (`Charges::recorded`): a raise the log holds isn't raised again.
     pub fn charges_rebuilt_from_log(&mut self) {
-        let entries = self.log.borrow().entries().to_vec();
+        let entries = self.log.borrow().view();
         self.segments.recorded_charges(&entries);
     }
 

@@ -366,12 +366,18 @@ impl Segments {
                     })
             });
         }
-        if self.ended(order, part)
-            || self.waiting(order, part).is_some()
-            || self
-                .refused
-                .contains_key(&(order.as_str().to_owned(), part.as_str().to_owned()))
-        {
+        // A part its guard refused before its first hand-over is tried again each tick (`REQ-ORD-12`): nothing moved, so
+        // there is no value to recalculate from (`REQ-ORD-2`, `INV-4`), and the guard may pass later; a refusal it gave
+        // before is repeated, never recorded twice. One whose guard refused a later segment is the recalculation's, as it
+        // was.
+        let refused = self
+            .refused
+            .contains_key(&(order.as_str().to_owned(), part.as_str().to_owned()))
+            && segments.iter().any(|segment| {
+                self.flights
+                    .contains_key(&(order.as_str().to_owned(), segment.as_str().to_owned()))
+            });
+        if self.ended(order, part) || self.waiting(order, part).is_some() || refused {
             return false;
         }
         for segment in segments {

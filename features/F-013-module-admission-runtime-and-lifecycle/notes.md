@@ -1256,7 +1256,7 @@ fn status(&mut self, effect: &Effect, provider: &Id, asking: &Id, about: &Statem
 }
 ```
 
-**(2) Promotion counts answers** (`REQ-MDL-4`, ADR-0014; form item `promotion-observations`, default taken).
+**(2) Promotion counts answers** (`REQ-MDL-4`, ADR-0014; ruling `promotion-observations`, default taken).
 
 - `Lifecycle::promote` reads `staged_counts.answered`, not `handled()`. What counts as answered (`is_an_answer`,
   `platform.rs`): the platform passed on the module's result and its outcome is not `refused`, `unknown` or
@@ -1304,7 +1304,7 @@ a hold request as `undeclared_kind`, however a declaration or a route names them
 
 ### Defaults (T-013-11)
 
-- A result counts as an answer unless its outcome is `refused`, `unknown` or `not_known`: the form's reading of "done or
+- A result counts as an answer unless its outcome is `refused`, `unknown` or `not_known`: the ruling's reading of "done or
   failed, not refused or left unanswered", wide enough to take a quote or a judgement as an answer to the question
   that asked for one. Reversible by changing `is_an_answer`.
 - A release the record can't hold isn't accepted: the platform stays as it was and the release waits. Fail closed.

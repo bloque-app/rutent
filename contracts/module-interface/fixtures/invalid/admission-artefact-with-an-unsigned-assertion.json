@@ -43,7 +43,8 @@
               "addresses": [
                 "185.12.64.0/24",
                 "2a0a:4cc0::/32"
-              ]
+              ],
+              "response_cap_bytes": 1048576
             },
             {
               "name": "bank_files",
@@ -52,7 +53,8 @@
               "port": 443,
               "addresses": [
                 "185.12.65.16/28"
-              ]
+              ],
+              "response_cap_bytes": 1048576
             }
           ],
           "secrets": [
@@ -60,7 +62,12 @@
             "bank.client_key"
           ],
           "calls": [],
-          "statement_key": "PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1w"
+          "statement_key": "PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1w",
+          "sensitive_response_headers": [],
+          "state": {
+            "max_keys": 0,
+            "max_bytes": 0
+          }
         }
       },
       "parts": {

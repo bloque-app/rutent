@@ -31,6 +31,7 @@ use vos_wire::result::Outcome;
 use vos_wire::{Decode, Encode};
 
 use crate::cluster::{Cluster, ClusterConfig, INSTANCE};
+use crate::cold::{ColdFiles, ColdStore, Swept};
 
 /// The most entries an import chunk carries, and the most bytes: one call each, under VOS's 64 KiB request cap
 /// and within the chunk's 100M gas. Every run note states them.
@@ -88,8 +89,14 @@ fn format_error(refusal: Refused) -> HostError {
         Refused::Import(why) | Refused::Archive(why) => {
             unavailable(String::from_utf8_lossy(&why).into_owned())
         }
+        Refused::Cold { chunk, seq, .. } => unavailable(format!(
+            "record {seq} is in archive row {chunk}, in the cold store, which this read can't reach"
+        )),
     }
 }
+
+/// A cold archive row read, by its order and number, and its records.
+type ColdRow = ((Vec<u8>, u64), Vec<rutent_stm::archive::Entry>);
 
 /// The program's method ids, from its installed schema.
 #[derive(Debug, Clone, Copy)]
@@ -107,6 +114,8 @@ pub struct Methods {
     pub refusals_from: MethodId,
     pub released_from: MethodId,
     pub archived: MethodId,
+    pub droppable_from: MethodId,
+    pub drop_archived: MethodId,
     pub canonical_of: MethodId,
 }
 
@@ -123,9 +132,17 @@ pub struct VosHost {
     pub client: Client,
     pub agent: AgentId,
     pub methods: Methods,
+    /// The cold store its ended orders' archive rows go to, if the cluster names one (`T-030-06`).
+    pub cold: Option<ColdStore>,
     crash: Option<CrashPoint>,
     stopped: bool,
+    /// Where the next cold sweep starts: the place of the first row the last one didn't move (`T-030-06`).
+    cold_cursor: u64,
 }
+
+/// The most archive rows one cold sweep moves (`T-030-06`, the row review of #406, L1): a sweep runs on Core's thread,
+/// and after a restore every ended order is pending, so each sweep moves a page and the next carries on from there.
+pub const COLD_PAGE: usize = 64;
 
 impl std::fmt::Debug for VosHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -200,6 +217,8 @@ pub fn methods(cluster: &Cluster, agent: AgentId) -> Result<Methods, HostError> 
         refusals_from: id("refusals_from")?,
         released_from: id("released_from")?,
         archived: id("archived")?,
+        droppable_from: id("droppable_from")?,
+        drop_archived: id("drop_archived")?,
         canonical_of: id("canonical_of")?,
     })
 }
@@ -270,6 +289,10 @@ pub fn delivery(input: RecordedInput, answer: Submitted) -> Result<Delivery, Hos
         Submitted::Full => Err(unavailable(
             "the order's next sequence number would pass MAX_SEQ",
         )),
+        // The host reads the record from the cold store ([`VosHost`]'s submit); this alone can't.
+        Submitted::AlreadyCold { seq, .. } => Err(unavailable(format!(
+            "an equal input is recorded at {seq}, in the cold store, which this answer can't read"
+        ))),
     }
 }
 
@@ -288,13 +311,16 @@ impl VosHost {
         };
         let methods = methods(&cluster, agent)?;
         let client = cluster.client();
+        let cold = cluster.config.cold.clone().map(ColdStore::at);
         Ok(VosHost {
             cluster,
             client,
             agent,
             methods,
+            cold,
             crash: None,
             stopped: false,
+            cold_cursor: 1,
         })
     }
 
@@ -337,6 +363,157 @@ impl VosHost {
 
     pub fn status(&self) -> Result<Status, HostError> {
         self.query(self.methods.status, &[])
+    }
+
+    /// A query whose refusal is answered as it is (`Err(Refused)`), not as a host error: the cold store's reads
+    /// need the row a [`Refused::Cold`] names.
+    pub fn query_refusable<T: Decode>(
+        &self,
+        method: MethodId,
+        arguments: &[u8],
+    ) -> Result<Result<T, Refused>, HostError> {
+        let not_after = vos_node::wall_clock() + 60_000;
+        let response = self.client.query_with(
+            self.agent,
+            INSTANCE,
+            method,
+            arguments,
+            not_after,
+            Consistency::Linearizable,
+        );
+        if let Ok(Response::Ran {
+            outcome: Outcome::Failed { detail, .. },
+            ..
+        }) = &response
+            && let Ok((refusal, _)) = Refused::decode(detail)
+        {
+            return Ok(Err(refusal));
+        }
+        answer::<T>(response).map(Ok)
+    }
+
+    /// The records of row `chunk` of `order`'s archive, read from the cold store and checked against `digest`.
+    fn cold_row(
+        &self,
+        order: &[u8],
+        chunk: u64,
+        digest: &[u8; 32],
+    ) -> Result<Vec<rutent_stm::archive::Entry>, HostError> {
+        let cold = self.cold.as_ref().ok_or_else(|| {
+            unavailable("an archive row is in the cold store, and this host names none")
+        })?;
+        cold.row(order, chunk, digest).map_err(unavailable)
+    }
+
+    /// The record at `seq` of the order at `place`, read in the actor or else from the cold store.
+    fn record_at(&self, order: &Id, place: u64, seq: u64) -> Result<TransitionRecord, HostError> {
+        match self.query_refusable::<Vec<(u64, RecordRow)>>(
+            self.methods.records_from,
+            &[place.encode(), seq.encode()].concat(),
+        )? {
+            Ok(page) => match page.first() {
+                Some((at, row)) if *at == seq => record_of(order, seq, row),
+                _ => Err(unavailable("a recorded record is missing")),
+            },
+            Err(Refused::Cold {
+                order: held,
+                chunk,
+                first,
+                digest,
+                ..
+            }) => {
+                let entries = self.cold_row(&held, chunk, &digest)?;
+                let entry = seq
+                    .checked_sub(first)
+                    .and_then(|i| entries.get(i as usize))
+                    .ok_or_else(|| {
+                        unavailable("a cold archive row is shorter than its head says")
+                    })?;
+                record_of(
+                    order,
+                    seq,
+                    &RecordRow {
+                        input: entry.input.clone(),
+                        state: entry.state.clone(),
+                    },
+                )
+            }
+            Err(other) => Err(format_error(other)),
+        }
+    }
+
+    /// Moves at most [`COLD_PAGE`] archive rows of ended orders the program still holds to the cold store `files`
+    /// (`T-030-06` (5)), from where the last sweep stopped: each row read, written durably, read back and compared byte
+    /// for byte, and only then dropped by the program on its digest. A write that fails, or a read-back that differs,
+    /// stops the sweep there, the row still held, and the next sweep starts from it. A sweep that finds nothing past its
+    /// cursor looks again from the first place, for rows behind it: an order ended since, or a late row of one swept.
+    ///
+    /// # Errors
+    ///
+    /// The first row that couldn't be moved, and why: the rows before it are moved.
+    pub fn sweep_cold(&mut self, files: &dyn ColdFiles) -> Result<Swept, HostError> {
+        self.sweep_cold_page(files, COLD_PAGE)
+    }
+
+    /// [`VosHost::sweep_cold`], moving at most `limit` rows.
+    ///
+    /// # Errors
+    ///
+    /// As [`VosHost::sweep_cold`].
+    pub fn sweep_cold_page(
+        &mut self,
+        files: &dyn ColdFiles,
+        limit: usize,
+    ) -> Result<Swept, HostError> {
+        self.refuse_if_stopped()?;
+        let mut swept = Swept::default();
+        let mut page = self.query::<Vec<(u64, Vec<u8>, u64)>>(
+            self.methods.droppable_from,
+            &self.cold_cursor.encode(),
+        )?;
+        // Nothing past the cursor: rows behind it (an order ended since, or a late row of one already swept) are this
+        // sweep's, from the first place, still one page.
+        if page.is_empty() && self.cold_cursor > 1 {
+            self.cold_cursor = 1;
+            page = self
+                .query::<Vec<(u64, Vec<u8>, u64)>>(self.methods.droppable_from, &1u64.encode())?;
+        }
+        let Some((last, _, _)) = page.last() else {
+            return Ok(swept);
+        };
+        let mut next = last + 1;
+        for (at, (place, order, chunk)) in page.into_iter().enumerate() {
+            if at == limit {
+                next = place;
+                break;
+            }
+            // A row that fails leaves the cursor where it was: the next sweep starts with it.
+            let packed = self
+                .query::<Option<Vec<u8>>>(
+                    self.methods.archived,
+                    &[order.encode(), chunk.encode()].concat(),
+                )?
+                .ok_or_else(|| unavailable("a droppable archive row is gone"))?;
+            files
+                .write(&order, chunk, &packed)
+                .map_err(|e| unavailable(format!("writing a cold archive row: {e}")))?;
+            let back = files
+                .read(&order, chunk)
+                .map_err(|e| unavailable(format!("reading a cold archive row back: {e}")))?;
+            if back != packed {
+                return Err(unavailable(
+                    "a cold archive row read back is not the row written: it is not dropped",
+                ));
+            }
+            let digest = rutent_stm_vos_program::digest(&packed);
+            self.call::<()>(
+                self.methods.drop_archived,
+                &[order.encode(), chunk.encode(), digest.encode()].concat(),
+            )?;
+            swept.dropped += 1;
+        }
+        self.cold_cursor = next;
+        Ok(swept)
     }
 
     fn order_row(&self, order: &Id) -> Result<Option<(u64, OrderRow)>, HostError> {
@@ -510,6 +687,16 @@ impl<M: StateMachine> Host<M> for VosHost {
         if point == Some(CrashPoint::AfterDurable) && matches!(answer, Submitted::Recorded { .. }) {
             return Err(self.stop(CrashPoint::AfterDurable));
         }
+        if let Submitted::AlreadyCold { order, seq } = answer {
+            // An equal input recorded in a row that went to the cold store: its record, read there (`T-030-06`).
+            let order = order_id(order)?;
+            let (place, _) = self
+                .order_row(&order)?
+                .ok_or_else(|| unavailable("a recorded order is missing"))?;
+            return self
+                .record_at(&order, place, seq)
+                .map(Delivery::AlreadyRecorded);
+        }
         delivery(input, answer)
     }
 
@@ -544,10 +731,41 @@ impl<M: StateMachine> Host<M> for VosHost {
         let mut out = Vec::new();
         let mut from = 1u64;
         while from <= row.len {
-            let page = self.query::<Vec<(u64, RecordRow)>>(
+            let page = match self.query_refusable::<Vec<(u64, RecordRow)>>(
                 self.methods.records_from,
                 &[place.encode(), from.encode()].concat(),
-            )?;
+            )? {
+                Ok(page) => page,
+                // A row in the cold store: its records, read there and checked, and on past it (`T-030-06`).
+                Err(Refused::Cold {
+                    order: held,
+                    chunk,
+                    first,
+                    digest,
+                    ..
+                }) => {
+                    let entries = self.cold_row(&held, chunk, &digest)?;
+                    if entries.is_empty() || first + entries.len() as u64 <= from {
+                        return Err(unavailable("a cold archive row holds no record it should"));
+                    }
+                    for (i, entry) in entries.iter().enumerate() {
+                        let seq = first + i as u64;
+                        if seq >= from && seq <= row.len {
+                            out.push(record_of(
+                                order,
+                                seq,
+                                &RecordRow {
+                                    input: entry.input.clone(),
+                                    state: entry.state.clone(),
+                                },
+                            )?);
+                        }
+                    }
+                    from = first + entries.len() as u64;
+                    continue;
+                }
+                Err(other) => return Err(format_error(other)),
+            };
             let Some((last, _)) = page.last() else {
                 return Err(unavailable("a record of the journal is missing"));
             };
@@ -604,8 +822,50 @@ impl<M: StateMachine> Host<M> for VosHost {
         }];
         let mut records = 0u64;
         let mut from = 1u64;
+        // The cold row last read, so a run of records in one row reads it once.
+        let mut cold: Option<ColdRow> = None;
         loop {
-            let page = self.released(from, true)?;
+            let page = match self.query_refusable::<Vec<Released>>(
+                self.methods.released_from,
+                &[from.encode(), true.encode()].concat(),
+            )? {
+                Ok(page) => page,
+                // A record in a row in the cold store: read there and checked, and on to the next (`T-030-06`).
+                Err(Refused::Cold {
+                    order,
+                    chunk,
+                    first,
+                    digest,
+                    seq,
+                    index,
+                    ..
+                }) => {
+                    let key = (order.clone(), chunk);
+                    if cold.as_ref().is_none_or(|(k, _)| *k != key) {
+                        cold = Some((key, self.cold_row(&order, chunk, &digest)?));
+                    }
+                    let held = &cold.as_ref().expect("read above").1;
+                    let entry = seq
+                        .checked_sub(first)
+                        .and_then(|i| held.get(i as usize))
+                        .ok_or_else(|| {
+                            unavailable("a cold archive row is shorter than its head says")
+                        })?;
+                    let row = RecordRow {
+                        input: entry.input.clone(),
+                        state: entry.state.clone(),
+                    };
+                    records += 1;
+                    entries.push(SnapshotEntry::Record(record_of(
+                        &order_id(order)?,
+                        seq,
+                        &row,
+                    )?));
+                    from = index + 1;
+                    continue;
+                }
+                Err(other) => return Err(format_error(other)),
+            };
             let Some(last) = page.last() else { break };
             from = last.index + 1;
             for released in page {
@@ -694,6 +954,9 @@ impl<M> VosHarness<M> {
         }
     }
 
+    /// A store in a new directory, `{prefix}N` under `base`, refused where that directory exists: an import needs
+    /// an empty one. It records the cluster's members there ([`MEMBERS`]), which [`attach`](Self::attach) holds a
+    /// later start to.
     pub fn fresh(&mut self) -> Result<VosStore, HarnessError> {
         self.next += 1;
         let dir = self.base.join(format!("{}{}", self.prefix, self.next));
@@ -702,11 +965,65 @@ impl<M> VosHarness<M> {
                 reason: format!("{} exists", dir.display()),
             });
         }
+        let runtime = |e: std::io::Error| HarnessError::Runtime {
+            reason: format!("{}: {e}", dir.display()),
+        };
+        std::fs::create_dir_all(&dir).map_err(runtime)?;
+        std::fs::write(dir.join(MEMBERS), members(&self.config)).map_err(runtime)?;
         Ok(VosStore {
             dir,
             config: Arc::clone(&self.config),
         })
     }
+
+    /// Whether the first store's directory, `{prefix}1` under `base`, exists: a cluster [`attach`](Self::attach)
+    /// reopens.
+    pub fn attachable(&self) -> bool {
+        self.first().exists()
+    }
+
+    /// The store of the cluster in `{prefix}1` under `base`, as a kill or a stop left it, for [`Host::open`] to start
+    /// its nodes again on their own data (the milestone reviewer's ruling of 2026-12-03, `T-030-02`). Nothing in it
+    /// is removed. Its members, as [`fresh`](Self::fresh) recorded them, must be this harness's replicas and spares:
+    /// a cluster of other members is refused, since starting it so would lose a replica's state or invent one.
+    pub fn attach(&mut self) -> Result<VosStore, HarnessError> {
+        let dir = self.first();
+        let recorded =
+            std::fs::read_to_string(dir.join(MEMBERS)).map_err(|e| HarnessError::Runtime {
+                reason: format!(
+                    "{} holds no record of its cluster's members: {e}",
+                    dir.display()
+                ),
+            })?;
+        let configured = members(&self.config);
+        if recorded != configured {
+            return Err(HarnessError::Runtime {
+                reason: format!(
+                    "{} holds a cluster of other members: {} recorded, {} configured",
+                    dir.display(),
+                    recorded.trim().replace('\n', ", "),
+                    configured.trim().replace('\n', ", "),
+                ),
+            });
+        }
+        self.next = self.next.max(1);
+        Ok(VosStore {
+            dir,
+            config: Arc::clone(&self.config),
+        })
+    }
+
+    fn first(&self) -> PathBuf {
+        self.base.join(format!("{}1", self.prefix))
+    }
+}
+
+/// The file in a store's directory recording its cluster's members, written by [`VosHarness::fresh`].
+pub const MEMBERS: &str = "members";
+
+/// The members' record for `config`: its replicas and its spares.
+fn members(config: &ClusterConfig) -> String {
+    format!("replicas {}\nspares {}\n", config.replicas, config.spares)
 }
 
 impl<M: StateMachine> Harness<M> for VosHarness<M> {

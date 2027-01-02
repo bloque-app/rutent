@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:provider-role:pay-in-instructions",
+  "title": "Pay-in instructions",
+  "description": "A reserve's signed instructions for paying in (REQ-ORD-44; provider-role 7.0.0), made by the reserve asked and signed with its statements key: how the payer pays the exact amount of one order into the reserve's outer node, and until when. Every field and the signing key are bound to the instructions' id: a change after they were shown to the payer is new instructions under a new id, never an edit. They are a promise of where to pay, not a payment, and move nothing.",
+  "$ref": "urn:rutent:provider-role:statement-envelope",
+  "properties": {
+    "shape": {
+      "const": "urn:rutent:provider-role:pay-in-instructions"
+    },
+    "statement": {
+      "$ref": "#/$defs/instructions"
+    }
+  },
+  "$defs": {
+    "instructions": {
+      "description": "The instructions.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "transaction",
+        "instructions",
+        "provider",
+        "order",
+        "origin",
+        "destination",
+        "asset",
+        "amount",
+        "method",
+        "checked",
+        "expires_at"
+      ],
+      "properties": {
+        "transaction": {
+          "description": "The transaction of the request it answers.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "instructions": {
+          "description": "The instructions' own id, the reserve's, never reused.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "provider": {
+          "description": "The reserve: the statement's maker.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "order": {
+          "description": "The order they are for.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "origin": {
+          "$ref": "urn:rutent:provider-role:advertisement#/$defs/outer_node"
+        },
+        "destination": {
+          "$ref": "urn:rutent:provider-role:advertisement#/$defs/inner_node"
+        },
+        "asset": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "amount": {
+          "description": "The exact amount, in the origin unit.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
+        },
+        "method": {
+          "$ref": "#/$defs/method"
+        },
+        "checked": {
+          "description": "How the reserve checks a pay-in: automatic, by its own systems against its rail; or by_hand, by a person, the weakest evidence there is, the reserve's bare word (grade 4), labelled so.",
+          "enum": [
+            "automatic",
+            "by_hand"
+          ]
+        },
+        "expires_at": {
+          "description": "Until when they hold: at most 24 hours after the statement was made (PAY_IN_INSTRUCTIONS_MAX_SECONDS, a Rust rule).",
+          "$ref": "urn:rutent:provider-role:common#/$defs/timestamp"
+        }
+      }
+    },
+    "method": {
+      "description": "How the payer pays: the method's kind and its value, which the module created for these instructions and Core never reads. It is the receiver's side, never the payer's own details (REQ-CPL-11).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "value"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "account_transfer",
+            "mobile_payment",
+            "chain_address",
+            "provider_charge"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      }
+    }
+  }
+}

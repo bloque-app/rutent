@@ -142,6 +142,10 @@ impl Recording<'_> {
 }
 
 impl Modules for Recording<'_> {
+    fn releases_held(&self, provider: &Id) -> bool {
+        Modules::releases_held(&*self.platform, provider)
+    }
+
     fn begin_segment(
         &mut self,
         provider: &Id,
@@ -445,7 +449,11 @@ fn deposit_waiting_for_its_public_record_closes_once_it_is_recorded() {
         .network_mut(&bank())
         .expect("the bank's network")
         .record(
-            MovementId::new(transaction.as_str()).unwrap(),
+            MovementId::new(rutent_conformance::sim::movement_id(
+                transaction.as_str(),
+                0,
+            ))
+            .unwrap(),
             rutent_evidence::Movement {
                 destination: "acct-2".into(),
                 asset: "COP".into(),
@@ -531,6 +539,71 @@ fn deposit_waiting_for_its_public_record_closes_once_it_is_recorded() {
     );
     core.admitted(&world.catalogue)
         .expect("the log admits every entry");
+}
+
+/// A deposit waiting for its public record while its network is listed raises nothing; once no listing names the
+/// network, through Core's own readers (the spelling is the first thing they refuse), the operator is told once that the
+/// segment waits on an unlisted network, and never again, nor after a restart that rebuilds the record from the log
+/// (`REQ-CAT-22`, `UnlistedNetwork`).
+// verifies: REQ-CAT-22, REQ-ORD-39
+#[test]
+fn deposit_waiting_on_a_network_delisted_meanwhile_is_raised_once_through_the_real_readers() {
+    let raises = |core: &Core| {
+        core.log.borrow().count(|w| {
+            matches!(
+                w,
+                What::Raise { raise } if matches!(
+                    raise.difference,
+                    rutent_contracts::core_internal::Difference::UnlistedNetwork { .. }
+                )
+            )
+        })
+    };
+    let mut world = World::of(&[RESERVE]);
+    let mut core = Core::over(&mut world);
+    let mut closing = Closing::new();
+    world.fleet.platform.world.script_for(
+        RESERVE,
+        "deposit",
+        Behaviour {
+            unrecorded: true,
+            ..Behaviour::default()
+        },
+    );
+    let catalogue = world.catalogue.clone();
+    // Listed: the deposit waits for a record that isn't there, and nothing is raised about a listing.
+    let ran = run(&mut core, &mut world, &catalogue, &mut closing);
+    assert!(
+        matches!(
+            segments(&ran)[1].outcome,
+            SegmentOutcome::AwaitsEvidence(Short::NoPublicRecord(_))
+        ),
+        "{:?}",
+        segments(&ran)[1]
+    );
+    assert_eq!(raises(&core), 0, "listed: nothing raised");
+    // The listing drops (Core's adapter lists no network): the wait is now on an unlisted network, raised once.
+    for _ in 0..3 {
+        let ran = run_reading(&mut core, &mut world, &catalogue, &mut closing, false);
+        assert!(
+            matches!(
+                segments(&ran)[1].outcome,
+                SegmentOutcome::AwaitsEvidence(Short::ReaderUnreadable {
+                    why: rutent_core_orch::closing::Unreadable::NotListed,
+                    ..
+                })
+            ),
+            "{:?}",
+            segments(&ran)[1]
+        );
+    }
+    assert_eq!(raises(&core), 1, "raised once, never again");
+    // A restart: Core's record rebuilt from the log raises nothing more.
+    let history =
+        rutent_core_orch::segments::lifecycle::Journal::history(&General(core.log.clone()));
+    let mut restarted = Closing::recorded(&history);
+    let _ = run_reading(&mut core, &mut world, &catalogue, &mut restarted, false);
+    assert_eq!(raises(&core), 1, "none after a restart");
 }
 
 /// The route was chosen when the reserve's tuples took its evidence; the operator then raises the floor. The tuple a
@@ -659,7 +732,8 @@ fn unlisted_networks_segment_doesnt_settle_on_its_providers_word() {
         let (_service, readers) = readers_of(&world, false);
         let pass = readers.pass();
         assert_eq!(
-            pass.movement(&bank(), &id("any-transaction")).map(|_| ()),
+            pass.movement(&bank(), &askable("any-transaction"))
+                .map(|_| ()),
             Err(rutent_core_orch::closing::Unreadable::NotListed)
         );
         assert_eq!(
@@ -945,4 +1019,19 @@ fn guard_refusal_recorded_before_core_reopens_is_not_recorded_again() {
         1,
         "recorded once"
     );
+}
+
+/// A segment's question a reader can match by (`T-031-09`): a reported transaction and the address it reached.
+fn askable(transaction: &str) -> rutent_core_orch::closing::Matching {
+    rutent_core_orch::closing::Matching {
+        transaction: rutent_contracts::router_api::Id::new(transaction).expect("an id"),
+        asset: rutent_contracts::router_api::Id::new("USDC").expect("an id"),
+        amount: rutent_contracts::router_api::Amount::new("1000".to_owned()).expect("an amount"),
+        to: rutent_contracts::router_api::Id::new("acct-9"),
+        from: None,
+        reported: Some(rutent_contracts::provider_role::PublicTransaction {
+            hash: rutent_conformance::sim::public_hash(transaction),
+            log_position: None,
+        }),
+    }
 }

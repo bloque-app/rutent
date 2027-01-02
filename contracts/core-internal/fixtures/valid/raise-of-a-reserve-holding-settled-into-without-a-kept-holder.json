@@ -1,0 +1,20 @@
+{
+  "raise": "raise-21",
+  "difference": {
+    "kind": "reserve_holding",
+    "order": "ord-17",
+    "node": "polygon",
+    "why": "held_not_kept"
+  },
+  "cites": [
+    {
+      "log": "log-main",
+      "index": 72,
+      "entry": {
+        "algorithm": "sha-256",
+        "value": "e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5"
+      }
+    }
+  ],
+  "at": "2026-11-10T09:00:00Z"
+}

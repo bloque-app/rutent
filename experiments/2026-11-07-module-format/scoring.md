@@ -171,7 +171,7 @@ touches.
 Each package a binding brings needs the owner's licence decision recorded in `licences/RECORD`, as `REQ-MOD-5`
 requires of every dependency, case by case. The licence-record check (`T-001-04`) keeps a dependency with no
 recorded decision off `main`. This experiment scores what the decisions are about; the decisions themselves are the
-owner's, and reach the owner's form with the adoption item at `T-008-04`. The licences below are stated as their
+owner's, and reach the owner's rulings with the adoption item at `T-008-04`. The licences below are stated as their
 sources state them, as fact only.
 
 | ID | Criterion | How to check | `wasm` | `wasm` run | `pvm` | `pvm` run |

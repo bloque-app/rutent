@@ -175,8 +175,11 @@ pub fn destination_change(part: &stm::Part, plan: &[SegmentPlan]) -> Result<(), 
 }
 
 /// The requester the log holds for `order`: the parties of its first acceptance in `recorded`, the log's entries.
-pub fn requester_of<'a>(recorded: &'a [Entry], order: &Id) -> Option<&'a Id> {
-    recorded.iter().find_map(|entry| match entry {
+pub fn requester_of<'a>(
+    recorded: impl IntoIterator<Item = &'a Entry>,
+    order: &Id,
+) -> Option<&'a Id> {
+    recorded.into_iter().find_map(|entry| match entry {
         Entry::Verified(v) => match &v.what {
             What::Acceptance {
                 order: o, parties, ..
@@ -221,10 +224,14 @@ impl Accepted<'_> {
 /// log read it (`T-021-04`): the first permitted `authorise` covering the part, then each later one its customer
 /// gave (role `customer`, the acceptance's requester as its party). With it, whether a later one of the customer's
 /// replaced the first, and its place in `recorded`.
-pub fn in_force<'a>(recorded: &'a [Entry], order: &Id, part: &str) -> Option<InForce<'a>> {
-    let requester = requester_of(recorded, order);
+pub fn in_force<'a>(
+    recorded: impl IntoIterator<Item = &'a Entry> + Clone,
+    order: &Id,
+    part: &str,
+) -> Option<InForce<'a>> {
+    let requester = requester_of(recorded.clone(), order);
     let mut current: Option<InForce<'a>> = None;
-    for (at, entry) in recorded.iter().enumerate() {
+    for (at, entry) in recorded.into_iter().enumerate() {
         let Entry::Verified(v) = entry else { continue };
         if !matches!(v.outcome, Outcome::Permitted {}) {
             continue;
@@ -294,8 +301,11 @@ pub fn fresh_terms<'a>(recorded: &'a [Entry], order: &Id, part: &str) -> Option<
 }
 
 /// The acceptance `acceptance` in `recorded`, the log's entries.
-pub fn acceptance_of<'a>(recorded: &'a [Entry], acceptance: &Id) -> Option<Accepted<'a>> {
-    recorded.iter().find_map(|entry| match entry {
+pub fn acceptance_of<'a>(
+    recorded: impl IntoIterator<Item = &'a Entry>,
+    acceptance: &Id,
+) -> Option<Accepted<'a>> {
+    recorded.into_iter().find_map(|entry| match entry {
         Entry::Verified(v) => match &v.what {
             What::Acceptance {
                 acceptance: a,
@@ -351,6 +361,100 @@ pub fn proves_start(
     }
     if record.reference.is_empty() {
         return Err(Unproven::NoReference);
+    }
+    Ok(())
+}
+
+/// Where a linked order's ends differ from the stuck order's, which the operator's hand-on keeps (`INV-10`,
+/// `REQ-ORD-43`): the operator never chooses where the money goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndsDiffer {
+    /// The log holds no authorisation in force for the stuck part, or none of the linked order's under the id its
+    /// acceptance names: its ends can't be held to the stuck order's.
+    NoAuthorisation,
+    /// The destination's reserve or node differs.
+    Destination,
+    /// The account at the destination, the beneficiary's (`beneficiary.address`), differs.
+    BeneficiaryAccount,
+    /// The asset delivered differs.
+    ToAsset,
+    /// The linked order's authorisation was not given by the stuck order's requester, as its customer.
+    GivenBy,
+    /// The linked order's authorisation covers parts other than exactly the stuck part handed on.
+    Parts,
+    /// The linked order's authorisation names an origin account: Core names none for a handed-on order, whose value
+    /// starts at the holding account where it rests.
+    OriginAccount,
+}
+
+impl EndsDiffer {
+    /// The word the journal writes for it.
+    pub fn token(self) -> &'static str {
+        match self {
+            EndsDiffer::NoAuthorisation => "no_authorisation",
+            EndsDiffer::Destination => "destination",
+            EndsDiffer::BeneficiaryAccount => "beneficiary_account",
+            EndsDiffer::ToAsset => "to_asset",
+            EndsDiffer::GivenBy => "given_by",
+            EndsDiffer::Parts => "parts",
+            EndsDiffer::OriginAccount => "origin_account",
+        }
+    }
+}
+
+/// Holds the linked order's ends to the stuck order's, as the log holds them: the authorisation in force for `part` of
+/// `order` against the permitted authorisation `linked_authorisation`, which the linked order's acceptance names, and
+/// which must be the linked order `linked`'s own (`INV-10`, `REQ-ORD-43`).
+pub fn linked_keeps_ends<'a>(
+    recorded: impl IntoIterator<Item = &'a Entry> + Clone,
+    order: &Id,
+    part: &Id,
+    linked: &Id,
+    linked_authorisation: &Id,
+) -> Result<(), EndsDiffer> {
+    let stuck =
+        in_force(recorded.clone(), order, part.as_str()).ok_or(EndsDiffer::NoAuthorisation)?;
+    // The linked order's own: the permitted `authorise` its acceptance names, never one the caller gives, and one of
+    // the linked order itself: an id that names another order's authorisation (the stuck order's own, say) holds no
+    // ends of the linked order's.
+    let linked = recorded
+        .clone()
+        .into_iter()
+        .find_map(|entry| match entry {
+            Entry::Verified(v) if matches!(v.outcome, Outcome::Permitted {}) => match &v.what {
+                What::Authorise {
+                    authorisation: a, ..
+                } if a.authorisation == *linked_authorisation && a.order == *linked => Some(a),
+                _ => None,
+            },
+            _ => None,
+        })
+        .ok_or(EndsDiffer::NoAuthorisation)?;
+    // AMD-011: only the stuck order's requester accepts the new order, as its customer; the authorisation covers the
+    // stuck part alone (none named covers the linked order's one part); and it names no origin account of its own: the
+    // value starts at the holding account where it rests.
+    if linked.given_by.role != Role::Customer
+        || requester_of(recorded, order) != Some(&linked.given_by.party)
+    {
+        return Err(EndsDiffer::GivenBy);
+    }
+    if let Some(covered) = &linked.parts
+        && !matches!(covered.as_slice(), [only] if only == part)
+    {
+        return Err(EndsDiffer::Parts);
+    }
+    if linked.origin_account.is_some() {
+        return Err(EndsDiffer::OriginAccount);
+    }
+    let (kept, new) = (&stuck.authorisation.destination, &linked.destination);
+    if kept.reserve != new.reserve || kept.node != new.node {
+        return Err(EndsDiffer::Destination);
+    }
+    if kept.account != new.account {
+        return Err(EndsDiffer::BeneficiaryAccount);
+    }
+    if stuck.authorisation.to_asset != linked.to_asset {
+        return Err(EndsDiffer::ToAsset);
     }
     Ok(())
 }

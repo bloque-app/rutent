@@ -198,7 +198,7 @@ fn sections(text: &str) -> Vec<Section> {
 }
 
 /// The bullets of some lines. A bullet runs from its `- ` line to the next bullet; blank lines are dropped.
-fn bullets(body: &[String]) -> Vec<String> {
+pub fn bullets(body: &[String]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for line in body {
         if line.starts_with("- ") || line.starts_with("* ") {
@@ -448,7 +448,7 @@ pub fn is_release_base(develop_known: bool, on_a_release_line: bool) -> bool {
 /// A protocol change says whether a party may ignore it (`REQ-PRT-2`): the marker `Ignorable:` followed by the whole
 /// word `yes` or `no`, exactly once, so `Ignorable: none` or `Ignorable: not sure` says neither; and `Ignorable: no`
 /// wherever it says it adds a protection, read whatever its case. `Err` is the sentence that says why not.
-fn check_ignorable(bullet: &str) -> Result<(), String> {
+pub fn check_ignorable(bullet: &str) -> Result<(), String> {
     let first = bullet.lines().next().unwrap_or(bullet);
     let words: Vec<&str> = bullet.split_whitespace().collect();
     let said: Vec<&str> = words

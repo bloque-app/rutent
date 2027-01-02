@@ -1,0 +1,12 @@
+{
+  "call": "change_release",
+  "body": {
+    "role": "operator",
+    "provider": "sim-reserve-a",
+    "change": {
+      "withdraw": {
+        "version": "1.0.0"
+      }
+    }
+  }
+}

@@ -1,0 +1,1 @@
+{"keys":"rutent/readers/keys","mount":"secret","server":"vault","store":{"host":"127.0.0.1","port":18442,"scheme":"http"}}

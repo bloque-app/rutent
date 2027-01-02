@@ -1,0 +1,20 @@
+{
+  "deployment": {
+    "name": "rutent-test",
+    "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+  },
+  "protocol_version": "7.0.0",
+  "shape": "urn:rutent:provider-role:pause",
+  "maker": "reserve-bank-co",
+  "made_at": "2026-12-24T17:30:00Z",
+  "signature": {
+    "scheme": "ed25519",
+    "key": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+    "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+  },
+  "statement": {
+    "status": "lifted",
+    "provider": "reserve-bank-co",
+    "pause": "pause-1"
+  }
+}

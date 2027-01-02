@@ -1,0 +1,50 @@
+{
+  "kind": "verified",
+  "who": {
+    "party": "rutent",
+    "acts": "core-orch",
+    "role": "core",
+    "kind": "component"
+  },
+  "what": {
+    "call": "reserve_start",
+    "order": "ord-2",
+    "handed_on_from": "ord-1",
+    "part": "p3",
+    "reserve": "us-bank",
+    "node": "ledger-in",
+    "into": {
+      "log": "log-main",
+      "index": 165,
+      "entry": {
+        "algorithm": "sha-256",
+        "value": "4242424242424242424242424242424242424242424242424242424242424242"
+      }
+    },
+    "effect": {
+      "log": "log-main",
+      "index": 182,
+      "entry": {
+        "algorithm": "sha-256",
+        "value": "5353535353535353535353535353535353535353535353535353535353535353"
+      }
+    },
+    "record": {
+      "log": "log-main",
+      "index": 301,
+      "entry": {
+        "algorithm": "sha-256",
+        "value": "2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d"
+      }
+    },
+    "publisher": "us-bank",
+    "account": "acct-ref-5"
+  },
+  "when": {
+    "at": "2026-11-10T09:00:00Z",
+    "source": "core_clock"
+  },
+  "outcome": {
+    "status": "observed"
+  }
+}

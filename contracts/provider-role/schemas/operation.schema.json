@@ -14,7 +14,7 @@
   },
   "$defs": {
     "operation": {
-      "description": "One operation, by kind: a reserve's withdrawal, deposit, balance verification and reversal confirmation, an exchange's conversion, a ramp's transfer, an exchange's or ramp's reversal, and a verifier's judgement (REQ-CAT-9, REQ-CAT-15, ADR-0008); and the operator's own questions: a holding account's balance, a status question, a hold request and the question of a private node's record (REQ-AUD-15, REQ-ORD-1, REQ-QTE-15, REQ-ORD-41).",
+      "description": "One operation, by kind: a reserve's withdrawal, deposit, balance verification and reversal confirmation, an exchange's conversion, a ramp's transfer, an exchange's or ramp's reversal, and a verifier's judgement (REQ-CAT-9, REQ-CAT-15, ADR-0008); and the operator's own questions: a holding account's balance, a status question, a hold request and the question of a private node's record, and a hand-on start request (REQ-AUD-15, REQ-ORD-1, REQ-QTE-15, REQ-ORD-41, REQ-ORD-16); and, from 7.0.0, the operator's pay-in instructions request and pay-in confirmation question to a reserve, its observation of an outer node, and its information answer (REQ-ORD-44, REQ-ORD-45, REQ-CAT-26, REQ-CAT-25).",
       "type": "object",
       "required": [
         "kind"
@@ -33,7 +33,12 @@
             "holding_balance",
             "status_query",
             "hold",
-            "inner_segments_query"
+            "inner_segments_query",
+            "hand_on_start",
+            "pay_in_instructions",
+            "pay_in_confirmation",
+            "observation",
+            "information_answer"
           ]
         }
       },
@@ -217,6 +222,81 @@
           "then": {
             "$ref": "#/$defs/inner_segments_query"
           }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "hand_on_start"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/hand_on_start"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "pay_in_instructions"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/pay_in_instructions"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "pay_in_confirmation"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/pay_in_confirmation"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "observation"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/observation"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "information_answer"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/information_answer"
+          }
         }
       ]
     },
@@ -283,6 +363,10 @@
         "session": {
           "description": "The session of the account holder or their delegate (REQ-CAT-3). Required on a dry run; a withdrawal a reserve starts on an automatic deposit may have none (REQ-ORD-13).",
           "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "funding": {
+          "description": "What this withdrawal rests on, exactly one, by kind (REQ-ORD-46; provider-role 7.0.0): a confirmed pay-in, the arrival that opened the order (REQ-ORD-13), or the authorisation of the holder's own account (REQ-AUZ-3). Required on a live withdrawal under protocol 7.0.0 or later (the operation's top-level rule); the reserve takes it atomically with the withdrawal, and never for a second one. A dry run, \"can a withdrawal be made\", is a hint with an expiry and may name the funding it asks about.",
+          "$ref": "#/$defs/funding"
         }
       },
       "if": {
@@ -299,6 +383,71 @@
         "required": [
           "session"
         ]
+      }
+    },
+    "funding": {
+      "description": "Exactly one funding, by kind. Each kind is closed, so a funding naming two is refused, and each is spent by one withdrawal at most.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/funding_pay_in"
+        },
+        {
+          "$ref": "#/$defs/funding_arrival"
+        },
+        {
+          "$ref": "#/$defs/funding_account"
+        }
+      ]
+    },
+    "funding_pay_in": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "pay_in"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pay_in"
+        },
+        "pay_in": {
+          "description": "The confirmed pay-in's id, as the reserve's confirmation gives it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "funding_arrival": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transaction"
+      ],
+      "properties": {
+        "kind": {
+          "const": "arrival"
+        },
+        "transaction": {
+          "description": "The arrival notice's transaction: the reserve's per-credit reference (REQ-ORD-13).",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "funding_account": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "authorisation"
+      ],
+      "properties": {
+        "kind": {
+          "const": "account"
+        },
+        "authorisation": {
+          "description": "The authorisation the withdrawal from the holder's own account rests on (REQ-AUZ-3).",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
       }
     },
     "deposit": {
@@ -753,6 +902,305 @@
           }
         }
       }
+    },
+    "hand_on_start": {
+      "description": "The operator's request that the reserve holding a stuck order's value start a linked order's route from it (REQ-ORD-16, REQ-ORD-40; provider-role 5.0.0, Shape A). The reserve answers with its own signed record of exactly these fields and a reference of its own, or refuses. Never a dry run, and it moves no value out of the reserve's books. Every field comes from Core's own records.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transaction",
+        "provider",
+        "node",
+        "asset",
+        "amount",
+        "from_order",
+        "into",
+        "to_order",
+        "first_segment"
+      ],
+      "properties": {
+        "kind": {
+          "const": "hand_on_start"
+        },
+        "transaction": {
+          "description": "Core's fresh transaction for the question: its answer and the record it carries name it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "provider": {
+          "description": "The reserve asked, which holds the value.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "node": {
+          "description": "The node the value rests at.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "asset": {
+          "description": "The asset.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "amount": {
+          "description": "How much, in the asset's unit at the node.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
+        },
+        "from_order": {
+          "description": "The stuck order the value belongs to.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "into": {
+          "description": "The transaction of the operation Core signed for the segment that brought the value to the node.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "to_order": {
+          "description": "The linked order the value goes on to.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "first_segment": {
+          "description": "The linked order's first segment: the reserve's own tuple from the node.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "account": {
+          "description": "At a public node whose holding account is the reserve's own, the registered account's address. Absent otherwise.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        }
+      }
+    },
+    "pay_in_instructions": {
+      "description": "The operator's request that a reserve issue pay-in instructions for one order (REQ-ORD-44; provider-role 7.0.0). Never a dry run, and it moves nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transaction",
+        "provider",
+        "order",
+        "origin",
+        "destination",
+        "asset",
+        "amount"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pay_in_instructions"
+        },
+        "transaction": {
+          "description": "This request's transaction: its answer, and the instructions, name it.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "provider": {
+          "description": "The reserve asked.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "order": {
+          "description": "The order the instructions are for.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "origin": {
+          "$ref": "urn:rutent:provider-role:advertisement#/$defs/outer_node"
+        },
+        "destination": {
+          "$ref": "urn:rutent:provider-role:advertisement#/$defs/inner_node"
+        },
+        "asset": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "amount": {
+          "description": "The exact amount the order needs, in the origin unit.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
+        },
+        "session": {
+          "description": "The session of the account holder or their delegate, where there is one (REQ-CAT-3).",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "pay_in_confirmation": {
+      "description": "The operator's question to a reserve whether the pay-in under its instructions arrived (REQ-ORD-45; provider-role 7.0.0). Never a dry run, and it moves nothing. Asked as a bounded fallback when the reserve's own confirmation is late, never in a loop.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transaction",
+        "provider",
+        "instructions"
+      ],
+      "properties": {
+        "kind": {
+          "const": "pay_in_confirmation"
+        },
+        "transaction": {
+          "description": "This question's transaction.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "provider": {
+          "description": "The reserve asked: the instructions' maker.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "instructions": {
+          "description": "The instructions' id.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      }
+    },
+    "observation": {
+      "description": "The operator's bounded, read-only look at an outer node's state, as its provider exposes it (REQ-CAT-26; provider-role 7.0.0): named fields from a closed list, and at most one known reference. Never a free-form query, never evidence of value, and it changes nothing.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transaction",
+        "provider",
+        "node",
+        "fields"
+      ],
+      "properties": {
+        "kind": {
+          "const": "observation"
+        },
+        "transaction": {
+          "description": "This request's transaction.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "provider": {
+          "description": "The provider asked: the outer node's reserve.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "node": {
+          "$ref": "urn:rutent:provider-role:advertisement#/$defs/outer_node"
+        },
+        "fields": {
+          "description": "The fields asked, from the closed list, each once.",
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "height",
+              "freshness",
+              "reference_status"
+            ]
+          }
+        },
+        "reference": {
+          "description": "The one known reference whose status is asked: present exactly where fields names reference_status.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        }
+      },
+      "if": {
+        "required": [
+          "fields"
+        ],
+        "properties": {
+          "fields": {
+            "contains": {
+              "const": "reference_status"
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "reference"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "reference"
+          ]
+        }
+      }
+    },
+    "information_answer": {
+      "description": "The operator hands a provider the answer to its request for information (REQ-CAT-25; provider-role 7.0.0): the request, its subject and schema at the version the request fixed, who gave it (REQ-AUZ-9), and the document, which must validate against that schema. The document goes to the provider alone: Core never logs it and keeps only a digest keyed per request. It moves nothing, and is never value.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "transaction",
+        "provider",
+        "request",
+        "about",
+        "schema",
+        "answered_by",
+        "answer"
+      ],
+      "properties": {
+        "kind": {
+          "const": "information_answer"
+        },
+        "transaction": {
+          "description": "This operation's transaction.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "provider": {
+          "description": "The provider that asked.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "request": {
+          "description": "The request's id.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "about": {
+          "$ref": "urn:rutent:provider-role:information-request#/$defs/subject"
+        },
+        "schema": {
+          "$ref": "urn:rutent:provider-role:information-request#/$defs/schema_ref"
+        },
+        "answered_by": {
+          "description": "Who gave it: the holder in their session, or the operator acting for them.",
+          "enum": [
+            "holder",
+            "operator"
+          ]
+        },
+        "answer": {
+          "description": "The document, a JSON object valid against the schema named: at most 16384 bytes of canonical JSON (a Rust rule).",
+          "type": "object"
+        }
+      }
     }
-  }
+  },
+  "allOf": [
+    {
+      "description": "From protocol 7.0.0 a live withdrawal names the one funding it rests on (REQ-ORD-46). A statement under an older protocol version still in force is read under that version's rules until its cutover (REQ-PRT-4).",
+      "if": {
+        "required": [
+          "protocol_version",
+          "statement"
+        ],
+        "properties": {
+          "protocol_version": {
+            "pattern": "^([7-9]|[1-9][0-9]+)\\."
+          },
+          "statement": {
+            "required": [
+              "kind",
+              "dry_run"
+            ],
+            "properties": {
+              "kind": {
+                "const": "withdrawal"
+              },
+              "dry_run": {
+                "const": false
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "statement": {
+            "required": [
+              "funding"
+            ]
+          }
+        }
+      }
+    }
+  ]
 }

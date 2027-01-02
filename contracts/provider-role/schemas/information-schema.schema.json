@@ -1,0 +1,322 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rutent:provider-role:information-schema",
+  "title": "Information schema",
+  "description": "The closed subset of JSON Schema a provider's declared schema must be in (REQ-CAT-25; provider-role 7.0.0). A provider's schema is untrusted: a closed object at the root, whose properties are bounded strings, integers, booleans, enumerations of strings, or closed objects of the same, at most three levels of objects deep. Nothing else: no $ref, $id, $defs, $anchor, $dynamicRef or other keyword, so no remote reference and no recursion. Its canonical JSON is at most 8192 bytes, a Rust rule (check_information_schema).",
+  "$ref": "#/$defs/entry",
+  "$defs": {
+    "entry": {
+      "description": "One schema a provider may ask with: its id, its version from 1 (one id and version is one schema for good), what a request with it is about, and the schema itself, in the closed subset.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "version",
+        "about",
+        "schema"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "version": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer",
+          "minimum": 1
+        },
+        "about": {
+          "enum": [
+            "order",
+            "holder"
+          ]
+        },
+        "schema": {
+          "$ref": "#/$defs/object_1"
+        }
+      }
+    },
+    "object_1": {
+      "description": "The root: a closed object.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "additionalProperties",
+        "properties"
+      ],
+      "properties": {
+        "type": {
+          "const": "object"
+        },
+        "additionalProperties": {
+          "const": false
+        },
+        "properties": {
+          "$ref": "#/$defs/properties_1"
+        },
+        "required": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          }
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 128
+        }
+      }
+    },
+    "properties_1": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,63}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/field_1"
+      }
+    },
+    "field_1": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/string_field"
+        },
+        {
+          "$ref": "#/$defs/integer_field"
+        },
+        {
+          "$ref": "#/$defs/boolean_field"
+        },
+        {
+          "$ref": "#/$defs/enum_field"
+        },
+        {
+          "$ref": "#/$defs/object_2"
+        }
+      ]
+    },
+    "object_2": {
+      "description": "A closed object, at level 2 of at most 3.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "additionalProperties",
+        "properties"
+      ],
+      "properties": {
+        "type": {
+          "const": "object"
+        },
+        "additionalProperties": {
+          "const": false
+        },
+        "properties": {
+          "$ref": "#/$defs/properties_2"
+        },
+        "required": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          }
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    },
+    "properties_2": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,63}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/field_2"
+      }
+    },
+    "field_2": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/string_field"
+        },
+        {
+          "$ref": "#/$defs/integer_field"
+        },
+        {
+          "$ref": "#/$defs/boolean_field"
+        },
+        {
+          "$ref": "#/$defs/enum_field"
+        },
+        {
+          "$ref": "#/$defs/object_3"
+        }
+      ]
+    },
+    "object_3": {
+      "description": "A closed object, at level 3 of at most 3.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "additionalProperties",
+        "properties"
+      ],
+      "properties": {
+        "type": {
+          "const": "object"
+        },
+        "additionalProperties": {
+          "const": false
+        },
+        "properties": {
+          "$ref": "#/$defs/properties_3"
+        },
+        "required": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          }
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    },
+    "properties_3": {
+      "type": "object",
+      "maxProperties": 32,
+      "propertyNames": {
+        "pattern": "^[a-z][a-z0-9_]{0,63}$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/field_3"
+      }
+    },
+    "field_3": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/string_field"
+        },
+        {
+          "$ref": "#/$defs/integer_field"
+        },
+        {
+          "$ref": "#/$defs/boolean_field"
+        },
+        {
+          "$ref": "#/$defs/enum_field"
+        }
+      ]
+    },
+    "string_field": {
+      "description": "A string, always bounded.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "maxLength"
+      ],
+      "properties": {
+        "type": {
+          "const": "string"
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1024
+        },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1024
+        },
+        "pattern": {
+          "description": "Evaluated by a linear-time matcher; at most 128 characters.",
+          "type": "string",
+          "maxLength": 128
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    },
+    "integer_field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "integer"
+        },
+        "minimum": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
+        },
+        "maximum": {
+          "$ref": "urn:rutent:provider-role:common#/$defs/safe_integer"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    },
+    "boolean_field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "const": "boolean"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    },
+    "enum_field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enum"
+      ],
+      "properties": {
+        "enum": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 256
+        }
+      }
+    }
+  }
+}

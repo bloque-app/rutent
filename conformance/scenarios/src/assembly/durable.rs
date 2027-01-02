@@ -51,6 +51,11 @@ pub struct Disk {
     /// The statements kept that a Core reopened on this disk can't read back: the shelf keeps them, and the store
     /// answers nothing under them to Core's reopening.
     unreadable: Rc<RefCell<Vec<Digest>>>,
+    /// Whether a Core reopened on this disk reads each start effect's logged time as one before the epoch, which no
+    /// Core-written entry carries: the log and the shelf are not changed.
+    starts_unreadable: Rc<Cell<bool>>,
+    /// Whether the operator's channel takes nothing: a Core on this disk, restarts included, has its raises undelivered.
+    operator_unreachable: Rc<Cell<bool>>,
 }
 
 /// A refusal of one effect's result ([`Disk::refuse_result_of`]): the effect's action kind, and, once that effect is
@@ -84,6 +89,29 @@ impl Disk {
     /// this disk, as `Core::intake_reopened_without` plants it for intake alone. The shelf keeps it, so the log opens.
     pub fn unreadable_on_reopen(&self, commitment: &Digest) {
         self.unreadable.borrow_mut().push(commitment.clone());
+    }
+
+    /// A fault the scenarios plant (`REQ-ORD-29`): from now on a Core reopened on this disk reads the logged time of each
+    /// `move_value` effect as one before the epoch, so no segment it carried can be timed from its start. Only the copy
+    /// of the history the reopening reads is changed: the log's store is not.
+    pub fn starts_unreadable_on_reopen(&self) {
+        self.starts_unreadable.set(true);
+    }
+
+    /// A fault the scenarios plant: while `unreachable`, no notice reaches the operator, so each raise to them is recorded
+    /// as not delivered.
+    pub fn operator_unreachable(&self, unreachable: bool) {
+        self.operator_unreachable.set(unreachable);
+    }
+
+    /// The flag [`Disk::operator_unreachable`] sets, for the transport to read.
+    pub(crate) fn operator_unreachable_flag(&self) -> Rc<Cell<bool>> {
+        Rc::clone(&self.operator_unreachable)
+    }
+
+    /// Whether a reopened Core reads each start effect's logged time as one before the epoch.
+    pub(crate) fn are_starts_unreadable(&self) -> bool {
+        self.starts_unreadable.get()
     }
 
     /// Whether the statement kept under `commitment` is one a reopened Core can't read back.
@@ -292,5 +320,66 @@ impl Shelf for ShelfDisk {
 
     fn load(&mut self) -> Result<ShelfContents, ShelfError> {
         self.0.shelf.borrow_mut().load()
+    }
+}
+
+/// What a disk holds carried through files: a Core's log, its checkpoints and its evidence store's statements written
+/// through the core's own stores and read back, for a Core to open on them. These read what the disk holds and replace
+/// it, nothing else.
+impl Disk {
+    /// Every record the checkpoint store holds, oldest first.
+    pub fn checkpoint_records(&self) -> Vec<Vec<u8>> {
+        self.checkpoints.borrow().clone()
+    }
+
+    /// The evidence store's shelf as it stands: every statement kept, with its place, and the commitments erased.
+    ///
+    /// # Errors
+    ///
+    /// If the shelf can't be loaded.
+    pub fn shelf_contents(&self) -> Result<ShelfContents, String> {
+        self.shelf
+            .borrow_mut()
+            .load()
+            .map_err(|e| format!("the evidence shelf couldn't be loaded: {e:?}"))
+    }
+
+    /// Makes this disk hold only `records` in the log's store, `checkpoints` in the checkpoint store and the statements
+    /// `shelf` keeps on the evidence store's shelf: whatever it held before is dropped, so a Core opened on it reads
+    /// these alone. Erasures are not carried, so a `shelf` that holds one is refused and nothing is changed.
+    ///
+    /// # Errors
+    ///
+    /// If `shelf` holds an erasure, or a statement can't be put on the shelf.
+    pub fn hold_only(
+        &self,
+        records: Vec<Vec<u8>>,
+        checkpoints: Vec<Vec<u8>>,
+        shelf: &ShelfContents,
+    ) -> Result<(), String> {
+        if !shelf.erased.is_empty() {
+            return Err(format!(
+                "the shelf holds {} erasures, which aren't carried",
+                shelf.erased.len()
+            ));
+        }
+        let kept = &shelf.kept;
+        let mut shelf = MemoryShelf::new();
+        for one in kept {
+            shelf
+                .put(one)
+                .map_err(|e| format!("a kept statement wasn't shelved: {e:?}"))?;
+        }
+        *self.records.borrow_mut() = records;
+        *self.checkpoints.borrow_mut() = checkpoints;
+        *self.shelf.borrow_mut() = shelf;
+        Ok(())
+    }
+}
+
+impl super::Core {
+    /// The disk this Core's log, checkpoints and evidence store are on.
+    pub fn disk(&self) -> &Disk {
+        &self.disk
     }
 }

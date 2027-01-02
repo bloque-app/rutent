@@ -61,6 +61,7 @@ pub(crate) fn operation(moving: &Moving<'_>) -> Result<Operation, Unwritten> {
             amount,
             dry_run: false,
             inputs,
+            funding: None,
         }),
         OperationKind::Deposit => Operation::Deposit(Deposit {
             transaction,

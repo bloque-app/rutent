@@ -119,8 +119,11 @@ impl<L: Log> Log for GeneralHandle<L> {
 ///
 /// [`Journal`]: rutent_core_orch::segments::lifecycle::Journal
 impl rutent_core_orch::segments::lifecycle::Journal for GeneralHandle<assembly::CoreLog> {
-    fn history(&self) -> Vec<(Receipt, rutent_contracts::core_internal::Entry)> {
-        self.0.borrow().entries().to_vec()
+    fn history(
+        &self,
+    ) -> rutent_contracts::core_internal::Frozen<(Receipt, rutent_contracts::core_internal::Entry)>
+    {
+        self.0.borrow().view()
     }
 }
 
@@ -136,19 +139,15 @@ impl<L: PolicyLog> PolicyLog for PolicyHandle<L> {
 
 /// A log's entries, in order, as policy reads them: `None` where the log can't be read.
 pub trait Entries {
-    /// Every entry the log holds, in order, owned.
-    fn entries(&self) -> Option<Vec<Entry>>;
-
-    /// Every entry the log holds, each with the receipt it gave it, in order, owned: what policy reads a stuck
-    /// order's steps by (`T-021-06`). A log that doesn't say can't be read so, and policy refuses what it would need.
-    fn receipted(&self) -> Option<Vec<(Receipt, Entry)>> {
-        None
-    }
+    /// Every entry the log holds, each with the receipt it gave it, in order: a frozen view that shares them with the
+    /// log, so nothing is copied (bloque-app/rutent#699). It is what policy reads a stuck order's steps by
+    /// (`T-021-06`) and its registers from.
+    fn entries(&self) -> Option<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>>;
 }
 
 impl Entries for rutent_core_audit::log::Unbuilt {
     /// The log before its row builds it holds nothing and can't be read.
-    fn entries(&self) -> Option<Vec<Entry>> {
+    fn entries(&self) -> Option<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>> {
         None
     }
 }
@@ -158,19 +157,9 @@ where
     S: rutent_core_audit::log::store::Store,
     K: rutent_contracts::core_internal::calls::KeptStatements,
 {
-    /// The log's entries, as it holds them.
-    fn entries(&self) -> Option<Vec<Entry>> {
-        Some(
-            rutent_core_audit::log::AuditLog::entries(self)
-                .iter()
-                .map(|(_, entry)| entry.clone())
-                .collect(),
-        )
-    }
-
-    /// The log's entries with their receipts, as it holds them.
-    fn receipted(&self) -> Option<Vec<(Receipt, Entry)>> {
-        Some(rutent_core_audit::log::AuditLog::entries(self).to_vec())
+    /// The log's entries with their receipts, as it holds them, shared and not copied.
+    fn entries(&self) -> Option<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>> {
+        Some(rutent_core_audit::log::AuditLog::view(self))
     }
 }
 
@@ -187,7 +176,9 @@ impl<L: Entries> rutent_core_authz::funds::Recorded for PolicyHandle<L> {
             .borrow()
             .entries()
             .ok_or(rutent_core_authz::funds::ReadFailure::Unavailable)?;
-        Ok(rutent_core_authz::funds::permitted_in(&entries))
+        Ok(rutent_core_authz::funds::permitted_in(
+            entries.iter().map(|(_, e)| e),
+        ))
     }
 
     fn charged(
@@ -199,7 +190,9 @@ impl<L: Entries> rutent_core_authz::funds::Recorded for PolicyHandle<L> {
             .borrow()
             .entries()
             .ok_or(rutent_core_authz::funds::ReadFailure::Unavailable)?;
-        Ok(rutent_core_authz::parties::charged_in(&entries))
+        Ok(rutent_core_authz::parties::charged_in(
+            entries.iter().map(|(_, e)| e),
+        ))
     }
 
     fn part_of(
@@ -213,7 +206,11 @@ impl<L: Entries> rutent_core_authz::funds::Recorded for PolicyHandle<L> {
             .borrow()
             .entries()
             .ok_or(rutent_core_authz::funds::ReadFailure::Unavailable)?;
-        Ok(rutent_core_authz::funds::part_in(&entries, order, segment))
+        Ok(rutent_core_authz::funds::part_in(
+            entries.iter().map(|(_, e)| e),
+            order,
+            segment,
+        ))
     }
 
     fn registered(
@@ -224,7 +221,9 @@ impl<L: Entries> rutent_core_authz::funds::Recorded for PolicyHandle<L> {
             .borrow()
             .entries()
             .ok_or(rutent_core_authz::funds::ReadFailure::Unavailable)?;
-        Ok(rutent_core_authz::session::registered_in(&entries))
+        Ok(rutent_core_authz::session::registered_in(
+            entries.iter().map(|(_, e)| e),
+        ))
     }
 }
 
@@ -232,10 +231,13 @@ impl<L: Entries> rutent_core_authz::funds::Recorded for PolicyHandle<L> {
 impl<L: Entries> rutent_core_authz::stuck::Receipted for PolicyHandle<L> {
     fn receipted(
         &mut self,
-    ) -> Result<Vec<(Receipt, Entry)>, rutent_core_authz::funds::ReadFailure> {
+    ) -> Result<
+        rutent_contracts::core_internal::Frozen<(Receipt, Entry)>,
+        rutent_core_authz::funds::ReadFailure,
+    > {
         self.0
             .borrow()
-            .receipted()
+            .entries()
             .ok_or(rutent_core_authz::funds::ReadFailure::Unavailable)
     }
 }

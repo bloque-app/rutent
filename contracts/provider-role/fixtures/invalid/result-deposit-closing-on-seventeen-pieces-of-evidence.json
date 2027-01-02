@@ -1,0 +1,115 @@
+{
+  "deployment": {
+    "name": "rutent-test",
+    "operator_key": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyA"
+  },
+  "protocol_version": "2.0.1",
+  "shape": "urn:rutent:provider-role:result",
+  "maker": "polygon-wallet-reserve",
+  "made_at": "2026-11-06T15:04:05Z",
+  "signature": {
+    "scheme": "ed25519",
+    "key": "T1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW4",
+    "value": "BwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRg"
+  },
+  "statement": {
+    "kind": "deposit",
+    "transaction": "tx-013",
+    "outcome": {
+      "status": "succeeded",
+      "amount_in": "1000000",
+      "amount_out": "1000000",
+      "fee": {
+        "asset": "USDC",
+        "amount": "0"
+      },
+      "evidence": [
+        {
+          "grade": 3,
+          "reference": "pwr-book-5500",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5501",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5502",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5503",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5504",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5505",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5506",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5507",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5508",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5509",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5510",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5511",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5512",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5513",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5514",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5515",
+          "by": "polygon-wallet-reserve"
+        },
+        {
+          "grade": 3,
+          "reference": "pwr-book-5516",
+          "by": "polygon-wallet-reserve"
+        }
+      ]
+    }
+  }
+}

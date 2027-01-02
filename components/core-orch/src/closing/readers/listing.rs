@@ -1,7 +1,8 @@
 //! A public network listed or delisted by the operator, carried out by Core (`T-020-60` (2), `DEC-28`, `REQ-CAT-22`;
 //! the review of round 1, M1): [`change_public_network`] is Core's command, as `settings::grant::grant` is a grant's.
 //!
-//! In turn: policy decides the change, asked by the operator's login, before anything is checked, so a caller policy
+//! In turn: a listing whose asset spellings its network's reader can't take is refused as it is made
+//! (`NetworkListing::check_spellings`), before anything else; policy decides the change, asked by the operator's login, before anything is checked, so a caller policy
 //! refuses learns nothing of whether a network is listed or in use (`T-020-68`, the check of `T-020-60`); a delisting is
 //! then held to [`may_delist`] (a network no listing names has nothing to delist, and one anything of Core's is at keeps
 //! its standing while it is: [`Segments::touches_node`], value resting there, a segment not yet final, a reversal owed
@@ -82,6 +83,10 @@ pub enum ChangeRefused {
     /// The change is no listing or delisting of a public network, or its network doesn't name its listing exactly
     /// when it is listed.
     NotAPublicNetworkChange,
+    /// The listing spells an asset as its network's kind of reader can't take it
+    /// (`NetworkListing::check_spellings`): refused as it is made, before policy is asked and before anything is
+    /// recorded, so a bad spelling fails when the network is listed and never during an order.
+    Spelling(&'static str),
     /// A delisting refused before policy is asked (#343's review, L7; #346's review, L3).
     Delist(DelistRefused),
     /// Policy didn't permit it: no effect was recorded, and nothing was carried out.
@@ -115,6 +120,13 @@ pub fn change_public_network(
         CatalogueChange::DelistPublicNetwork if asked.network.listing.is_none() => false,
         _ => return Err(ChangeRefused::NotAPublicNetworkChange),
     };
+    // Each spelling is held to what the network's reader takes, by the network's kind, as the listing is made: a
+    // malformed listing says nothing about the network's state, so it is refused before policy is asked.
+    if let Some(listing) = &asked.network.listing {
+        listing
+            .check_spellings()
+            .map_err(|violation| ChangeRefused::Spelling(violation.0))?;
+    }
     let name = asked.network.network.as_str().to_owned();
     let action = Action::ChangeCatalogue {
         change: asked.change,
@@ -161,11 +173,14 @@ pub fn change_public_network(
         ),
     )?;
     // Carried out: the adapter takes the listing in, or off, and the catalogue's public list follows the check.
+    let mut passes = false;
     let taken = if listing {
         readers.take(asked.network);
-        let started = matches!(readers.check(&name), Standing::Started);
+        passes = matches!(readers.check(&name), Standing::Started);
+        // On the public list, but on no route until the log says the reader started, where it says it didn't: that
+        // is told below, once this listing's result is in the log for it to cite (`T-030-17b`).
         desk.catalogue
-            .list_public_network(&name, true, started)
+            .list_public_network(&name, true, false)
             .map_err(|e| format!("{e:?}"))
     } else {
         readers.take(asked.network);
@@ -188,6 +203,26 @@ pub fn change_public_network(
         ),
     )?;
     taken.map_err(ChangeRefused::NotTaken)?;
+    // A reader that passes where the log's last word about its network is that it didn't start: the log is told it
+    // started before the network is on any route, as the re-check does (`T-030-17b`, the review of #512, M1). Where it
+    // can't be told now, the network stays off every route and the re-check tells it on its next attempt.
+    if passes {
+        let history = desk.log.history();
+        let told = readers.announce_started(
+            &name,
+            &history,
+            RaiseDesk {
+                log: desk.log,
+                clock: desk.clock,
+                fresh: desk.fresh,
+                operator: desk.operator,
+                core: desk.core,
+            },
+        );
+        if told.is_ok() {
+            let _ = desk.catalogue.list_public_network(&name, true, true);
+        }
+    }
     // A listed network whose reader didn't start is raised, citing the listing the log now holds done.
     let history = desk.log.history();
     let names: Vec<String> = readers.listed().keys().cloned().collect();

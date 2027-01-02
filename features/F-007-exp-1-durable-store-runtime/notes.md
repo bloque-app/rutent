@@ -70,7 +70,7 @@ experiment's own questions and defaults are in `experiments/2026-11-06-runtime-h
   build and the guest, so the two builds agree; 27 of 28 keep RFC 8785's key order, the one that doesn't being keys
   U+E000 and U+1F600, which serde_json orders the other way.
 - **Why nothing failed.** Dedup compares a host's bytes with its own, and `pb` and the reference host compare
-  `RecordedInput` values, not bytes, so no row depends on the form. The port of `contracts/` to `no_std` (`DEC-4`,
+  `RecordedInput` values, not bytes, so no row depends open for the owner's ruling. The port of `contracts/` to `no_std` (`DEC-4`,
   `DEC-20`) should either give the hosts an RFC 8785 writer or change the guarantee's wording to the canonical form
   they write. `contracts/` is a `DEC-20` path, so this note does not change it.
 

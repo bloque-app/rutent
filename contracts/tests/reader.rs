@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use jsonschema::{Registry, Validator};
 use rutent_contracts::provider_role::{Deployment, ProtocolVersions, PublicKey, Statement};
 use rutent_contracts::reader::{
-    ANSWER_SHAPE, Answered, Asked, Expected, LEAST_QUORUM, NetworkIdentity, ReaderAnswer,
-    ReaderMismatch, ReaderQuestion, RequestId, RpcEndpoint, TrustRule, VERSION, check_pairing,
-    check_reader_answer, is_host_name,
+    ANSWER_SHAPE, Answered, Asked, ChainHash, Expected, LEAST_QUORUM, NetworkIdentity,
+    ReaderAnswer, ReaderMismatch, ReaderQuestion, RequestId, RpcEndpoint, TrustRule, VERSION,
+    check_pairing, check_reader_answer, is_host_name,
 };
 use rutent_contracts::router_api::{Timestamp, Version};
 use serde::Serialize;
@@ -24,7 +24,15 @@ const REFERRED: [&str; 1] = ["provider-role"];
 
 /// Invalid fixtures the schemas accept and the Rust types refuse, each with the refusal it must give. Every other
 /// invalid fixture is refused by both.
-const RUST_RULES: [(&str, &str); 5] = [
+const RUST_RULES: [(&str, &str); 7] = [
+    (
+        "answer-of-a-transaction-read-naming-one-transfer-twice",
+        "a transaction's read names each transfer once",
+    ),
+    (
+        "answer-of-a-transaction-not-seen-over-a-backwards-range",
+        "a range of blocks starts no later than it ends",
+    ),
     (
         "answer-of-an-rpc-pool-naming-one-host-with-and-without-a-trailing-slash",
         "an rpc pool names each host once",
@@ -225,7 +233,7 @@ fn reader_version_matches_the_changelog() {
         .find_map(|l| l.strip_prefix("## "))
         .expect("the changelog has no version heading");
     assert_eq!(heading.trim(), VERSION);
-    assert_eq!(VERSION, "1.0.0");
+    assert_eq!(VERSION, "5.0.0");
 }
 
 // verifies: DEC-4
@@ -280,7 +288,7 @@ fn listed() -> Listed {
             fixture("valid", "answer-of-a-final-movement")["deployment"].clone(),
         )
         .unwrap(),
-        versions: ProtocolVersions::only("4.0.0"),
+        versions: ProtocolVersions::only(rutent_contracts::provider_role::VERSION),
         key: PublicKey::new("oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8").unwrap(),
         version: Version::new("0.1.0").unwrap(),
         now: Timestamp::new("2026-11-27T10:00:02Z").unwrap(),
@@ -293,6 +301,64 @@ fn held(
 ) -> Result<(), Vec<ReaderMismatch>> {
     let listed = listed();
     check_reader_answer(question, answer, &listed.expected(), &listed.now)
+}
+
+/// A `movement_of` question carries what a reader matches a segment's movement by (2.0.0, `T-031-09`): beside Core's
+/// transaction, the asset, the amount, the address at the segment's public end, here the holding account's the segment
+/// leaves value at, and the on-chain transaction its provider reported. With no reported transaction it names both
+/// addresses, so the fallback never ties a stranger's transfer to the shared holding address alone, which the schema
+/// and the Rust types both refuse; with one, its addresses are optional.
+// verifies: DEC-28
+#[test]
+fn movement_of_carries_the_holding_address_the_asset_the_amount_and_the_reported_transaction() {
+    let of = question("question-for-the-movement-of-a-transaction");
+    let Asked::MovementOf {
+        transaction,
+        asset,
+        amount,
+        to,
+        from,
+        reported,
+    } = &of.asked
+    else {
+        panic!("a movement_of question");
+    };
+    assert_eq!(transaction.as_str(), "tx-seg-2");
+    assert_eq!(asset.as_str(), "dusd");
+    assert_eq!(amount.as_str(), "1000000");
+    assert_eq!(
+        to.as_ref().map(|to| to.as_str()),
+        Some("5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY")
+    );
+    assert_eq!(from, &None);
+    let reported = reported.as_ref().expect("the reported transaction");
+    assert!(reported.hash.starts_with("0x4b1e"));
+    assert_eq!(reported.log_position, Some(0));
+    assert_eq!(of.asked.check(), Ok(()));
+
+    let fallback = question("question-for-the-movement-of-a-transfer-between-two-addresses");
+    assert_eq!(fallback.asked.check(), Ok(()));
+    // With a reported transaction, its addresses are optional: a withdrawal from a customer's account names neither,
+    // since Core knows neither (the milestone reviewer, 2026-12-03).
+    let mut withdrawal = of.clone();
+    if let Asked::MovementOf { to, .. } = &mut withdrawal.asked {
+        *to = None;
+    }
+    assert_eq!(withdrawal.asked.check(), Ok(()));
+    assert!(validator("question").is_valid(&serde_json::to_value(&withdrawal).unwrap()));
+    let name = "question-for-a-movement-with-no-reported-transaction-naming-one-address";
+    let value = fixture("invalid", name);
+    assert!(
+        !validator("question").is_valid(&value),
+        "{name}: the schema refuses it"
+    );
+    let refused = serde_json::from_value::<ReaderQuestion>(value).expect_err(name);
+    assert!(
+        refused
+            .to_string()
+            .contains("a movement_of question with no reported transaction names both addresses"),
+        "{name}: {refused}"
+    );
 }
 
 /// An answer is held to the question Core sent: the same request, the same network, the same kind of question, and
@@ -333,13 +399,41 @@ fn reader_answer_to_another_request_or_movement_than_the_one_asked_is_refused() 
     );
     // Another transaction.
     let mut other = answer("answer-of-the-movement-tied-to-a-transaction");
-    other.statement.asked = Asked::MovementOf {
-        transaction: "tx-seg-3".parse_id(),
-    };
+    if let Asked::MovementOf { transaction, .. } = &mut other.statement.asked {
+        *transaction = "tx-seg-3".parse_id();
+    }
     assert_eq!(
         held(&of, &other),
         Err(vec![ReaderMismatch::AboutAnotherTransaction])
     );
+    // The same transaction, matched by other fields than the ones asked: another amount, address or reported
+    // transaction (2.0.0).
+    for change in [
+        |asked: &mut Asked| {
+            if let Asked::MovementOf { amount, .. } = asked {
+                *amount = rutent_contracts::router_api::Amount::new("1").unwrap();
+            }
+        },
+        |asked: &mut Asked| {
+            if let Asked::MovementOf { to, .. } = asked {
+                *to = Some("5Other".parse_id());
+            }
+        },
+        |asked: &mut Asked| {
+            if let Asked::MovementOf { reported, .. } = asked
+                && let Some(reported) = reported
+            {
+                reported.log_position = Some(1);
+            }
+        },
+    ] {
+        let mut other = answer("answer-of-the-movement-tied-to-a-transaction");
+        change(&mut other.statement.asked);
+        assert_eq!(
+            held(&of, &other),
+            Err(vec![ReaderMismatch::MatchesByOtherFields])
+        );
+    }
     // Another network.
     let mut other = final_movement.clone();
     other.statement.network = "kusama".parse_id();
@@ -366,6 +460,30 @@ fn reader_answer_to_another_request_or_movement_than_the_one_asked_is_refused() 
             "answer-of-a-movements-status-to-a-network-rules-question"
         ))
         .is_err()
+    );
+}
+
+// verifies: DEC-4, DEC-28
+#[test]
+fn a_transaction_read_is_held_to_the_transaction_and_the_hash_asked() {
+    let of = question("question-for-what-a-transaction-did");
+    let read = answer("answer-of-a-transaction-read-final");
+    assert_eq!(held(&of, &read), Ok(()));
+    let mut other = read.clone();
+    if let Asked::TransactionRead { transaction, .. } = &mut other.statement.asked {
+        *transaction = "tx-seg-3".parse_id();
+    }
+    assert_eq!(
+        held(&of, &other),
+        Err(vec![ReaderMismatch::AboutAnotherTransaction])
+    );
+    let mut other = read.clone();
+    if let Asked::TransactionRead { hash, .. } = &mut other.statement.asked {
+        *hash = ChainHash::new(format!("0x{}", "2b".repeat(32))).unwrap();
+    }
+    assert_eq!(
+        held(&of, &other),
+        Err(vec![ReaderMismatch::MatchesByOtherFields])
     );
 }
 
@@ -508,10 +626,7 @@ fn rpc_pool_trust_rule_with_a_quorum_below_two_is_refused() {
         quorum: 2,
     };
     assert!(twice.check().is_err(), "an endpoint named twice");
-    assert_eq!(
-        TrustRule::LightClient(rutent_contracts::provider_role::NoDetail {}).check(),
-        Ok(())
-    );
+    assert_eq!(TrustRule::LightClient(Default::default()).check(), Ok(()));
     // The fixtures, by both.
     for name in [
         "answer-of-an-rpc-pool-with-a-quorum-of-one",
@@ -739,4 +854,80 @@ impl ParseId for str {
     fn parse_id(&self) -> rutent_contracts::router_api::Id {
         rutent_contracts::router_api::Id::new(self).unwrap()
     }
+}
+
+// A light client's history sources (`DEC-28`): optional, each endpoint once.
+
+// verifies: DEC-28
+#[test]
+fn a_light_client_may_name_history_sources_each_once() {
+    let mut value = fixture("valid", "answer-of-a-light-client-networks-rules");
+    let history = |value: &mut Value, list: Value| {
+        value["statement"]["answer"]["rules"]["trust"]["history"] = list;
+    };
+    history(
+        &mut value,
+        serde_json::json!(["https://archive.kreivo.example"]),
+    );
+    assert!(validator("answer").is_valid(&value), "the schema");
+    assert_eq!(through_rust("answer", &value), Ok(value.clone()), "Rust");
+    history(
+        &mut value,
+        serde_json::json!([
+            "https://archive.kreivo.example",
+            "https://archive.kreivo.example"
+        ]),
+    );
+    assert!(!validator("answer").is_valid(&value), "the schema");
+    assert!(through_rust("answer", &value).is_err(), "Rust");
+    // A history source is https only: its calls are HTTP requests.
+    history(
+        &mut value,
+        serde_json::json!(["wss://archive.kreivo.example"]),
+    );
+    assert!(!validator("answer").is_valid(&value), "the schema");
+    assert!(
+        through_rust("answer", &value)
+            .is_err_and(|why| why.to_string().contains("history sources are https")),
+        "Rust"
+    );
+    // Two spellings of one host are one source.
+    history(
+        &mut value,
+        serde_json::json!([
+            "https://archive.kreivo.example",
+            "https://archive.kreivo.example:443/"
+        ]),
+    );
+    assert!(through_rust("answer", &value).is_err(), "Rust");
+}
+
+// verifies: DEC-28
+#[test]
+fn a_transaction_read_names_at_most_256_transfers() {
+    let of = |n: usize| {
+        let mut value = fixture("valid", "answer-of-a-transaction-read-final");
+        let transfers = &mut value["statement"]["answer"]["read"]["transfers"];
+        let one = transfers[0].clone();
+        *transfers = (0..n)
+            .map(|i| {
+                let mut t = one.clone();
+                t["id"] = format!("1200-2-{i}").into();
+                t["position"] = i.into();
+                t
+            })
+            .collect::<Vec<_>>()
+            .into();
+        value
+    };
+    assert!(validator("answer").is_valid(&of(256)));
+    assert!(through_rust("answer", &of(256)).is_ok());
+    assert!(!validator("answer").is_valid(&of(257)), "the schema");
+    let refused = through_rust("answer", &of(257));
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|e| e.contains("at most its contract's number of transfers")),
+        "the types: {refused:?}"
+    );
 }

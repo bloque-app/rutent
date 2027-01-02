@@ -514,6 +514,34 @@
         "found": {
           "description": "Whether the read found a value.",
           "type": "boolean"
+        },
+        "refused": {
+          "description": "Why the store refused to answer the read, where it did (T-032-05 (d)). A refused read found nothing, so the platform sets it only beside found: false. Absent where the entry was simply missing, or found.",
+          "enum": [
+            "not_a_name",
+            "symlink",
+            "not_a_regular_file",
+            "past_size_cap",
+            "not_text",
+            "unreadable"
+          ]
+        }
+      },
+      "if": {
+        "required": [
+          "found"
+        ],
+        "properties": {
+          "found": {
+            "const": true
+          }
+        }
+      },
+      "then": {
+        "not": {
+          "required": [
+            "refused"
+          ]
         }
       }
     },

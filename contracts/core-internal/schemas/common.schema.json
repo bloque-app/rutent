@@ -189,7 +189,7 @@
       }
     },
     "catalogue_change": {
-      "description": "A change to the catalogue, each a permission of its own (REQ-AUZ-6). accept_module, revoke_release, mark_stale, declare_exploited, reinstate, withdraw_release, promote and roll_back (a staging ended with the version in force kept, ADR-0014) are about one module release, and only they name its version; grant, revoke_grant and set_slippage are about one tuple, and only they name it, save that a grant and its revocation name a verifier's class in its place (REQ-CAT-13).; set_setting sets one of the operator's settings, and only it names one (T-020-45); confirm_releases is the operator's word that a provider's releases may come back into force after the platform's unclean end (T-013-11), and only it names the versions it confirms (T-020-49). list_public_network and delist_public_network list a public network with the reader service that reads it, and delist it, and only they name a public network (DEC-28, T-020-59). The Rust types check these.",
+      "description": "A change to the catalogue, each a permission of its own (REQ-AUZ-6). accept_module, admit_release (T-030-16), revoke_release, mark_stale, declare_exploited, reinstate, withdraw_release, promote and roll_back (a staging ended with the version in force kept, ADR-0014) are about one module release, and only they name its version; grant, revoke_grant and set_slippage are about one tuple, and only they name it, save that a grant and its revocation name a verifier's class in its place (REQ-CAT-13).; set_setting sets one of the operator's settings, and only it names one (T-020-45); confirm_releases is the operator's word that a provider's releases may come back into force after the platform's unclean end (T-013-11), and only it names the versions it confirms (T-020-49). list_public_network and delist_public_network list a public network with the reader service that reads it, and delist it, and only they name a public network (DEC-28, T-020-59). The Rust types check these.",
       "enum": [
         "grant",
         "revoke_grant",
@@ -205,11 +205,12 @@
         "set_setting",
         "confirm_releases",
         "list_public_network",
-        "delist_public_network"
+        "delist_public_network",
+        "admit_release"
       ]
     },
     "action": {
-      "description": "An action policy decides: one that moves value, posts a route, changes the catalogue, moves a stuck order's value, erases a kept statement, reads a private node's record or a holding account's balance (REQ-AUZ-1, REQ-AUD-13, REQ-ORD-41, REQ-AUD-15).",
+      "description": "An action policy decides: one that moves value, posts a route, changes the catalogue, moves a stuck order's value, erases a kept statement, reads a private node's record or a holding account's balance, releases an order held since the state machine's restore (T-030-06, REQ-AUZ-1, REQ-AUD-13, REQ-ORD-41, REQ-AUD-15).",
       "type": "object",
       "required": [
         "kind"
@@ -231,7 +232,9 @@
             "repeat_operation",
             "read_recorded_answer",
             "end_order",
-            "dispute_fault"
+            "dispute_fault",
+            "release_held",
+            "takeover"
           ]
         }
       },
@@ -460,6 +463,36 @@
           "then": {
             "$ref": "#/$defs/action_dispute_fault"
           }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "release_held"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/action_release_held"
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "kind"
+            ],
+            "properties": {
+              "kind": {
+                "const": "takeover"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/action_takeover"
+          }
         }
       ]
     },
@@ -501,6 +534,14 @@
         "route": {
           "description": "What the route it belongs to ends at, as it stands now.",
           "$ref": "#/$defs/route_end"
+        },
+        "transaction": {
+          "description": "The transaction the operation goes under at the provider: the operation the permit names. Absent in an action recorded before it was named, which permits no operation to be carried out.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "amount": {
+          "description": "The amount the operation moves, in the origin unit: the other half of the operation the permit names. Absent as transaction is.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
         }
       }
     },
@@ -648,6 +689,16 @@
         "trust": {
           "description": "The reader's trust rule: a light client, or a pool of RPC endpoints with a quorum of at least two.",
           "$ref": "urn:rutent:reader:common#/$defs/trust_rule"
+        },
+        "assets": {
+          "description": "How the network spells each route asset on chain, by the route's asset id: what Core asks the network's reader about and holds the movement it answers to. A chain id's spelling is the token's contract address, 0x and 40 lower-case hexadecimal characters; a genesis hash's, the local asset's number in decimal, as its reader takes it. A route asset with no spelling is graded on no movement of the network. Optional, empty by default, so a listing a log already holds still reads; a later listing of the network sets them. Each route asset once: a body that names one twice is refused by the Rust types as it is read.",
+          "type": "object",
+          "propertyNames": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          },
+          "additionalProperties": {
+            "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+          }
         }
       },
       "allOf": [
@@ -676,6 +727,11 @@
                   "rule": {
                     "const": "rpc_pool"
                   }
+                }
+              },
+              "assets": {
+                "additionalProperties": {
+                  "pattern": "^0x[0-9a-f]{40}$"
                 }
               }
             }
@@ -706,6 +762,11 @@
                   "rule": {
                     "const": "light_client"
                   }
+                }
+              },
+              "assets": {
+                "additionalProperties": {
+                  "pattern": "^(0|[1-9][0-9]{0,38})$"
                 }
               }
             }
@@ -775,6 +836,14 @@
         "provider": {
           "description": "The provider that failed it, asked to reverse.",
           "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "transaction": {
+          "description": "The transaction the reversal goes under at the provider: the operation the permit names. Absent in an action recorded before it was named, which permits no operation to be carried out.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "amount": {
+          "description": "The amount the reversal gives back, in the origin unit. Absent as transaction is.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/positive_amount"
         }
       }
     },
@@ -1489,6 +1558,59 @@
             "grading",
             "tick"
           ]
+        }
+      }
+    },
+    "action_release_held": {
+      "description": "Releasing an order Core holds for the operator since the state machine was restored from a backup that lacks it (T-030-06): only the operator may, and once its effect is done the order's inputs are fed to the restored state machine from the log and it carries on.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "order",
+        "hold"
+      ],
+      "properties": {
+        "kind": {
+          "const": "release_held"
+        },
+        "order": {
+          "description": "The order.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "hold": {
+          "description": "The receipt of the order_held entry it releases.",
+          "$ref": "urn:rutent:core-internal:receipt"
+        }
+      }
+    },
+    "action_takeover": {
+      "description": "Taking over the providers' state journal on this host's copy (T-031-11): a manual operator action that raises the journal's term, so this host becomes the primary and the old one is fenced. Only the deployment operator's login holding takeover is permitted, one login for each takeover.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "copy",
+        "old_term",
+        "new_term"
+      ],
+      "properties": {
+        "kind": {
+          "const": "takeover"
+        },
+        "copy": {
+          "description": "The copy taken over: the name the deployment's settings give this host's copy of the journal.",
+          "$ref": "urn:rutent:provider-role:common#/$defs/identifier"
+        },
+        "old_term": {
+          "description": "The term the journal held.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "new_term": {
+          "description": "The term the takeover raises it to: old_term and one.",
+          "type": "integer",
+          "minimum": 2
         }
       }
     }

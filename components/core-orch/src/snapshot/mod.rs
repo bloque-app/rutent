@@ -81,6 +81,9 @@ pub struct Price {
     pub rate: Option<Pricing>,
     /// The declared settlement time, in seconds from segment start.
     pub settlement_seconds: SafeInteger,
+    /// Until when the price holds, where its source says: the earlier of its answer's validity and the deployment's
+    /// window, for a price Core took from a dry run. `None` for a price that carries no end of its own.
+    pub valid_until: Option<Timestamp>,
 }
 
 /// Why a price stayed out of the snapshot.

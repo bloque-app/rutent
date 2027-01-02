@@ -6,8 +6,8 @@ status: written by T-008-04, 2026-11-07; adopted by the owner on 2026-11-07 (exp
 # EXP-2 outcome
 
 The one-page outcome of `EXP-2` (Narthex `REQ-EXP-4`). Every number names the run that produced it (Narthex
-`REQ-CHN-17`), from the [scoring sheet](scoring.md) and the [run notes](runs/). Adopting it is one item on the
-owner's form, `exp2-adopt-format`, with this page as its ref (Narthex `REQ-EXP-7`). The recommended option also needs
+`REQ-CHN-17`), from the [scoring sheet](scoring.md) and the [run notes](runs/). Adopting it is one ruling,
+`exp2-adopt-format`, with this page as its ref (Narthex `REQ-EXP-7`). The recommended option also needs
 the licence item `licence-llvm-exception` answered.
 
 ## Result

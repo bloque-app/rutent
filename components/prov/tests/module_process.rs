@@ -242,7 +242,7 @@ fn a_pending_release_leaves_the_running_version_in_force_across_a_restart() {
             .expect("destinations")
             .push(serde_json::json!({
                 "name": "extra", "scheme": "https", "host": format!("extra.{provider}.example"), "port": 443,
-                "addresses": "public",
+                "response_cap_bytes": 1048576, "addresses": "public",
             }));
         declaration["outside"]["operations"][0]["destinations"]
             .as_array_mut()

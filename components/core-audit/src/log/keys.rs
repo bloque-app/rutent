@@ -17,9 +17,9 @@
 //!   revocation, only where it is dated no earlier than its tuple's last change, so a tuple's changes run in the
 //!   log's order and none is backdated behind another.
 //! - **A provider's advertisement** is accepted from the bytes the evidence store keeps for a stated entry of the
-//!   advertisement's shape, received within the skew of the log's clock, once the log has recorded the entry, and
-//!   only while the provider's grant is in force at the entry's `received_at`. It is held to provider-role's rules
-//!   and the catalogue's rules on keys and publishers, as `F-012` holds them:
+//!   advertisement's shape, once the log has recorded the entry, and only while the provider's grant is in force at
+//!   the entry's `received_at`, which the log stamps at the append (`Register::receives`, `T-022-12`). It is held
+//!   to provider-role's rules and the catalogue's rules on keys and publishers, as `F-012` holds them:
 //!   - it is this deployment's and protocol version's, of the advertisement's shape, and passes
 //!     `validate_statement`, every key it lists a canonical point that isn't of small order;
 //!   - it offers a way to follow an outcome, and each private node it declares is on record for no other
@@ -44,7 +44,11 @@
 //!   revoked after it and no later than the statement's `received_at` (`Register::revoked_before_receipt`, the
 //!   contract's `revoked_before_receipt` over the register), a backdated statement of a revoked key and a genuine
 //!   result made before the revocation alike, a revocation at the instant of receipt counting as before it. A
-//!   grant made again is a new grant: it attributes only what is made under it.
+//!   grant made again is a new grant: it attributes only what is made under it. The received time is the log's
+//!   stamp at the append, never the writer's (`Register::receives`): its own clock, or a nanosecond after the
+//!   maker's latest revocation where that is dated at or ahead of the clock. So a statement the log takes after a
+//!   revocation is received after it, whatever time its writer names or the revocation is dated at, inside the skew
+//!   too (`THR-3`, item `thr3-skew-window`, `T-022-12`).
 //! - **The party a maker states for** is the publisher its advertisement accepted last names, for a provider, and the
 //!   operator's party for the operator and for a module the operator publishes: one with a done release the log
 //!   held no grant of when the release was done, and no advertisement. `attribute` holds such a module to the
@@ -89,15 +93,6 @@ impl Clock for SystemClock {
 /// The refusal of a catalogue change whose effect is dated more than the skew away from the log's clock.
 pub const CHANGE_OFF_THE_LOGS_CLOCK: &str = "a catalogue change's effect is dated within the skew of the log's own clock when it is appended";
 
-/// The refusal of an advertisement received at a time more than the skew ahead of the log's clock.
-pub const ADVERTISEMENT_OFF_THE_LOGS_CLOCK: &str =
-    "an advertisement is received within the skew of the log's own clock when it is appended";
-
-/// The refusal of a statement received at a time more than the skew ahead of the log's clock; one behind it is
-/// unavailable, as an advertisement's is.
-pub const STATEMENT_OFF_THE_LOGS_CLOCK: &str =
-    "a statement is received within the skew of the log's own clock when it is appended";
-
 /// The refusal of a grant or a revocation dated before the last change of its tuple.
 pub const CHANGE_BEFORE_ITS_TUPLES_LAST: &str =
     "a tuple's grants and revocations are dated in the order the log records them";
@@ -117,7 +112,7 @@ pub struct Settings {
     /// The operator's party, which the operator states for.
     pub operator_party: Id,
     /// How far ahead of its `received_at` an advertisement may be dated, and how far from the log's clock a
-    /// catalogue change's effect or an advertisement's `received_at`, in seconds.
+    /// catalogue change's effect, in seconds.
     pub clock_skew_seconds: u64,
     /// The log's own clock.
     pub clock: Rc<dyn Clock>,
@@ -162,6 +157,39 @@ impl Settings {
             Ok(())
         }
     }
+}
+
+/// The RFC 3339 UTC time `nanos` after the epoch, exactly: its fraction of a second to the nanosecond, trailing zeros
+/// dropped, and none where it is whole. `None` outside the years 0 to 9999, which a timestamp states.
+fn timestamp(nanos: i128) -> Option<Timestamp> {
+    let (seconds, fraction) = (
+        nanos.div_euclid(1_000_000_000),
+        nanos.rem_euclid(1_000_000_000),
+    );
+    let (days, rest) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+    // Howard Hinnant's civil-from-days, on days since 1970-01-01.
+    let z = i64::try_from(days).ok()?.checked_add(719_468)?;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    if !(0..=9999).contains(&year) {
+        return None;
+    }
+    let fraction = match fraction {
+        0 => String::new(),
+        f => format!(".{f:09}").trim_end_matches('0').to_owned(),
+    };
+    Timestamp::new(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}{fraction}Z",
+        rest / 3_600,
+        rest / 60 % 60,
+        rest % 60
+    ))
 }
 
 /// An advertisement the log accepted.
@@ -473,33 +501,14 @@ impl Register {
         }
     }
 
-    /// Whether the register takes in `entry`, which the log is about to append: a catalogue change's effect, and an
-    /// advertisement's receipt, only where it is dated within the skew of the log's own clock; and a grant's or a
-    /// revocation's effect only where it is dated no earlier than its tuple's last change, or its class's for a
-    /// verifier's grant (`T-020-30`), so a tuple's changes run in the log's order and on a clock orchestration doesn't
-    /// hold. Every other entry it takes as it is.
+    /// Whether the register takes in `entry`, which the log is about to append: a catalogue change's effect only
+    /// where it is dated within the skew of the log's own clock; and a grant's or a revocation's effect only where it
+    /// is dated no earlier than its tuple's last change, or its class's for a verifier's grant (`T-020-30`), so a
+    /// tuple's changes run in the log's order and on a clock orchestration doesn't hold. Every other entry it takes as
+    /// it is. A stated entry's `received_at`, an advertisement's included, is the log's own clock at the append
+    /// (`Register::receives`), so it needs no hold here (`T-022-12`).
     pub(super) fn admits(&self, settings: &Settings, entry: &Entry) -> Result<(), AppendFailure> {
         match entry {
-            Entry::Stated(StatedEntry {
-                what, received_at, ..
-            }) if what.statement.as_str() == ADVERTISEMENT_SHAPE => {
-                settings.on_the_clock(received_at.unix_nanos(), ADVERTISEMENT_OFF_THE_LOGS_CLOCK)
-            }
-            // A statement's received time is what `revoked_before_receipt` reads (`THR-3`), and orchestration, which
-            // writes it, must not date a late statement before a revocation: where the log holds a revocation of
-            // its maker's grant after its received time, that time is held to the log's own clock, as an
-            // advertisement's is. A statement received that long before it is appended is unavailable, not refused,
-            // and a retry with the same received time fails again: it is sent again with the time of the new append,
-            // and is then recorded unattributed, being received after the revocation.
-            Entry::Stated(StatedEntry {
-                attribution,
-                received_at,
-                ..
-            }) if self
-                .revoked_after(attribution.maker().acts.as_str(), received_at.unix_nanos()) =>
-            {
-                settings.on_the_clock(received_at.unix_nanos(), STATEMENT_OFF_THE_LOGS_CLOCK)
-            }
             Entry::Verified(VerifiedEntry {
                 what:
                     What::Effect {
@@ -538,6 +547,36 @@ impl Register {
         }
     }
 
+    /// When the log receives a stated entry its writer says `maker` made, which it is appending now, to the
+    /// nanosecond: the time it records in place of the writer's `received_at` (`THR-3`, `T-022-12`). That is its own
+    /// clock's reading, except where the register holds a revocation of a grant of `maker` dated at or after it: a
+    /// revocation's effect may be dated up to the skew ahead of the clock (`on_the_clock`), and a statement the log
+    /// takes after the revocation is received after it, so the stamp is then a nanosecond after the latest one.
+    /// Otherwise `revoked_before_receipt` would read the statement as received before a revocation the log already
+    /// held, and attribute it. A revocation a `failed` result undid is no longer in the register, and moves nothing.
+    /// A time outside the years a timestamp states is unavailable: the log can't say when it received the entry, so
+    /// it records nothing.
+    pub(super) fn receives(
+        &self,
+        settings: &Settings,
+        maker: &str,
+    ) -> Result<Timestamp, AppendFailure> {
+        let now = settings.clock.unix_nanos();
+        let revoked = self
+            .grants
+            .get(maker)
+            .into_iter()
+            .flat_map(|tuples| tuples.values().flatten())
+            .filter(|(_, granted, _)| !granted)
+            .map(|(at, _, _)| *at)
+            .max();
+        let at = match revoked {
+            Some(at) if at >= now => at.saturating_add(1),
+            _ => now,
+        };
+        timestamp(at).ok_or(AppendFailure::Unavailable)
+    }
+
     /// Whether a grant of `provider` is in force at `at`: for one of its tuples, the last grant or revocation made
     /// at or before `at` granted it, a tie in time going to the later effect in the log.
     fn in_force(&self, provider: &str, at: i128) -> bool {
@@ -545,16 +584,6 @@ impl Register {
             tuples
                 .values()
                 .any(|changes| latest_at(changes, at).is_some_and(|(_, granted, _)| granted))
-        })
-    }
-
-    /// Whether the log holds a revocation of a grant of `provider` dated after `at`.
-    fn revoked_after(&self, provider: &str, at: i128) -> bool {
-        self.grants.get(provider).is_some_and(|tuples| {
-            tuples
-                .values()
-                .flatten()
-                .any(|(t, granted, _)| !granted && *t > at)
         })
     }
 

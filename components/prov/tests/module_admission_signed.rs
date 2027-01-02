@@ -540,8 +540,7 @@ fn platform_admits_a_release_assertion_under_an_older_version_only_before_its_cu
     // In force until the date: read before it, void from it.
     let mut s = Signed::new();
     let date = cutover.rfc3339().expect("a time");
-    // The operator's decided cutover reaches the platform and the catalogue alike.
-    s.platform.set_cutover("3.0.0", &date);
+    // The operator's decided cutover reaches the catalogue alone, whose copy the platform judges by (`T-030-08`).
     s.catalogue.set_cutover("3.0.0", &date);
     assert!(matches!(
         s.platform
@@ -550,8 +549,7 @@ fn platform_admits_a_release_assertion_under_an_older_version_only_before_its_cu
     ));
     let mut s = Signed::new();
     let date = cutover.rfc3339().expect("a time");
-    // The operator's decided cutover reaches the platform and the catalogue alike.
-    s.platform.set_cutover("3.0.0", &date);
+    // The operator's decided cutover reaches the catalogue alone, whose copy the platform judges by (`T-030-08`).
     s.catalogue.set_cutover("3.0.0", &date);
     assert!(void(s.platform.admit(
         &old,
@@ -569,4 +567,48 @@ fn platform_admits_a_release_assertion_under_an_older_version_only_before_its_cu
         ),
         Admitted::Artefact(_)
     ));
+}
+
+/// The platform and the catalogue take the protocol versions in force from one setting (`REQ-PRT-4`, `T-030-08`;
+/// `F-020`'s R2-3): the operator's cutover reaches the catalogue alone, and the platform judges a release assertion by
+/// the catalogue's copy, so the two never differ, whatever a caller wires. With 3.0.0 put in force until a date, a
+/// release assertion under it is read by the catalogue's own check and admitted by the platform before the date, and
+/// both refuse it from the date on; moved to a later date, both read it again until then.
+// verifies: REQ-PRT-4
+#[test]
+fn platform_and_catalogue_take_their_versions_in_force_from_one_setting() {
+    let (declaration, binaries) = release(RESERVE, "1.0.0", &["withdrawal"]);
+    let key = signed::catalogue_support::advertising_key(RESERVE);
+    let mut value: serde_json::Value =
+        serde_json::from_slice(&signed::assertion(&declaration, &binaries, &key)).expect("JSON");
+    value["protocol_version"] = "3.0.0".into();
+    let old = signed::catalogue_support::sign_json(value, &key);
+    let cutover = Instant(signed::AT.0 + 100);
+    let later = Instant(cutover.0 + 100);
+    let context = |refused: &Result<(), StatementRefusal>| {
+        matches!(refused, Err(StatementRefusal::WrongContext))
+    };
+    let admitted = |admitted: Admitted| matches!(admitted, Admitted::Artefact(_));
+    let void =
+        |admitted: Admitted| matches!(admitted, Admitted::Unverified(Unverified::WrongContext(_)));
+    for (date, at, read) in [
+        (cutover, signed::AT, true),
+        (cutover, cutover, false),
+        (later, cutover, true),
+        (later, later, false),
+    ] {
+        // A fresh platform each time: a release once admitted is admitted again as it was.
+        let mut s = Signed::new();
+        s.catalogue
+            .set_cutover("3.0.0", &date.rfc3339().expect("a time"));
+        let by_catalogue = s.catalogue.verify_statement(&old, at);
+        let by_platform = s.platform.admit(&old, &binaries, &mut s.catalogue, at);
+        if read {
+            assert!(by_catalogue.is_ok(), "{by_catalogue:?}");
+            assert!(admitted(by_platform), "admitted before {date:?}");
+        } else {
+            assert!(context(&by_catalogue), "{by_catalogue:?}");
+            assert!(void(by_platform), "void from {date:?}");
+        }
+    }
 }

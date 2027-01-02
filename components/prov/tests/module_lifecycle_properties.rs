@@ -23,7 +23,8 @@ fn id(text: &str) -> Identifier {
 
 /// A random walk over everything the lifecycle is told or asked, checking after each step that every segment in
 /// flight runs on a version that was accepted and started and isn't exploited, and that a segment's version
-/// changes only by a recorded move to the version in force when its version is marked stale.
+/// changes only by a recorded move to the version in force when its version is marked stale, never to a version older
+/// than its own (first staged or put in force before it).
 // verifies: DEC-18, REQ-MDL-5, REQ-MDL-19, REQ-MDL-20
 #[test]
 fn segment_never_runs_a_version_that_was_not_accepted_or_was_declared_exploited() {
@@ -39,6 +40,13 @@ fn segment_never_runs_a_version_that_was_not_accepted_or_was_declared_exploited(
         let mut at = Instant(1_000);
         // Versions started, accepted or not: a started version that was never accepted must never run.
         let mut started: Vec<String> = Vec::new();
+        // The versions accepted, in the order they were: the order they are first staged or put in force, so a version
+        // accepted later is newer, and a stale mark never moves a segment to an older one.
+        let mut accepted: Vec<String> = Vec::new();
+        let newer = |accepted: &[String], to: &str, from: &str| {
+            let at = |v: &str| accepted.iter().position(|a| a == v);
+            matches!((at(to), at(from)), (Some(t), Some(f)) if t > f)
+        };
         for step in 0..60 {
             at = Instant(at.0 + rng.below(3));
             let version = format!("1.0.{}", rng.below(6));
@@ -60,6 +68,7 @@ fn segment_never_runs_a_version_that_was_not_accepted_or_was_declared_exploited(
                     {
                         if !rng.chance(8) {
                             lifecycle.accept(PROVIDER, &version);
+                            accepted.push(version.clone());
                         }
                         if !rng.chance(5) {
                             let placement = lifecycle.placement(PROVIDER);
@@ -102,6 +111,11 @@ fn segment_never_runs_a_version_that_was_not_accepted_or_was_declared_exploited(
                         assert!(
                             !staged,
                             "seed {seed}: marked stale while a release was staged"
+                        );
+                        let to = in_force.clone().expect("a version in force");
+                        assert!(
+                            newer(&accepted, &to, &version),
+                            "seed {seed} step {step}: marked {version} stale with an older {to} in force"
                         );
                         stale_to = in_force;
                     } else if staged && lifecycle.is_accepted(PROVIDER, &version) {
@@ -172,6 +186,10 @@ fn segment_never_runs_a_version_that_was_not_accepted_or_was_declared_exploited(
                         stale_to.as_deref(),
                         Some(runs_on.as_str()),
                         "seed {seed}: moved, but not to the version in force on a stale mark"
+                    );
+                    assert!(
+                        newer(&accepted, &runs_on, was),
+                        "seed {seed} step {step}: {tx} moved back from {was} to an older {runs_on}"
                     );
                 }
             }

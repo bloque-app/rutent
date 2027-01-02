@@ -1,5 +1,5 @@
 ---
-status: Accepted (Pablo, 2026-11-06, decision-form item `module-sandbox-boundary`); amended by EXP-2 (Pablo, 2026-11-07, items `exp2-adopt-format` and `licence-llvm-exception`)
+status: Accepted (Pablo, 2026-11-06, ruling `module-sandbox-boundary`); amended by EXP-2 (Pablo, 2026-11-07, rulings `exp2-adopt-format` and `licence-llvm-exception`); amended 2026-12-15 (the Wasmtime pin is 48.0.9)
 decision_item: module-sandbox-boundary, exp2-adopt-format
 supersedes: adopts suggestions/ADR-002-module-format-sandbox.md
 ---
@@ -58,7 +58,7 @@ commitment. A second format is only adopted if it earns its own upkeep cost, not
 ## Amendment: EXP-2's outcome (2026-11-07)
 
 Accepted by the owner on 2026-11-07 (item `exp2-adopt-format`: "Wasm only for M2; drop PolkaVM for v0"), and
-promoted from `EXP-2`'s draft (Narthex `REQ-EXP-5`). It decides the format the Decision above left to the
+promoted from `EXP-2`'s draft (`REQ-EXP-5`). It decides the format the Decision above left to the
 experiment, and keeps the process boundary. The experiment's record stays under
 [`experiments/2026-11-07-module-format/`](../experiments/2026-11-07-module-format/).
 
@@ -147,3 +147,14 @@ and `M2`'s module admission and runtime (`F-013`) build on it.
   risk 3 is retired: PolkaVM ran C too (`G-22`).
 - **Only `x86_64-unknown-linux-gnu` was scored.** It is Wasmtime's Tier 1 target (`G-01`). Another deployment target
   needs its own scored run before any claim rests on it (`F-030`).
+
+## Amendment: the Wasmtime pin (2026-12-15)
+
+Recorded after the ADRs were checked against the code. It changes no decision above.
+
+The Decision above names Wasmtime 48.0.8. The pin in the code is **48.0.9**: `components/prov/Cargo.toml:45`
+(`=48.0.9`), `Cargo.lock:2100-2101`, and `WASMTIME_VERSION` at `components/prov/src/module/engine.rs:11`. `T-025-06`
+moved it from 48.0.8 to 48.0.9 after the advisories of 2026-11-16 (`PLAN.md:903`), on the same LTS line; the SAD's §6
+already reads 48.0.9. Read "48.0.8" above as the version adopted on 2026-11-07, and 48.0.9 as the version in force.
+The experiment's files under `experiments/2026-11-07-module-format/` keep 48.0.8, as the record of what was measured
+then.

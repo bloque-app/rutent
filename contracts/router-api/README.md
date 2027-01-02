@@ -109,7 +109,7 @@ are Core's records over these types.
   record says so: `ranking` is `before_operator_fee`. The bounds hold one formula, taken from every candidate at the
   destination, with its proportion at most one, so what is left after it never falls as what arrives grows:
   ranking after it could differ only where the fee turns a difference into a tie, which goes to the lowest
-  `candidate_id`. **An item for the owner's form** (`m3-rank-before-fee`): `REQ-QTE-2` lets the operator's
+  `candidate_id`. **An item for the owner's ruling** (`m3-rank-before-fee`): `REQ-QTE-2` lets the operator's
   formula follow `REQ-QTE-5`, which lets it depend on the tuple. A formula that differs by tuple would need ranking
   net of the fee to give `REQ-QTE-11`'s lowest total cost. The bounds can't state one today. Allowing it would be a
   new `ranking` value and a change to `operator_fee`, so a major.

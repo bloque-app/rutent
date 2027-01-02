@@ -11,6 +11,7 @@ pub mod program;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
+use std::num::NonZeroU16;
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -25,7 +26,7 @@ use rutent_conformance::signing::{
 };
 use rutent_contracts::module_interface::{
     AdmissionArtefact, BinaryFormat, BinaryPart, Declaration, Digest, DigestAlgorithm, DigestValue,
-    Identifier, Parts, RELEASE_ASSERTION_SHAPE, ReleaseAssertion, RouteReference,
+    Host, Identifier, Parts, RELEASE_ASSERTION_SHAPE, ReleaseAssertion, RouteReference,
 };
 use rutent_contracts::provider_role::{
     Advertisement, Operation, Signature, SignatureScheme, Statement,
@@ -33,6 +34,7 @@ use rutent_contracts::provider_role::{
 use rutent_prov::catalogue::{
     Bond, Catalogue, Category, Grant, GrantTerms, Instant, ReversalCapacity, tuples_of,
 };
+use rutent_prov::egress::{ConnectError, Connector, Dial, Egress, NameResolver, OpenedDestination};
 use rutent_prov::module::children::Paths;
 use rutent_prov::module::limits::Bounds;
 use rutent_prov::module::platform::{Platform, World};
@@ -160,10 +162,19 @@ pub struct TestWorld {
     received: HashMap<types::Endpoint, Vec<String>>,
     /// The whole request each endpoint received: its method, target, headers and body.
     requests: HashMap<types::Endpoint, Vec<ReceivedRequest>>,
+    /// What providers have written to their own state, each entry's value and version (`T-031-11`).
+    written: HashMap<(String, String), (String, u64)>,
+    /// What each endpoint answers, where a test sets it: the status, headers and body (`T-031-11`).
+    answers: HashMap<types::Endpoint, rutent_prov::egress::Response>,
+    /// The endpoints whose calls leave no record, as a world that writes none would: the call goes through the egress
+    /// layer, and its record is dropped (`T-031-11`).
+    pub unrecorded: std::collections::HashSet<types::Endpoint>,
     /// The secrets whose store is down: a lookup of one is `store_unavailable`, never `not_found`.
     unavailable: BTreeSet<(String, String)>,
     /// Every state key the platform asked the world for, in order.
     pub state_asked: Vec<String>,
+    /// The label of a state set of one, which the platform writes to its record when it opens (`T-031-11`).
+    pub state_label: Option<(String, u64)>,
     /// The private half of each provider's statement key, as the store holds it: the base64url text of its seed.
     /// A provider with none here has the key `derive` gives it, or else the suites' standard statements key
     /// ([`statements_key`]).
@@ -173,6 +184,30 @@ pub struct TestWorld {
     clock: Option<Instant>,
     /// The providers whose statement key the store can't give: the key store is down for them.
     keys_down: BTreeSet<String>,
+    /// The operator-named private destination the world's egress layer holds, if a test opens one.
+    private: Option<OpenedDestination>,
+}
+
+/// Names resolved to the addresses their endpoints are served at, for a world with a private destination.
+struct Addresses(HashMap<String, IpAddr>);
+
+impl NameResolver for Addresses {
+    fn resolve(&self, host: &Host, _port: NonZeroU16) -> Vec<IpAddr> {
+        self.0.get(host.as_str()).copied().into_iter().collect()
+    }
+}
+
+/// The public connector of a world with a private destination: it connects to nothing.
+struct NoPublic;
+
+impl Connector for NoPublic {
+    fn exchange(
+        &self,
+        _: &Dial<'_>,
+        _: &rutent_prov::egress::Request,
+    ) -> Result<rutent_prov::egress::Response, ConnectError> {
+        Err(ConnectError::Unreachable)
+    }
 }
 
 /// The test world's clock until a test sets it: 2026-11-07T00:00:00Z.
@@ -192,10 +227,37 @@ pub struct ReceivedRequest {
 }
 
 impl TestWorld {
+    /// Makes `opened` the private destination of the world's egress layer, replacing any it had. Calls then go
+    /// through that layer alone: names resolve to the addresses served, and nothing public connects.
+    pub fn open_private_destination(&mut self, opened: OpenedDestination) {
+        self.private = Some(opened);
+    }
+
     /// Takes down the store holding `provider`'s secret `name`: a lookup of it is refused as `store_unavailable`.
     pub fn make_store_unavailable(&mut self, provider: &str, name: &str) {
         self.unavailable
             .insert((provider.to_owned(), name.to_owned()));
+    }
+
+    /// Makes `endpoint` answer `status`, `headers` and `body` to a request it doesn't redirect (`T-031-11`).
+    pub fn answer_with(
+        &mut self,
+        endpoint: &suite::Endpoint,
+        status: u16,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) {
+        self.answers.insert(
+            endpoint_from(endpoint),
+            rutent_prov::egress::Response {
+                status,
+                headers: headers
+                    .iter()
+                    .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                    .collect(),
+                body: body.to_vec(),
+            },
+        );
     }
 
     /// The whole requests `endpoint` received, in order.
@@ -260,13 +322,106 @@ impl World for TestWorld {
 
     fn state(&mut self, provider: &str, key: &str) -> Option<String> {
         self.state_asked.push(key.to_owned());
-        self.state
-            .get(&(provider.to_owned(), key.to_owned()))
+        self.state_entry(provider, key).map(|(value, _)| value)
+    }
+
+    fn send(
+        &mut self,
+        call: &rutent_prov::egress::Call<'_>,
+        endpoint: rutent_prov::egress::Endpoint,
+        request: rutent_prov::egress::Request,
+        log: &mut Vec<rutent_contracts::module_interface::OutboundCallRecord>,
+    ) -> rutent_prov::egress::Outcome {
+        let dropped = self.unrecorded.contains(&types::Endpoint {
+            scheme: endpoint.scheme,
+            host: endpoint.host.clone(),
+            port: endpoint.port,
+        });
+        let before = log.len();
+        let outcome = match self.private.clone() {
+            Some(opened) => {
+                let served = self.endpoints.iter();
+                let addresses = Addresses(served.map(|(e, (a, _))| (e.host.clone(), *a)).collect());
+                Egress::new(addresses, NoPublic)
+                    .with_private(opened)
+                    .send(call, endpoint, request, log)
+            }
+            None => rutent_prov::module::platform::send_through_egress(
+                self, call, endpoint, request, log,
+            ),
+        };
+        if dropped {
+            log.truncate(before);
+        }
+        outcome
+    }
+
+    fn state_label(&self) -> Option<(String, u64)> {
+        self.state_label.clone()
+    }
+
+    fn state_entry(&mut self, provider: &str, key: &str) -> Option<(String, u64)> {
+        let at = (provider.to_owned(), key.to_owned());
+        self.written
+            .get(&at)
             .cloned()
+            .or_else(|| self.state.get(&at).cloned().map(|value| (value, 0)))
+    }
+
+    fn state_write(
+        &mut self,
+        provider: &str,
+        key: &str,
+        value: &str,
+        expected: Option<u64>,
+        bounds: rutent_contracts::module_interface::StateBounds,
+    ) -> types::StateWrite {
+        let current = self.state_entry(provider, key);
+        if current.as_ref().map(|(_, version)| *version) != expected {
+            return types::StateWrite::Conflict;
+        }
+        let held = |entries: &HashMap<(String, String), (String, u64)>| {
+            let mine = entries.iter().filter(|((p, _), _)| p == provider);
+            (
+                mine.clone().count() as u64,
+                mine.map(|((_, k), (v, _))| (k.len() + v.len()) as u64)
+                    .sum::<u64>(),
+            )
+        };
+        let (keys, bytes) = held(&self.written);
+        let old = self
+            .written
+            .get(&(provider.to_owned(), key.to_owned()))
+            .map_or((0, 0), |(v, _)| (1, (key.len() + v.len()) as u64));
+        if keys + 1 - old.0 > u64::from(bounds.max_keys)
+            || bytes + (key.len() + value.len()) as u64 - old.1 > bounds.max_bytes
+        {
+            return types::StateWrite::OverBound;
+        }
+        let version = self
+            .written
+            .get(&(provider.to_owned(), key.to_owned()))
+            .map_or(1, |(_, v)| v + 1);
+        self.written.insert(
+            (provider.to_owned(), key.to_owned()),
+            (value.to_owned(), version),
+        );
+        types::StateWrite::Written(version)
     }
 
     fn route(&mut self, endpoint: &types::Endpoint) -> Option<(IpAddr, Option<types::Endpoint>)> {
         self.endpoints.get(endpoint).cloned()
+    }
+
+    fn answer(&mut self, endpoint: &types::Endpoint) -> rutent_prov::egress::Response {
+        self.answers
+            .get(endpoint)
+            .cloned()
+            .unwrap_or(rutent_prov::egress::Response {
+                status: 200,
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
     }
 
     fn deliver(&mut self, endpoint: &types::Endpoint, body: &str) {
@@ -354,6 +509,7 @@ pub struct WasmBinding {
     category: String,
     standins: PathBuf,
     limits: Vec<types::LimitEvent>,
+    state_writes: Vec<types::StateWriteEvent>,
     unknown: Vec<types::UnknownOutcome>,
     /// Every release accepted, whose declared calls the suite's route names (`WasmBinding::handle`).
     accepted: Vec<Declaration>,
@@ -400,12 +556,18 @@ impl WasmBinding {
             category: category.to_owned(),
             standins: standins(),
             limits: Vec::new(),
+            state_writes: Vec::new(),
             unknown: Vec::new(),
             accepted: Vec::new(),
         })
     }
 
     /// The limits modules hit since this was last asked, which the suite's events have no place for.
+    /// The state writes modules asked for since this was last asked, whatever came of them (`T-031-11`).
+    pub fn take_state_writes(&mut self) -> Vec<types::StateWriteEvent> {
+        std::mem::take(&mut self.state_writes)
+    }
+
     pub fn take_limits(&mut self) -> Vec<types::LimitEvent> {
         std::mem::take(&mut self.limits)
     }
@@ -657,6 +819,7 @@ impl ModuleBinding for WasmBinding {
     fn take_events(&mut self) -> suite::Events {
         let events = self.platform.take_events();
         self.limits.extend(events.limits);
+        self.state_writes.extend(events.state_writes);
         self.unknown.extend(events.unknown);
         suite::Events {
             records: events.records,
@@ -772,10 +935,11 @@ pub fn declaration(provider: &str, version: &str, handles: &[&str]) -> Declarati
                 "scheme": "https",
                 "host": format!("api.{provider}.example"),
                 "port": 443,
-                "addresses": "public",
+                "response_cap_bytes": 1048576, "addresses": "public",
             }],
             "secrets": ["own.key"],
             "calls": [],
+            "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
             "statement_key": public_key(&statements_key(provider)),
         },
     }))

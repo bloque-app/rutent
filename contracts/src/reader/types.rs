@@ -6,7 +6,7 @@ use core::fmt;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::Violation;
-use crate::provider_role::{NoDetail, StatementShape};
+use crate::provider_role::{NoDetail, PublicTransaction, StatementShape};
 use crate::router_api::{Amount, Id, Timestamp, Version};
 
 /// The `shape` of a reader's answer: the `$id` of `contracts/reader/schemas/answer.schema.json`.
@@ -188,6 +188,27 @@ impl RpcEndpoint {
     }
 }
 
+checked_text!(
+    /// A Substrate block's or extrinsic's hash: `0x` and 64 lower-case hexadecimal characters. Schema:
+    /// `urn:rutent:reader:common#/$defs/hash`.
+    ChainHash,
+    |t| t.len() == 66 && t.starts_with("0x") && is_lower_hex(&t[2..]),
+    "a hash is 0x and 64 lower-case hexadecimal characters"
+);
+
+checked_text!(
+    /// The error an extrinsic failed with, the runtime's `DispatchError` as it encodes it: `0x` and an even number of
+    /// lower-case hexadecimal characters, 2 to 510. Schema: `urn:rutent:reader:common#/$defs/dispatch_error`.
+    DispatchErrorBytes,
+    |t| {
+        (4..=512).contains(&t.len())
+            && t.len().is_multiple_of(2)
+            && t.starts_with("0x")
+            && is_lower_hex(&t[2..])
+    },
+    "a dispatch error is 0x and 1 to 255 bytes in lower-case hexadecimal"
+);
+
 /// A count of blocks: at least one. Schema: `urn:rutent:reader:common#/$defs/depth`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u32", into = "u32")]
@@ -280,7 +301,7 @@ pub enum ReorgRule {
 pub enum TrustRule {
     /// An embedded light client, anchored on the network's genesis and answering only on finalised state: a
     /// Substrate network's, such as Kreivo's.
-    LightClient(NoDetail),
+    LightClient(LightClientSources),
     /// A preset pool of RPC endpoints, answered only where at least `quorum` of them agree: an EVM network's.
     RpcPool {
         /// The pool's endpoints, each once, at least as many as the quorum.
@@ -288,6 +309,17 @@ pub enum TrustRule {
         /// How many of them must agree: at least two.
         quorum: u32,
     },
+}
+
+/// What a light client may read besides its peers. Blocks older than they serve come from these, and nothing one of
+/// them says is believed until the reader has proven it against a header hash it already holds, so they are no quorum
+/// and no trust.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LightClientSources {
+    /// Archive endpoints of old blocks, `https` only, each once, each on a host of its own. None: the reader has no history source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub history: Vec<RpcEndpoint>,
 }
 
 /// The fewest endpoints of a pool that must agree: two (item `reader-answer-trust`).
@@ -306,6 +338,20 @@ impl TrustRule {
                 Err(Violation(rule))
             }
         };
+        if let TrustRule::LightClient(LightClientSources { history }) = self
+            && history
+                .iter()
+                .enumerate()
+                .any(|(i, e)| history[..i].iter().any(|o| o.host() == e.host()))
+        {
+            broke("a light client names each history source once")?;
+        }
+        // A history call is an HTTP request, which a `wss` endpoint never answers.
+        if let TrustRule::LightClient(LightClientSources { history }) = self
+            && history.iter().any(|e| !e.as_str().starts_with("https://"))
+        {
+            broke("a light client's history sources are https")?;
+        }
         if let TrustRule::RpcPool { endpoints, quorum } = self {
             if *quorum < LEAST_QUORUM {
                 broke("an rpc pool's quorum is at least two")?;
@@ -348,10 +394,49 @@ pub enum Asked {
         /// The movement asked about.
         movement: Id,
     },
-    /// The movement the network ties to a segment's transaction, by the network's own matching.
-    MovementOf {
-        /// The segment's transaction.
+    /// What a transaction did, by its hash on the network (5.0.0).
+    TransactionRead {
+        /// The segment's transaction, Core's own: what the answer is held to.
         transaction: Id,
+        /// The transaction's hash on the network.
+        hash: ChainHash,
+    },
+    /// The movement the network ties to a segment's transaction (2.0.0, `T-031-09`): first by the on-chain
+    /// transaction its provider reported, where there is one, which the reader verifies itself; otherwise, the
+    /// fallback, by the one transfer of the asset and exact amount between the two addresses in a bounded window of
+    /// blocks. It names the addresses at the segment's public end Core knows, and with no reported transaction both
+    /// ([`Asked::check`]). A holding account at a public node is shared by every order that rests
+    /// there, so its address alone never singles out a segment's movement.
+    MovementOf {
+        /// The segment's transaction, Core's own: what the answer is held to.
+        transaction: Id,
+        /// The asset, by its id on the network.
+        asset: Id,
+        /// The amount the segment moved there, in the asset's unit on the network: the least a reported transfer
+        /// carries, and exactly what a transfer found by the fallback carries.
+        amount: Amount,
+        /// The address the movement reaches: the route's destination at a part's final deposit, or the holding
+        /// account's where the segment leaves value at a public node.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        to: Option<Id>,
+        /// The address the movement leaves: the holding account's where the segment takes value from a public node.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        from: Option<Id>,
+        /// The on-chain transaction the segment's provider reported, as its settlement names it.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        reported: Option<PublicTransaction>,
     },
 }
 
@@ -362,7 +447,25 @@ impl Asked {
             Asked::NetworkRules(_) => "network_rules",
             Asked::MovementStatus { .. } => "movement_status",
             Asked::MovementOf { .. } => "movement_of",
+            Asked::TransactionRead { .. } => "transaction_read",
         }
+    }
+
+    /// Checks the rules of a question the schema states too: a `movement_of` names a reported transaction, or both
+    /// addresses, so the fallback never ties a stranger's transfer to the shared holding address alone. With a reported
+    /// transaction its addresses are optional, and Core names every one it knows (the milestone reviewer, 2026-12-03).
+    pub fn check(&self) -> Result<(), Violation> {
+        if let Asked::MovementOf {
+            to, from, reported, ..
+        } = self
+            && reported.is_none()
+            && (to.is_none() || from.is_none())
+        {
+            return Err(Violation(
+                "a movement_of question with no reported transaction names both addresses",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -371,7 +474,7 @@ impl Asked {
 /// link, whose client certificate the operator's CA issued for Core, and is not a signed statement: only Core asks.
 /// Schema: `urn:rutent:reader:question`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(remote = "Self", deny_unknown_fields)]
 pub struct ReaderQuestion {
     /// The request id, drawn at random for this question alone ([`RequestId`]).
     pub request: RequestId,
@@ -384,6 +487,13 @@ pub struct ReaderQuestion {
     pub deadline: Timestamp,
     /// What is asked.
     pub asked: Asked,
+}
+
+impl ReaderQuestion {
+    /// Checks the rules of a question the schema states too ([`Asked::check`]).
+    pub fn check(&self) -> Result<(), Violation> {
+        self.asked.check()
+    }
 }
 
 /// A network's rules, as its reader answers them. Schema: `urn:rutent:reader:answer#/$defs/network_rules`.
@@ -459,6 +569,153 @@ pub struct Tied {
     pub destination: Id,
 }
 
+/// The most candidates an ambiguous answer names (`T-031-09`): a stranger's transfers can't make an answer, or the
+/// difference Core raises from it, any larger.
+pub const MOST_CANDIDATES: usize = 8;
+
+/// The movements that match a `movement_of` question equally, so none is the segment's (`T-031-09`): at least two, at
+/// most [`MOST_CANDIDATES`], each once, and whether there are more than it names. Schema:
+/// `urn:rutent:reader:answer#/$defs/ambiguous`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ambiguous {
+    /// The candidates, by their ids on the network, in the network's order.
+    pub candidates: Vec<Id>,
+    /// Whether more movements matched than it names: only when it names [`MOST_CANDIDATES`].
+    pub more: bool,
+}
+
+impl Ambiguous {
+    /// Checks its rules: two candidates or more, at most [`MOST_CANDIDATES`], each once, and `more` only at the cap.
+    pub fn check(&self) -> Result<(), Violation> {
+        let n = self.candidates.len();
+        if !(2..=MOST_CANDIDATES).contains(&n) {
+            return Err(Violation(
+                "an ambiguous answer names at least two candidates and at most its contract's number",
+            ));
+        }
+        if self
+            .candidates
+            .iter()
+            .enumerate()
+            .any(|(i, c)| self.candidates[..i].contains(c))
+        {
+            return Err(Violation("an ambiguous answer names each candidate once"));
+        }
+        if self.more && n < MOST_CANDIDATES {
+            return Err(Violation(
+                "an ambiguous answer says there are more only when it names its contract's number",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The most transfers a final reading names: a transaction with more has no reading. Schema:
+/// `urn:rutent:reader:answer#/$defs/reading`.
+pub const MOST_TRANSFERS: usize = 256;
+
+/// A transfer, a mint or a burn a transaction made. Schema: `urn:rutent:reader:answer#/$defs/read_transfer`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReadTransfer {
+    /// The movement's id on the network.
+    pub id: Id,
+    /// The event's position among the transaction's own events, from zero.
+    pub position: u32,
+    /// The asset.
+    pub asset: Id,
+    /// The amount, in the asset's unit on the network.
+    pub amount: Amount,
+    /// The address it left; none for a mint.
+    #[serde(
+        default,
+        deserialize_with = "some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub from: Option<Id>,
+    /// The address it reached; none for a burn.
+    #[serde(
+        default,
+        deserialize_with = "some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub to: Option<Id>,
+}
+
+/// How an extrinsic ended, by `result`. Schema: `urn:rutent:reader:answer#/$defs/outcome`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "result", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Outcome {
+    /// `System.ExtrinsicSuccess`. It says nothing of a payout: an extrinsic can succeed while a call inside it did not.
+    Succeeded(NoDetail),
+    /// `System.ExtrinsicFailed`.
+    Failed {
+        /// Its error.
+        error: DispatchErrorBytes,
+    },
+}
+
+/// What a reader read of a transaction, by `status`. Schema: `urn:rutent:reader:answer#/$defs/reading`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Reading {
+    /// It is in a finalised block.
+    Final {
+        /// The block's number.
+        block: u64,
+        /// The block's hash.
+        block_hash: ChainHash,
+        /// The block's time, as the network's state holds it: milliseconds since 1970.
+        block_time_ms: u64,
+        /// The extrinsic's index in the block.
+        index: u32,
+        /// How it ended.
+        outcome: Outcome,
+        /// The transfers it made, which may be none. An empty list does not mean no value moved: the native currency
+        /// and assets with no spelling here are not listed.
+        transfers: Vec<ReadTransfer>,
+    },
+    /// No extrinsic of that hash is in the blocks `from..=to`, or it is an inherent. Never final: it grades nothing.
+    NotSeen {
+        /// The first block read.
+        from: u64,
+        /// The last.
+        to: u64,
+    },
+}
+
+impl Reading {
+    /// Checks its rules: a final reading names at most [`MOST_TRANSFERS`] transfers, each once and each with an address
+    /// it left or reached; a range of blocks starts no later than it ends.
+    pub fn check(&self) -> Result<(), Violation> {
+        match self {
+            Reading::Final { transfers, .. } => {
+                if transfers.len() > MOST_TRANSFERS {
+                    return Err(Violation(
+                        "a final reading names at most its contract's number of transfers",
+                    ));
+                }
+                if transfers.iter().any(|t| t.from.is_none() && t.to.is_none()) {
+                    return Err(Violation("a transfer names an address it left or reached"));
+                }
+                if transfers
+                    .iter()
+                    .enumerate()
+                    .any(|(i, t)| transfers[..i].iter().any(|o| o.id == t.id))
+                {
+                    return Err(Violation("a transaction's read names each transfer once"));
+                }
+                Ok(())
+            }
+            Reading::NotSeen { from, to } if from > to => {
+                Err(Violation("a range of blocks starts no later than it ends"))
+            }
+            Reading::NotSeen { .. } => Ok(()),
+        }
+    }
+}
+
 /// What a reader answers, by `answer`: the kind of the question asked, or that it can't stand behind an answer.
 /// Schema: `urn:rutent:reader:answer#/$defs/answered`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -474,7 +731,14 @@ pub enum Answered {
         /// Where it stands.
         standing: Standing,
     },
-    /// The movement tied to the transaction asked about, to a `movement_of` question: absent where it ties none.
+    /// What the transaction asked about did, to a `transaction_read` question (5.0.0).
+    TransactionRead {
+        /// What was read of it.
+        read: Reading,
+    },
+    /// The movement tied to the transaction asked about, to a `movement_of` question: absent where it ties none,
+    /// and, where several match equally, none tied and the candidates named (2.0.0). An ambiguous answer settles
+    /// nothing and grades nothing down, as an unreadable one doesn't, and leaves only its own segment waiting.
     MovementOf {
         /// The movement, where there is one.
         #[serde(
@@ -483,6 +747,13 @@ pub enum Answered {
             skip_serializing_if = "Option::is_none"
         )]
         movement: Option<Tied>,
+        /// The candidates, where several match and none is the segment's: never beside a movement.
+        #[serde(
+            default,
+            deserialize_with = "some",
+            skip_serializing_if = "Option::is_none"
+        )]
+        ambiguous: Option<Ambiguous>,
     },
     /// The reader can't stand behind an answer: its trust rule is not met, its start-up checks have not passed, or it
     /// failed. Settles nothing and grades nothing down (ADR-0007 as amended). The host gives it, for any question, for
@@ -500,6 +771,7 @@ impl Answered {
             Answered::NetworkRules { .. } => Some("network_rules"),
             Answered::MovementStatus { .. } => Some("movement_status"),
             Answered::MovementOf { .. } => Some("movement_of"),
+            Answered::TransactionRead { .. } => Some("transaction_read"),
             Answered::Unreadable { .. } => None,
         }
     }
@@ -538,8 +810,22 @@ impl ReaderAnswer {
                 "an answer answers the kind of question it names, or is unreadable",
             ));
         }
-        if let Answered::NetworkRules { rules } = &self.answer {
-            rules.check()?;
+        self.asked.check()?;
+        match &self.answer {
+            Answered::NetworkRules { rules } => rules.check()?,
+            Answered::TransactionRead { read } => read.check()?,
+            Answered::MovementOf {
+                movement,
+                ambiguous: Some(ambiguous),
+            } => {
+                if movement.is_some() {
+                    return Err(Violation(
+                        "a movement_of answer ties a movement or names candidates, never both",
+                    ));
+                }
+                ambiguous.check()?;
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -568,4 +854,4 @@ macro_rules! checked_serde {
     )*};
 }
 
-checked_serde!(TrustRule, ReaderAnswer);
+checked_serde!(TrustRule, ReaderQuestion, ReaderAnswer);

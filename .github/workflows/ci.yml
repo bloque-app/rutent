@@ -1,22 +1,54 @@
 name: CI
 
+# DEC-20 path. The one sequential `ci` job (about 100 minutes, 66 of them in one `cargo test --workspace`) is split into
+# parallel jobs; no step is dropped, none is looser. Every step of the old job is in exactly one job below, and `ci` is
+# now the gate: it needs every other job and fails unless each succeeded, so the required check of that name still gates
+# all of them. `rederive` and `deployment-settings` are as they were.
+#
+# Only `main`, `develop` and `m4` run on a push; every other branch runs through its pull request, once. A draft pull request
+# whose head is `m4` runs nothing here: every push to `m4` already runs this workflow, so its pull_request run would
+# only repeat it. Marking it ready for review runs it. A new milestone branch is added to the push list and to the
+# jobs' `if` in place of `m4`.
+#
+# Cargo caches: rust-cache, keyed by Cargo.lock and the pinned rustc, restored on every run and saved only by pushes to
+# m4, develop and main (a pull request never writes one). A build whose binary or digest feeds the jail scan, the
+# release build or the re-derivation (`jail`, `fuzz`) restores only the registry and git caches and builds from source.
+
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
       - develop
-      - "m*"
+      - m4
 
 permissions:
   contents: read
 
+# One group for each pull request, and one for each pushed commit.
+# - A new commit on a pull request (`synchronize`) cancels the older run: the older head is pointless. A second run at
+#   the same commit (ready for review, reopened) waits for the first instead, because a cancelled run's checks stay
+#   in the commit's rollup.
+# - A push to `m4`, `develop` or `main` is never cancelled, running or waiting, so every pushed head is tested. With
+#   one group for a branch it would be: GitHub keeps one pending run in a group and cancels the older pending one,
+#   whatever `cancel-in-progress` says.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+
 env:
   CARGO_TERM_COLOR: always
+  # Full debug info filled the runner's disk when one job built the whole workspace and its tests (T-031-03, PR 374).
+  # Line tables keep backtraces' file and line numbers at a fraction of the size.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  ci:
+  # Fast checks first: they fail in a minute or two, before the long jobs have built.
+  fmt:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -25,9 +57,192 @@ jobs:
         with:
           # The version `rust-toolchain.toml` pins: moving it is a deliberate change (T-020-11d).
           toolchain: 1.98.0
-          components: clippy, rustfmt
-          # A target with no `std`, so the no_std build below proves the contracts need only `core` and `alloc`.
+          components: rustfmt
+      - name: Format
+        run: cargo fmt --all -- --check
+      # The module runtime's guest packages are a workspace of their own (`components/prov/module-guests/`), so the
+      # steps above never see them.
+      - name: Format, module guests
+        run: cargo fmt --manifest-path components/prov/module-guests/Cargo.toml --all -- --check
+      # The plain wallet's guest (`components/prov/guests/plain-wallet/`, `T-016-02`) is a workspace of its own too.
+      - name: Format, plain wallet guest
+        run: cargo fmt --manifest-path components/prov/guests/plain-wallet/Cargo.toml --all -- --check
+      # Kreivo's reader is a workspace of its own too (`readers/kreivo/`, `T-031-02`), with its own lock: it links
+      # `smoldot-light`, which the root lock never holds. This edit is a DEC-20 path.
+      - name: Format, Kreivo reader
+        run: cargo fmt --manifest-path readers/kreivo/Cargo.toml --all -- --check
+
+  lint:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # The version `rust-toolchain.toml` pins: moving it is a deliberate change (T-020-11d).
+          toolchain: 1.98.0
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: lint
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+          workspaces: |
+            .
+            components/prov/module-guests
+            components/prov/guests/plain-wallet
+            readers/kreivo
+      # `CMP-PROV`'s module tests build their Rust and C stand-ins (`components/prov/module-guests/build.sh`) and run each
+      # in a jailed child of its own (T-013-01). The C ones need a clang that targets wasm32; the Rust ones use the
+      # toolchain's own `rust-lld`.
+      - name: Toolchain for the module tests' guests
+        run: |
+          clang=$(command -v clang-18 || command -v clang || true)
+          if [[ -z "$clang" ]] || ! "$clang" -print-targets | grep -qw wasm32; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+            clang=$(command -v clang)
+          fi
+          echo "CLANG=$clang" >> "$GITHUB_ENV"
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Lint, module guests
+        run: |
+          cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-wasm-guests --all-targets -- -D warnings
+          cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-wasm-standin -p rutent-wasm-role-standin \
+            --target wasm32-unknown-unknown --features rutent-wasm-standin/sandboxed,rutent-wasm-standin/reserve,rutent-wasm-role-standin/reserve -- -D warnings
+          # The simulated providers (`components/prov/module-guests/sim/`, `T-024-01`): each role's sandboxed part, and the
+          # one outside part. A role is a constant chosen by a feature, so each is linted on its own.
+          for role in reserve exchange ramp verifier; do
+            cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-sim-provider \
+              --target wasm32-unknown-unknown --features "sandboxed,$role" -- -D warnings
+          done
+          cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-sim-provider \
+            --target wasm32-unknown-unknown --features outside -- -D warnings
+          # The outside-part runner (`D-M1`), natively with its tests and for the guests' target, and the launch stub built
+          # on it, each part on its own.
+          cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-outside --all-targets -- -D warnings
+          cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-outside \
+            --target wasm32-unknown-unknown -- -D warnings
+          for part in sandboxed outside; do
+            cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-launch-stub \
+              --target wasm32-unknown-unknown --features "$part" -- -D warnings
+          done
+      - name: Test, outside-part runner
+        run: cargo test --manifest-path components/prov/module-guests/Cargo.toml -p rutent-outside -p rutent-launch-stub
+      - name: Lint, plain wallet guest
+        run: |
+          cargo clippy --manifest-path components/prov/guests/plain-wallet/Cargo.toml --target wasm32-unknown-unknown \
+            --features sandboxed -- -D warnings
+          cargo clippy --manifest-path components/prov/guests/plain-wallet/Cargo.toml --target wasm32-unknown-unknown \
+            --features outside -- -D warnings
+      - name: Lint, Kreivo reader
+        run: cargo clippy --manifest-path readers/kreivo/Cargo.toml --all-targets -- -D warnings
+      # EXP-1's purpose-built store (T-007-02) is behind a feature, off by default, so the steps above don't build
+      # it. These lint, document and test it with the feature on, real-kill and torn-tail tests included.
+      - name: Lint, purpose-built store
+        run: cargo clippy --workspace --all-targets --features rutent-stm/purpose-built-store -- -D warnings
+
+  docs:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # The version `rust-toolchain.toml` pins: moving it is a deliberate change (T-020-11d).
+          toolchain: 1.98.0
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: docs
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+          workspaces: |
+            .
+            components/prov/module-guests
+            components/prov/guests/plain-wallet
+            readers/kreivo
+      # `CMP-PROV`'s module tests build their Rust and C stand-ins (`components/prov/module-guests/build.sh`) and run each
+      # in a jailed child of its own (T-013-01). The C ones need a clang that targets wasm32; the Rust ones use the
+      # toolchain's own `rust-lld`.
+      - name: Toolchain for the module tests' guests
+        run: |
+          clang=$(command -v clang-18 || command -v clang || true)
+          if [[ -z "$clang" ]] || ! "$clang" -print-targets | grep -qw wasm32; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+            clang=$(command -v clang)
+          fi
+          echo "CLANG=$clang" >> "$GITHUB_ENV"
+      - name: Documentation check
+        # Every crate denies `missing_docs` through `[workspace.lints]`; rustdoc enforces it here.
+        run: cargo doc --workspace --no-deps --features rutent-conformance/signing
+        env:
+          RUSTDOCFLAGS: -D warnings
+      # The documentation lint covers the workspaces of their own too (`T-024-24`, NFR-7): the step above never sees them,
+      # so each has a step naming its directory, which `rutent-records`' test `documentation_lint_covers_every_sub_workspace`
+      # holds to every sub-workspace of the repository. The VOS program's and its client's are in `stm-vos.yml`, whose
+      # job has VOS's sources. This edit is a DEC-20 path, allowed on m3 with the owner's click at the release into main.
+      - name: Documentation check, module guests
+        run: |
+          cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-wasm-guests --no-deps
+          cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-wasm-standin -p rutent-wasm-role-standin \
+            --target wasm32-unknown-unknown --features rutent-wasm-standin/sandboxed,rutent-wasm-standin/reserve,rutent-wasm-role-standin/reserve --no-deps
+          for role in reserve exchange ramp verifier; do
+            cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-sim-provider \
+              --target wasm32-unknown-unknown --features "sandboxed,$role" --no-deps
+          done
+          cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-sim-provider \
+            --target wasm32-unknown-unknown --features outside --no-deps
+          cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-outside --no-deps
+          for part in sandboxed outside; do
+            cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-launch-stub \
+              --target wasm32-unknown-unknown --features "$part" --no-deps
+          done
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Documentation check, plain wallet guest
+        run: |
+          cargo doc --manifest-path components/prov/guests/plain-wallet/Cargo.toml --target wasm32-unknown-unknown \
+            --features sandboxed --no-deps
+          cargo doc --manifest-path components/prov/guests/plain-wallet/Cargo.toml --target wasm32-unknown-unknown \
+            --features outside --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Documentation check, Kreivo reader
+        run: cargo doc --manifest-path readers/kreivo/Cargo.toml --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - name: Documentation check, purpose-built store
+        run: cargo doc --workspace --no-deps --features rutent-stm/purpose-built-store
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # The version `rust-toolchain.toml` pins: moving it is a deliberate change (T-020-11d).
+          toolchain: 1.98.0
           targets: riscv32imac-unknown-none-elf,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: build
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+          workspaces: |
+            .
       # `CMP-PROV`'s module tests build their Rust and C stand-ins (`components/prov/module-guests/build.sh`) and run each
       # in a jailed child of its own (T-013-01). The C ones need a clang that targets wasm32; the Rust ones use the
       # toolchain's own `rust-lld`.
@@ -50,17 +265,123 @@ jobs:
       - name: Build the contracts without std (DEC-26)
         # `CMP-STM` runs as a VOS program, which has no `std`; the contracts must build for such a target.
         run: cargo build -p rutent-contracts --no-default-features --target riscv32imac-unknown-none-elf
+
+  # T-024-09: what `cargo test` prints is kept in `test-results.txt` for the requirement-to-evidence table (job
+  # `evidence`). The old `cargo test --workspace --no-fail-fast` is split by package, and rutent-scenarios (2864 of its
+  # 4000 seconds) by test target (`.github/ci-shards.json`). `rest` is the workspace minus every package named here, so a
+  # package added later runs in it; a scenarios target not in the shard file runs in the last shard.
+  test:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: scenarios-0
+            run: .github/scripts/scenarios-shard.sh 0
+          - name: scenarios-1
+            run: .github/scripts/scenarios-shard.sh 1
+          - name: scenarios-2
+            run: .github/scripts/scenarios-shard.sh 2
+          - name: scenarios-3
+            run: .github/scripts/scenarios-shard.sh 3
+          - name: prov
+            run: cargo test -p rutent-prov --no-fail-fast
+          - name: core
+            run: cargo test -p rutent-core-orch -p rutent-core-host -p rutent-core-authz -p rutent-core-audit --no-fail-fast
+          - name: rest
+            run: >-
+              cargo test --workspace --no-fail-fast
+              --exclude rutent-scenarios --exclude rutent-prov --exclude rutent-core-orch --exclude rutent-core-host
+              --exclude rutent-core-authz --exclude rutent-core-audit
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # The version `rust-toolchain.toml` pins: moving it is a deliberate change (T-020-11d).
+          toolchain: 1.98.0
+          targets: riscv32imac-unknown-none-elf,wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: ${{ matrix.name == 'rest' && github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+          workspaces: |
+            .
+      # `CMP-PROV`'s module tests build their Rust and C stand-ins (`components/prov/module-guests/build.sh`) and run each
+      # in a jailed child of its own (T-013-01). The C ones need a clang that targets wasm32; the Rust ones use the
+      # toolchain's own `rust-lld`.
+      - name: Toolchain for the module tests' guests
+        run: |
+          clang=$(command -v clang-18 || command -v clang || true)
+          if [[ -z "$clang" ]] || ! "$clang" -print-targets | grep -qw wasm32; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+            clang=$(command -v clang)
+          fi
+          echo "CLANG=$clang" >> "$GITHUB_ENV"
+      # A runner setting, not part of the platform: Ubuntu 24.04 restricts unprivileged user namespaces through
+      # AppArmor, and the platform starts every child in user namespaces of its own (`unshare --user`). `F-030`
+      # and `F-033` carry the operator's obligation.
+      - name: Allow unprivileged user namespaces on this runner
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Test (includes the boundary check)
-        # T-024-09: every test runs whatever fails (`--no-fail-fast`), and what `cargo test` prints is kept in
-        # `$RUNNER_TEMP/test-results.txt` for the requirement-to-evidence table below. `shell: bash` makes the step
-        # fail on a red test through the pipe (`-o pipefail`); the default shell would not.
+        # T-024-09: every test runs whatever fails (`--no-fail-fast`). `shell: bash` makes the step fail on a red test
+        # through the pipe (`-o pipefail`); the default shell would not.
         shell: bash
-        run: cargo test --workspace --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/test-results.txt"
-      # T-024-18: the jail probes (T-025-02) need `--features jail-layers`, which `cargo test --workspace` leaves off, so
-      # the Test step above never runs them, and a row they verify (`THR-85`, `THR-79`, `GUA-5`, `REQ-MDL-11`) would read
-      # untested. They run here, once more beside the `jail-probes` workflow's own run (which stays the one that records
-      # the run id for `F-025`'s notes), into the same results file the table reads: a separate workflow's job can't hand
-      # its results to this one except through an artefact of an earlier run, which a push would race.
+        run: ${{ matrix.run }} 2>&1 | tee "$RUNNER_TEMP/test-results.txt"
+      - name: Keep the results for the evidence table
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-${{ matrix.name }}
+          path: ${{ runner.temp }}/test-results.txt
+          retention-days: 3
+          if-no-files-found: error
+
+  # T-024-18: the jail probes (T-025-02) need `--features jail-layers`, which `cargo test --workspace` leaves off, so a
+  # row they verify (`THR-85`, `THR-79`, `GUA-5`, `REQ-MDL-11`) would read untested. They run here, once more beside the
+  # `jail-probes` workflow's own run (which stays the one that records the run id for `F-025`'s notes), into a results
+  # file the evidence table reads. This job builds from source: no restored target directory, because the release binary
+  # is what the scan probe reads (GUA-5, T-024-19).
+  jail:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # The version `rust-toolchain.toml` pins: moving it is a deliberate change (T-020-11d).
+          toolchain: 1.98.0
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: jail
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+          cache-targets: false
+          workspaces: |
+            .
+      # `CMP-PROV`'s module tests build their Rust and C stand-ins (`components/prov/module-guests/build.sh`) and run each
+      # in a jailed child of its own (T-013-01). The C ones need a clang that targets wasm32; the Rust ones use the
+      # toolchain's own `rust-lld`.
+      - name: Toolchain for the module tests' guests
+        run: |
+          clang=$(command -v clang-18 || command -v clang || true)
+          if [[ -z "$clang" ]] || ! "$clang" -print-targets | grep -qw wasm32; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+            clang=$(command -v clang)
+          fi
+          echo "CLANG=$clang" >> "$GITHUB_ENV"
+      # A runner setting, not part of the platform: Ubuntu 24.04 restricts unprivileged user namespaces through
+      # AppArmor, and the platform starts every child in user namespaces of its own (`unshare --user`). `F-030`
+      # and `F-033` carry the operator's obligation.
+      - name: Allow unprivileged user namespaces on this runner
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       # T-024-19: `RUTENT_RELEASE_PROVIDER` is set as `jail-probes.yml` sets it, so the release scan's probe runs
       # here too and counts towards `GUA-5`; without it the probe skips and its line is shared with the build output.
       - name: Release build of the provider binary (T-024-19)
@@ -71,12 +392,75 @@ jobs:
           RUTENT_RELEASE_PROVIDER: ${{ github.workspace }}/target/release/rutent-wasm-provider
         run: |
           set -o pipefail
-          cargo test --locked -p rutent-prov --features jail-layers --test jail_layers -- --test-threads=1 2>&1 \
+          # T-030-10: the two tests under the host's AppArmor profile run in `jail-probes.yml`'s profiled job.
+          cargo test --locked -p rutent-prov --features jail-layers --test jail_layers -- --test-threads=1 \
+            --skip under_its_profile 2>&1 | tee -a "$RUNNER_TEMP/test-results.txt"
+      # T-030-10: each provider's process in a cgroup of its own. The tests need a cgroup v2 subtree delegated to the
+      # runner's user, with the memory, cpu and pids controllers, and the test process in a leaf of its own under it:
+      # cgroup v2 lets a process move only where its writer owns the common ancestor's `cgroup.procs`, so each test can
+      # then move itself into a subtree of its own beside the leaf. `RUTENT_TEST_CGROUP_REQUIRED` makes a missing
+      # subtree fail the tests instead of skipping them.
+      - name: The providers' cgroups (T-030-10)
+        shell: bash
+        env:
+          RUTENT_TEST_CGROUP: /sys/fs/cgroup/rutent-test
+          RUTENT_TEST_CGROUP_REQUIRED: "1"
+        run: |
+          set -o pipefail
+          root="$RUTENT_TEST_CGROUP"
+          echo "+memory +cpu +pids" | sudo tee /sys/fs/cgroup/cgroup.subtree_control > /dev/null
+          sudo mkdir -p "$root"
+          echo "+memory +cpu +pids" | sudo tee "$root/cgroup.subtree_control" > /dev/null
+          sudo mkdir -p "$root/ci"
+          sudo chown -R "$(id -u):$(id -g)" "$root"
+          echo $$ | sudo tee "$root/ci/cgroup.procs" > /dev/null
+          cargo test --locked -p rutent-prov --test module_cgroup -- --test-threads=1 2>&1 \
             | tee -a "$RUNNER_TEMP/test-results.txt"
-      # T-024-09: the requirement-to-evidence table (`conformance/evidence/v0-scope`), from the tags on the tests and
-      # the results the Test step kept. `develop`, checked out beside the head, is what the scope file is compared
-      # with: its strict switch, and the rows it classes as M3's. The checkout is a hidden directory, which the walk over
-      # the tests skips, so the base's tests never count as the head's verifiers.
+      - name: Keep the results for the evidence table
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-jail
+          path: ${{ runner.temp }}/test-results.txt
+          retention-days: 3
+          if-no-files-found: error
+
+  # T-024-09: the requirement-to-evidence table (`conformance/evidence/v0-scope`), from the tags on the tests and the
+  # results `test` and `jail` kept: the same text the one job kept, in pieces. `develop`, checked out beside the head, is
+  # what the scope file is compared with: its strict switch, and the rows it classes as M3's. The checkout is a hidden
+  # directory, which the walk over the tests skips, so the base's tests never count as the head's verifiers.
+  evidence:
+    needs: [test, jail, kreivo, store, fuzz]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # The version `rust-toolchain.toml` pins: moving it is a deliberate change (T-020-11d).
+          toolchain: 1.98.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: evidence
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+          workspaces: |
+            .
+      - name: Fetch the results
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: test-results-*
+          path: ${{ runner.temp }}/results
+      - name: Join the results
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Every piece must be here: a missing one would make its tests read "not run", or worse, nothing.
+          for part in scenarios-0 scenarios-1 scenarios-2 scenarios-3 prov core rest jail kreivo store fuzz; do
+            test -s "$RUNNER_TEMP/results/test-results-$part/test-results.txt"
+            cat "$RUNNER_TEMP/results/test-results-$part/test-results.txt"
+          done > "$RUNNER_TEMP/test-results.txt"
+          wc -l "$RUNNER_TEMP/test-results.txt"
       - name: Base for the evidence table's ratchet (T-024-09)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -94,30 +478,114 @@ jobs:
         run: |
           cargo run --locked --quiet -p rutent-records --bin evidence-table -- --ci \
             --results "$RUNNER_TEMP/test-results.txt" --base .evidence-base
-      # T-024-02: the assembled Core's scenarios again, under seeds of their own. `cargo test` above runs them under
-      # their default seeds (1, 2 and 3); a failing run names its seed, and `RUTENT_SCENARIO_SEEDS=<seed>` replays it.
-      # T-024-18: `invariants` (T-024-08's `INV-1` to `INV-10` over seeded runs) is run under these seeds beside `assembly`.
+
+  # T-024-02: the assembled Core's scenarios again, under seeds of their own. `cargo test` runs them under their default
+  # seeds (1, 2 and 3); a failing run names its seed, and `RUTENT_SCENARIO_SEEDS=<seed>` replays it.
+  # T-024-18: `invariants` (T-024-08's `INV-1` to `INV-10` over seeded runs) is run under these seeds beside `assembly`.
+  seeded:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # The version `rust-toolchain.toml` pins: moving it is a deliberate change (T-020-11d).
+          toolchain: 1.98.0
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: seeded
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+          workspaces: |
+            .
+      # `CMP-PROV`'s module tests build their Rust and C stand-ins (`components/prov/module-guests/build.sh`) and run each
+      # in a jailed child of its own (T-013-01). The C ones need a clang that targets wasm32; the Rust ones use the
+      # toolchain's own `rust-lld`.
+      - name: Toolchain for the module tests' guests
+        run: |
+          clang=$(command -v clang-18 || command -v clang || true)
+          if [[ -z "$clang" ]] || ! "$clang" -print-targets | grep -qw wasm32; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+            clang=$(command -v clang)
+          fi
+          echo "CLANG=$clang" >> "$GITHUB_ENV"
+      # A runner setting, not part of the platform: Ubuntu 24.04 restricts unprivileged user namespaces through
+      # AppArmor, and the platform starts every child in user namespaces of its own (`unshare --user`). `F-030`
+      # and `F-033` carry the operator's obligation.
+      - name: Allow unprivileged user namespaces on this runner
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Scenarios, seeded (T-024-02)
         run: |
           echo "scenario seeds: ${RUTENT_SCENARIO_SEEDS}, run ${GITHUB_RUN_ID}" | tee -a "$GITHUB_STEP_SUMMARY"
           cargo test -p rutent-scenarios --test assembly --test invariants
         env:
           RUTENT_SCENARIO_SEEDS: "11,12,13,14,15"
-      # T-013-05 (B-09): seeded, time-bounded mutation fuzzing of the admitting compiler, every binary through its
-      # own isolated process. The checked-in corpus runs in the Test step above; this runs on beyond it. The run id
-      # goes to the step summary and F-013's notes cite it. A crash writes its binaries to the findings artefact.
+
+  # T-013-05 (B-09): seeded, time-bounded mutation fuzzing of the admitting compiler, every binary through its own
+  # isolated process. The checked-in corpus runs in `test`; this runs on beyond it. The run id goes to the step summary
+  # and F-013's notes cite it. A crash writes its binaries to the findings artefact. This job builds from source (the
+  # re-derivation's reference is made from what it builds).
+  fuzz:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # The version `rust-toolchain.toml` pins: moving it is a deliberate change (T-020-11d).
+          toolchain: 1.98.0
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: fuzz
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+          cache-targets: false
+          workspaces: |
+            .
+      # `CMP-PROV`'s module tests build their Rust and C stand-ins (`components/prov/module-guests/build.sh`) and run each
+      # in a jailed child of its own (T-013-01). The C ones need a clang that targets wasm32; the Rust ones use the
+      # toolchain's own `rust-lld`.
+      - name: Toolchain for the module tests' guests
+        run: |
+          clang=$(command -v clang-18 || command -v clang || true)
+          if [[ -z "$clang" ]] || ! "$clang" -print-targets | grep -qw wasm32; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+            clang=$(command -v clang)
+          fi
+          echo "CLANG=$clang" >> "$GITHUB_ENV"
+      # A runner setting, not part of the platform: Ubuntu 24.04 restricts unprivileged user namespaces through
+      # AppArmor, and the platform starts every child in user namespaces of its own (`unshare --user`). `F-030`
+      # and `F-033` carry the operator's obligation.
+      - name: Allow unprivileged user namespaces on this runner
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Fuzz the admitting compiler (T-013-05)
         timeout-minutes: 15
+        shell: bash
         run: |
           echo "fuzz run ${RUN_ID}, attempt ${RUN_ATTEMPT}, commit ${GITHUB_SHA}" | tee -a "$GITHUB_STEP_SUMMARY"
           cargo test -p rutent-prov --test module_hardening -- --ignored --exact \
-            fuzzing_for_a_while_never_crashes_the_admitting_compiler --nocapture
+            fuzzing_for_a_while_never_crashes_the_admitting_compiler --nocapture 2>&1 | tee "$RUNNER_TEMP/test-results.txt"
         env:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           RUTENT_FUZZ_SECONDS: "120"
           RUTENT_FUZZ_SEED: ${{ github.run_id }}
           RUTENT_FUZZ_FINDINGS: ${{ runner.temp }}/fuzz-findings
+      - name: Keep the results for the evidence table
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-fuzz
+          path: ${{ runner.temp }}/test-results.txt
+          retention-days: 3
+          if-no-files-found: error
       - name: Keep what the fuzzer found
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -142,16 +610,68 @@ jobs:
           path: ${{ runner.temp }}/rederive
           overwrite: true
           if-no-files-found: error
+
+  live-resolvers:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # The version `rust-toolchain.toml` pins: moving it is a deliberate change (T-020-11d).
+          toolchain: 1.98.0
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: test
+          save-if: false
+          workspaces: |
+            .
+      # `CMP-PROV`'s module tests build their Rust and C stand-ins (`components/prov/module-guests/build.sh`) and run each
+      # in a jailed child of its own (T-013-01). The C ones need a clang that targets wasm32; the Rust ones use the
+      # toolchain's own `rust-lld`.
+      - name: Toolchain for the module tests' guests
+        run: |
+          clang=$(command -v clang-18 || command -v clang || true)
+          if [[ -z "$clang" ]] || ! "$clang" -print-targets | grep -qw wasm32; then
+            sudo apt-get update
+            sudo apt-get install -y clang
+            clang=$(command -v clang)
+          fi
+          echo "CLANG=$clang" >> "$GITHUB_ENV"
+      # A runner setting, not part of the platform: Ubuntu 24.04 restricts unprivileged user namespaces through
+      # AppArmor, and the platform starts every child in user namespaces of its own (`unshare --user`). `F-030`
+      # and `F-033` carry the operator's obligation.
+      - name: Allow unprivileged user namespaces on this runner
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      # Each key-store image is loaded from the Actions cache, and pulled by its pinned digest only on a miss
+      # (.github/actions/key-store-image). The digests are those of the Docker Hub tags openbao/openbao:2.4.1 and
+      # hashicorp/vault:2.0.3, pulled from registries that don't answer Docker Hub's 429.
+      - name: The OpenBao image
+        id: openbao
+        uses: ./.github/actions/key-store-image
+        with:
+          image: ghcr.io/openbao/openbao@sha256:597f62847dd382382056a1d6704d50465908c2040038c4611832a23269a67112
+          ids: >-
+            sha256:bb9de737e0cac0a6b420830b069bc32335d359c7d7c1144763f8cbf966e61afb sha256:06a26f632cd0bdd0fd6e25034f55d68bc28b62590adc8efea3b8dacade11579a sha256:597f62847dd382382056a1d6704d50465908c2040038c4611832a23269a67112
+      - name: The Vault image
+        id: vault
+        uses: ./.github/actions/key-store-image
+        with:
+          image: public.ecr.aws/hashicorp/vault@sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
+          ids: >-
+            sha256:1747a4ab1e1bea8938269b23827165c5d80eecbdb5c115fd58e6380569537c84 sha256:db6a5f78749204d0a8d002be1cc6e9a2a6de53dffce41a894c4a06d309dca360 sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
       - name: Live resolver test against OpenBao and Vault (T-014-01)
         # The credential proxy's resolvers against real servers (DEC-9, ADR-0004). Each server runs apart, in its
         # own dev-mode container pinned by digest, so neither enters a lockfile or licences/RECORD. The tokens are
         # dev-mode root tokens for these throwaway containers, not secrets. RUTENT_LIVE_REQUIRED makes the test
         # fail, not skip, if a server isn't configured.
         run: |
-          docker run -d --name openbao -p 127.0.0.1:8210:8200 -e BAO_DEV_ROOT_TOKEN_ID=ci-dev-token \
-            openbao/openbao:2.4.1@sha256:597f62847dd382382056a1d6704d50465908c2040038c4611832a23269a67112
-          docker run -d --name vault -p 127.0.0.1:8200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=ci-dev-token \
-            hashicorp/vault:2.0.3@sha256:a296a888b118615dc01d5f1a6846e6d4a7277946caaed5b447008fff5fe06b54
+          docker run -d --name openbao -p 127.0.0.1:8210:8200 -e BAO_DEV_ROOT_TOKEN_ID=ci-dev-token "$OPENBAO_IMAGE"
+          docker run -d --name vault -p 127.0.0.1:8200:8200 -e VAULT_DEV_ROOT_TOKEN_ID=ci-dev-token "$VAULT_IMAGE"
           for port in 8210 8200; do
             for _ in $(seq 1 30); do
               curl -sf "http://127.0.0.1:$port/v1/sys/health" >/dev/null && break
@@ -162,80 +682,138 @@ jobs:
           cargo test -p rutent-prov --test proxy live_servers_resolve_and_rotate_a_secret_when_configured -- --exact --nocapture
         env:
           RUTENT_LIVE_REQUIRED: "1"
+          OPENBAO_IMAGE: ${{ steps.openbao.outputs.image }}
+          VAULT_IMAGE: ${{ steps.vault.outputs.image }}
           RUTENT_LIVE_OPENBAO_ADDR: 127.0.0.1:8210
           RUTENT_LIVE_OPENBAO_TOKEN: ci-dev-token
           RUTENT_LIVE_VAULT_ADDR: 127.0.0.1:8200
           RUTENT_LIVE_VAULT_TOKEN: ci-dev-token
-      - name: Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - name: Format
-        run: cargo fmt --all -- --check
-      # The module runtime's guest packages are a workspace of their own (`components/prov/module-guests/`), so the
-      # steps above never see them.
-      - name: Format, module guests
-        run: cargo fmt --manifest-path components/prov/module-guests/Cargo.toml --all -- --check
-      - name: Lint, module guests
+
+  # Kreivo's reader is a workspace of its own (`readers/kreivo/`, `T-031-02`). Its own tests are in its workspace, which
+  # the root's `cargo test --workspace` never runs (the review agent's M1 on #446): without this job its tests,
+  # including the saved-state ones, run nowhere in CI.
+  kreivo:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # The version `rust-toolchain.toml` pins: moving it is a deliberate change (T-020-11d).
+          toolchain: 1.98.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: kreivo
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+          workspaces: |
+            readers/kreivo
+      - name: Test, Kreivo reader
+        # Its output goes to the evidence table too (as in the single job): `shell: bash` keeps `-o pipefail`.
+        shell: bash
+        run: cargo test --manifest-path readers/kreivo/Cargo.toml --locked 2>&1 | tee "$RUNNER_TEMP/test-results.txt"
+      # The hard gate on the relay checkpoint's age: a release of the reader, which is a pull request or push into
+      # `main`, needs a compiled checkpoint under seven days old. Nothing else goes red for its age. This job is one
+      # that `ci`, `main`'s required check, needs. A DEC-20 path.
+      - name: The relay checkpoint is under seven days old (release gate)
+        if: github.base_ref == 'main' || github.ref == 'refs/heads/main'
+        shell: bash
         run: |
-          cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-wasm-guests --all-targets -- -D warnings
-          cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-wasm-standin -p rutent-wasm-role-standin \
-            --target wasm32-unknown-unknown --features rutent-wasm-standin/sandboxed,rutent-wasm-standin/reserve,rutent-wasm-role-standin/reserve -- -D warnings
-          # The simulated providers (`components/prov/module-guests/sim/`, `T-024-01`): each role's sandboxed part, and the
-          # one outside part. A role is a constant chosen by a feature, so each is linted on its own.
-          for role in reserve exchange ramp verifier; do
-            cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-sim-provider \
-              --target wasm32-unknown-unknown --features "sandboxed,$role" -- -D warnings
-          done
-          cargo clippy --manifest-path components/prov/module-guests/Cargo.toml -p rutent-sim-provider \
-            --target wasm32-unknown-unknown --features outside -- -D warnings
-      # The plain wallet's guest (`components/prov/guests/plain-wallet/`, `T-016-02`) is a workspace of its own too.
-      - name: Format, plain wallet guest
-        run: cargo fmt --manifest-path components/prov/guests/plain-wallet/Cargo.toml --all -- --check
-      - name: Lint, plain wallet guest
-        run: |
-          cargo clippy --manifest-path components/prov/guests/plain-wallet/Cargo.toml --target wasm32-unknown-unknown \
-            --features sandboxed -- -D warnings
-          cargo clippy --manifest-path components/prov/guests/plain-wallet/Cargo.toml --target wasm32-unknown-unknown \
-            --features outside -- -D warnings
-      - name: Documentation check
-        # Every crate denies `missing_docs` through `[workspace.lints]`; rustdoc enforces it here.
-        run: cargo doc --workspace --no-deps --features rutent-conformance/signing
-        env:
-          RUSTDOCFLAGS: -D warnings
-      # The documentation lint covers the workspaces of their own too (`T-024-24`, NFR-7): the step above never sees them,
-      # so each has a step naming its directory, which `rutent-records`' test `documentation_lint_covers_every_sub_workspace`
-      # holds to every sub-workspace of the repository. The VOS program's and its client's are in `stm-vos.yml`, whose
-      # job has VOS's sources. This edit is a DEC-20 path, allowed on m3 with the owner's click at the release into main.
-      - name: Documentation check, module guests
-        run: |
-          cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-wasm-guests --no-deps
-          cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-wasm-standin -p rutent-wasm-role-standin \
-            --target wasm32-unknown-unknown --features rutent-wasm-standin/sandboxed,rutent-wasm-standin/reserve,rutent-wasm-role-standin/reserve --no-deps
-          for role in reserve exchange ramp verifier; do
-            cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-sim-provider \
-              --target wasm32-unknown-unknown --features "sandboxed,$role" --no-deps
-          done
-          cargo doc --manifest-path components/prov/module-guests/Cargo.toml -p rutent-sim-provider \
-            --target wasm32-unknown-unknown --features outside --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
-      - name: Documentation check, plain wallet guest
-        run: |
-          cargo doc --manifest-path components/prov/guests/plain-wallet/Cargo.toml --target wasm32-unknown-unknown \
-            --features sandboxed --no-deps
-          cargo doc --manifest-path components/prov/guests/plain-wallet/Cargo.toml --target wasm32-unknown-unknown \
-            --features outside --no-deps
-        env:
-          RUSTDOCFLAGS: -D warnings
-      # EXP-1's purpose-built store (T-007-02) is behind a feature, off by default, so the steps above don't build
-      # it. These build, lint, document and test it with the feature on, real-kill and torn-tail tests included.
-      - name: Lint, purpose-built store
-        run: cargo clippy --workspace --all-targets --features rutent-stm/purpose-built-store -- -D warnings
-      - name: Documentation check, purpose-built store
-        run: cargo doc --workspace --no-deps --features rutent-stm/purpose-built-store
-        env:
-          RUSTDOCFLAGS: -D warnings
+          set -o pipefail
+          cargo test --manifest-path readers/kreivo/Cargo.toml --locked --lib -- --ignored --exact \
+            pins::tests::the_pinned_checkpoint_is_within_its_bound_today 2>&1 | tee "$RUNNER_TEMP/checkpoint-age.txt"
+          grep -q '^test result: ok\. 1 passed; 0 failed' "$RUNNER_TEMP/checkpoint-age.txt"
+      - name: Keep the results for the evidence table
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-kreivo
+          path: ${{ runner.temp }}/test-results.txt
+          retention-days: 3
+          if-no-files-found: error
+
+  store:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          # The version `rust-toolchain.toml` pins: moving it is a deliberate change (T-020-11d).
+          toolchain: 1.98.0
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: store
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+          workspaces: |
+            .
       - name: Test, purpose-built store
-        run: cargo test -p rutent-stm --features rutent-stm/purpose-built-store
+        # Its output goes to the evidence table too (as in the single job): `shell: bash` keeps `-o pipefail`.
+        shell: bash
+        run: cargo test -p rutent-stm --features rutent-stm/purpose-built-store 2>&1 | tee "$RUNNER_TEMP/test-results.txt"
+      - name: Keep the results for the evidence table
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: test-results-store
+          path: ${{ runner.temp }}/test-results.txt
+          retention-days: 3
+          if-no-files-found: error
+
+  # Miri on the one file of `unsafe` the log's history keeps its storage in (`contracts/src/core_internal/append_only.rs`,
+  # bloque-app/rutent#699): a view read while the writer pushes and grows, a zero-sized value, a clone that panics during
+  # a grow, and a view read after its run is dropped. It gates: no `continue-on-error`, and `ci` needs it. Miri needs a
+  # nightly, pinned here by date (moving it is a deliberate change, like the stable one's); the rest of the workspace
+  # stays on the stable `rust-toolchain.toml` names. The step prints how many tests ran, and fails if fewer than the
+  # file's eight did, so a filter that matched nothing cannot pass.
+  miri:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      MIRI_NIGHTLY: nightly-2026-09-20
+      MIRIFLAGS: -Zmiri-strict-provenance
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: nightly-2026-09-20
+          components: miri, rust-src
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: miri
+          save-if: ${{ github.event_name == 'push' && (github.ref == 'refs/heads/m4' || github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') }}
+          workspaces: |
+            .
+      - name: Miri, the append-only run
+        # `shell: bash` keeps `-o pipefail`, so Miri's failure is the step's.
+        shell: bash
+        run: |
+          cargo "+$MIRI_NIGHTLY" miri test -p rutent-contracts --lib core_internal::append_only 2>&1 | tee "$RUNNER_TEMP/miri.txt"
+          grep -E '^test result: ok\. [0-9]+ passed; 0 failed' "$RUNNER_TEMP/miri.txt"
+          passed=$(sed -En 's/^test result: ok\. ([0-9]+) passed.*/\1/p' "$RUNNER_TEMP/miri.txt")
+          echo "Miri ran $passed append_only tests"
+          test "$passed" -ge 8
+
+  # The gate. `main`'s branch protection requires a check named `ci`; this job needs every other job of the old `ci` and
+  # fails unless each one succeeded (a skipped or cancelled one fails it too), so that check still gates all of them.
+  ci:
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4')
+    needs: [fmt, lint, docs, build, test, jail, evidence, seeded, fuzz, live-resolvers, kreivo, store, miri, deployment-settings]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job succeeded
+        env:
+          NEEDS: ${{ toJson(needs) }}
+        run: |
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null
 
   # T-013-05 (B-11, G-04, REQ-MDL-2, THR-18, ADR-0014): the machine code of every stand-in part, made again on a CPU of
   # another vendor than the one that made the reference, from the very binaries the `ci` job built, must have the
@@ -306,3 +884,46 @@ jobs:
           RUTENT_REDERIVE_REFERENCE: ${{ runner.temp }}/rederive/reference.txt
           RUTENT_REDERIVE_OUT: ${{ runner.temp }}/rederive/this-cpu.txt
           RUTENT_REDERIVE_REQUIRED: "1"
+
+  # The settings `rutent-standalone make` writes, held by the core host's own `check` on every change: a section the
+  # core host comes to require fails the change that adds it here, whether or not the deployment's workflow runs for
+  # it (that one runs on pull requests, pushes to `main`, `develop` and `m4`, both only on the paths it lists, and by
+  # dispatch). `check` reads the settings and writes nothing; nothing of ours links the core host's crate (`T-030-01`),
+  # so the job runs both binaries.
+  deployment-settings:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft || github.head_ref != 'm4'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+        with:
+          toolchain: 1.98.0
+      - name: The core host and the deployment's command line
+        run: |
+          cargo build --locked -p rutent-core-host --bin rutent-core-host
+          cargo build --locked --manifest-path deployment/Cargo.toml -p rutent-standalone
+      - name: The settings make writes, on VOS and on the purpose-built store, checked by the core host
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/settings"
+          stand="$work/stand-ins"
+          mkdir -p "$work/bin" "$stand"
+          for f in serve host-check vos agent.elf stm.elf; do : > "$stand/$f"; done
+          standalone_make() { deployment/target/debug/rutent-standalone make "$@" --bin "$work/bin" --key-store-image "key-store:0@sha256:00"; }
+          standalone_make "$work/vos" --stm-serve "$stand/serve" --stm-host-check "$stand/host-check" \
+            --vos-bin "$stand/vos" --vos-agent-elf "$stand/agent.elf" \
+            --stm-program-elf "$stand/stm.elf"
+          standalone_make "$work/purpose-built" --state-machine purpose-built
+          for run in vos purpose-built; do target/debug/rutent-core-host check "$work/$run/settings.json"; done
+      # The notes' table of M3's scenarios against the tree, which needs no deployment. deployment.yml runs only on the
+      # paths that change a deployment, so a branch that moved the tree and not the table (#502) turned `m4` red.
+      - name: The notes' table of scenarios matches the scenarios' tree
+        run: |
+          set -o pipefail
+          cargo test --locked --manifest-path deployment/Cargo.toml -p rutent-deployment-bdd \
+            --test scenarios -- --exact the_notes_table_matches_the_scenarios_tree | tee "$RUNNER_TEMP/table.txt"
+          # A renamed test would pass with none run.
+          grep -q '^test result: ok. 1 passed' "$RUNNER_TEMP/table.txt"

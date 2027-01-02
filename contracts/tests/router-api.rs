@@ -660,7 +660,7 @@ const RUST_RULES: [(&str, &str); 137] = [
 
 /// Invalid fixtures the schemas reject, each with the exact (instance location, keyword) pairs of the one rule it
 /// breaks, without repeats.
-const SCHEMA_RULES: [(&str, &[(&str, &str)]); 84] = [
+const SCHEMA_RULES: [(&str, &[(&str, &str)]); 89] = [
     ("policy-bounds-without-operator-fee", &[("", "required")]),
     ("policy-bounds-without-slippage-limits", &[("", "required")]),
     (
@@ -692,6 +692,26 @@ const SCHEMA_RULES: [(&str, &[(&str, &str)]); 84] = [
     ),
     (
         "operation-naming-a-call-for-an-inner-segments-query",
+        &[("/calls/0/kind", "not")],
+    ),
+    (
+        "operation-naming-a-call-for-a-hand-on-start",
+        &[("/calls/0/kind", "not")],
+    ),
+    (
+        "operation-naming-a-call-for-a-pay-in-instructions-request",
+        &[("/calls/0/kind", "not")],
+    ),
+    (
+        "operation-naming-a-call-for-a-pay-in-confirmation",
+        &[("/calls/0/kind", "not")],
+    ),
+    (
+        "operation-naming-a-call-for-an-observation",
+        &[("/calls/0/kind", "not")],
+    ),
+    (
+        "operation-naming-a-call-for-an-information-answer",
         &[("/calls/0/kind", "not")],
     ),
     (

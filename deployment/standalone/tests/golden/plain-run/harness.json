@@ -1,0 +1,51 @@
+{
+  "callers": {
+    "customer": {
+      "chain": "BASE/run/callers/customer-login.pem",
+      "key": "BASE/run/callers/customer-login.key.pem",
+      "login": "customer-login"
+    },
+    "operator": {
+      "chain": "BASE/run/callers/operator-login.pem",
+      "key": "BASE/run/callers/operator-login.key.pem",
+      "login": "operator-login"
+    },
+    "regulator": {
+      "chain": "BASE/run/callers/examiner-login.pem",
+      "key": "BASE/run/callers/examiner-login.key.pem",
+      "login": "examiner-login"
+    }
+  },
+  "checker": {
+    "every_seconds": 5,
+    "first": "FIRST",
+    "history": "BASE/run/copies/log.jsonl",
+    "key": "CHECKPOINTS_KEY",
+    "log": "rutent-standalone-log",
+    "program": "BASE/bin/audit-check"
+  },
+  "control": {
+    "processes": [
+      "key-store",
+      "core-host",
+      "reader-host"
+    ],
+    "program": "SUPERVISOR",
+    "run": "BASE/run"
+  },
+  "cutover": {
+    "program": "CUTOVER"
+  },
+  "deployment": {
+    "name": "rutent-standalone",
+    "operator_key": "OPERATOR_KEY"
+  },
+  "protocol_version": "PROTOCOL_VERSION",
+  "publication": "BASE/run/publication",
+  "transport": {
+    "address": "127.0.0.1:18440",
+    "call": "BASE/bin/rutent-core-call",
+    "host_name": "core-host",
+    "root": "BASE/run/ca/root.pem"
+  }
+}

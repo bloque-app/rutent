@@ -560,6 +560,8 @@ impl ReferenceDouble {
             started_at,
             hops,
             outcome,
+            response: None,
+            state_writes: Vec::new(),
         });
     }
 
@@ -1219,6 +1221,7 @@ mod tests {
                 "destinations": [],
                 "secrets": [],
                 "calls": [],
+                "sensitive_response_headers": [], "state": { "max_keys": 0, "max_bytes": 0 },
                 "statement_key": public_key(&statements_key(PROVIDER)),
             },
         }))

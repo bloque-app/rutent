@@ -1,0 +1,17 @@
+[package]
+name = "rutent-cutover"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# The protocol cutover runner (`T-030-08`, `REQ-PRT-2`, `REQ-PRT-4`): it checks a protocol change's changelog entry by
+# the contract guard's own rule, sets the older version's cutover through the operator's command, and reports every
+# provider not yet at the new version. It calls Core's transport through the release command line `rutent-core-call`.
+[dependencies]
+serde_json = "1.0.154"
+# The one rule that a protocol change says whether a party may ignore it, the guard's, not a copy.
+rutent-contract-guard = { path = "../../tools/contract-guard" }

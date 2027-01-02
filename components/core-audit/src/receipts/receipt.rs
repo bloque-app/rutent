@@ -164,6 +164,9 @@ fn covers(reads: &Read, entry: &Entry) -> bool {
         // A filed order's status is the state of an order the log holds no acceptance of yet: no entry is it
         // (`T-020-45`).
         Read::FiledOrder { .. } => false,
+        // The versions providers advertise are the catalogue's reading of their advertisements, which no entry is: the
+        // log holds an advertisement as its commitment, never its body (`T-030-08`).
+        Read::AdvertisedVersions {} => false,
     }
 }
 

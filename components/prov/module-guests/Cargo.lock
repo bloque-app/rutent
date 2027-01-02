@@ -230,6 +230,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "rutent-launch-stub"
+version = "0.1.0"
+dependencies = [
+ "rutent-conformance",
+ "rutent-contracts",
+ "rutent-outside",
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
+name = "rutent-outside"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "wit-bindgen",
+]
+
+[[package]]
 name = "rutent-sim-provider"
 version = "0.0.0"
 dependencies = [

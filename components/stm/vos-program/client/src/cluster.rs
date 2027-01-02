@@ -68,7 +68,33 @@ pub struct ClusterConfig {
     pub wait: Duration,
     /// When set, each node runs under `strace -f -c -e trace=fsync,fdatasync,sync_file_range -o <dir>/node-N.strace`.
     pub strace: Option<PathBuf>,
+    /// The check a node's host must pass before the node's process starts, if any.
+    pub host_check: Option<HostCheck>,
+    /// The cold store ended orders' archive rows go to, off the replicas (`T-030-06`), if any: the directory.
+    pub cold: Option<PathBuf>,
 }
+
+/// `T-010-08`'s host check, run on a node's host before the node starts (`T-030-06`): `program` with `args`, and
+/// [`NODE_VAR`] naming the node. A node whose check exits non-zero is not started, and its output says why. The
+/// production check is `rutent-stm-vos-host-check`; a test may name a fixture that fails one node.
+#[derive(Debug, Clone)]
+pub struct HostCheck {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+}
+
+/// The variable naming the node a [`HostCheck`] runs for.
+pub const NODE_VAR: &str = "RUTENT_STM_NODE";
+
+/// The file in a cluster's directory recording the agent's replicas, by node, once a replacement changed them; a
+/// cluster without one replicates on nodes `1..=replicas`.
+pub const REPLICAS: &str = "replicas";
+
+/// The file in a cluster's directory recording a replacement asked and not yet recorded as committed: the replica
+/// leaving and the node coming in. Written, synced, before the replacement is asked, and removed once [`REPLICAS`]
+/// records its outcome; a cluster started again while it is there starts the union of its replicas and the node coming
+/// in, since which of the two sets VOS committed is not known here.
+pub const PENDING: &str = "replicas.pending";
 
 /// A running node, killed (SIGKILL) when dropped.
 pub struct Running {
@@ -113,10 +139,24 @@ pub struct Cluster {
     generation: u64,
     /// The agent holding the program, once created.
     pub agent: Option<AgentId>,
+    /// The replicas an [`open`](Self::open) didn't start because their host failed its check, with why.
+    pub host_refused: Vec<(usize, Failed)>,
 }
 
 /// An error of the harness or of VOS, as text.
 pub type Failed = String;
+
+/// How many times a node's start is tried when its port is taken.
+const PORT_ATTEMPTS: usize = 8;
+/// How many times a fresh cluster picks all its ports again.
+const PORT_REPICKS: usize = 3;
+/// The wait between those tries.
+const PORT_BACKOFF: Duration = Duration::from_millis(500);
+
+/// Whether a failed start is a node that exited because its port is already bound (`EADDRINUSE`), and nothing else.
+fn address_in_use(error: &str) -> bool {
+    error.contains("exited before it started") && error.contains("Address already in use")
+}
 
 fn free_udp_port() -> u16 {
     UdpSocket::bind("127.0.0.1:0")
@@ -140,7 +180,12 @@ fn hex32(text: &str) -> Result<[u8; 32], Failed> {
 
 impl Cluster {
     /// The nodes `1..=replicas + spares`, with keys, a space file and settings, the replicas started; or the
-    /// cluster at `dir` as a kill left it, its nodes started again.
+    /// cluster at `dir` as a kill left it, its replicas ([`REPLICAS`]) started again.
+    ///
+    /// Each node's host is checked before the node starts ([`HostCheck`]). A fresh cluster whose host check fails for
+    /// any node is refused, since that node's key can't be made. A cluster started again starts the replicas whose
+    /// hosts pass, if they are a majority, and records the others in [`host_refused`](Self::host_refused); fewer
+    /// than a majority is refused.
     pub fn open(dir: &Path, config: ClusterConfig) -> Result<Cluster, Failed> {
         let fresh = !dir.join("space").exists() && !dir.join("node-1").exists();
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -153,33 +198,19 @@ impl Cluster {
             running: (0..count).map(|_| None).collect(),
             generation: 0,
             agent: None,
+            host_refused: Vec::new(),
         };
         if fresh {
             // A first run alone makes each node's key.
             for n in 1..=count {
+                cluster.check_host(n)?;
                 let started = cluster.spawn(n, false)?;
                 drop(started);
                 let key = std::fs::read_to_string(cluster.data(n).join(vos_node::NODE_KEY))
                     .map_err(|e| format!("node {n}'s key: {e}"))?;
                 cluster.keys.push(key.trim().to_string());
             }
-            cluster.peers = (0..count)
-                .map(|_| SocketAddr::from(([127, 0, 0, 1], free_udp_port())))
-                .collect();
-            if cluster.config.replicas > 1 {
-                let space: String = (1..=count)
-                    .map(|n| {
-                        format!(
-                            "{n} {} {} http://node-{n}\n",
-                            cluster.keys[n - 1],
-                            cluster.peers[n - 1]
-                        )
-                    })
-                    .collect();
-                std::fs::write(dir.join("space"), space).map_err(|e| e.to_string())?;
-            } else {
-                std::fs::write(dir.join("space"), "").map_err(|e| e.to_string())?;
-            }
+            cluster.assign_ports()?;
         } else {
             for n in 1..=count {
                 let key = std::fs::read_to_string(cluster.data(n).join(vos_node::NODE_KEY))
@@ -195,12 +226,156 @@ impl Cluster {
                 cluster.agent = text.trim().parse().ok().map(AgentId);
             }
         }
-        for n in 1..=cluster.config.replicas {
-            if cluster.data(n).exists() {
-                cluster.start(n)?;
+        let replicas = cluster.replicas()?;
+        let mut repicked = 0;
+        let started = loop {
+            match cluster.start_replicas(&replicas, fresh) {
+                // A fresh cluster whose node still found its port taken after the bounded tries picks its ports
+                // again, all of them, since the nodes started already read the old space file. Only that refusal.
+                Err(e) if fresh && address_in_use(&e) && repicked < PORT_REPICKS => {
+                    repicked += 1;
+                    cluster.kill_all();
+                    cluster.assign_ports()?;
+                }
+                other => break other?,
             }
+        };
+        // The nodes actually started must be a majority of the agent's replicas (the row reviewer's L2 on #394).
+        if started * 2 <= cluster.config.replicas {
+            let refusals: Vec<String> = cluster
+                .host_refused
+                .iter()
+                .map(|(_, r)| r.clone())
+                .collect();
+            cluster.kill_all();
+            return Err(format!(
+                "{started} of {} replicas started, not a majority: {}",
+                cluster.config.replicas,
+                if refusals.is_empty() {
+                    "the others' data directories are gone".to_owned()
+                } else {
+                    refusals.join("; ")
+                }
+            ));
         }
         Ok(cluster)
+    }
+
+    /// Picks each node's peer port and writes the space file that lists them.
+    fn assign_ports(&mut self) -> Result<(), Failed> {
+        let count = self.config.replicas + self.config.spares;
+        self.peers = (0..count)
+            .map(|_| SocketAddr::from(([127, 0, 0, 1], free_udp_port())))
+            .collect();
+        let space = if self.config.replicas > 1 {
+            (1..=count)
+                .map(|n| {
+                    format!(
+                        "{n} {} {} http://node-{n}\n",
+                        self.keys[n - 1],
+                        self.peers[n - 1]
+                    )
+                })
+                .collect()
+        } else {
+            String::new()
+        };
+        std::fs::write(self.dir.join("space"), space).map_err(|e| e.to_string())
+    }
+
+    /// Starts the replicas whose data directories exist and whose hosts pass their check; how many started.
+    fn start_replicas(&mut self, replicas: &[usize], fresh: bool) -> Result<usize, Failed> {
+        let mut started = 0;
+        for &n in replicas {
+            // A replica whose data directory is gone (a node lost, to be replaced) is not started, and not counted.
+            if !self.data(n).exists() {
+                continue;
+            }
+            match self.check_host(n) {
+                Ok(()) => {
+                    self.start_checked(n)?;
+                    started += 1;
+                }
+                Err(refusal) if !fresh => self.host_refused.push((n, refusal)),
+                Err(refusal) => return Err(refusal),
+            }
+        }
+        Ok(started)
+    }
+
+    /// The agent's replicas, by node: as the last replacement recorded them ([`REPLICAS`]), or `1..=replicas`; and,
+    /// while a replacement is [`PENDING`], the node coming in too.
+    pub fn replicas(&self) -> Result<Vec<usize>, Failed> {
+        let mut replicas = self.recorded_replicas()?;
+        if let Some((_, add)) = self.pending()?
+            && !replicas.contains(&add)
+        {
+            replicas.push(add);
+        }
+        Ok(replicas)
+    }
+
+    /// The replacement asked and not yet recorded as committed, if any: the replica leaving and the node coming in.
+    pub fn pending(&self) -> Result<Option<(usize, usize)>, Failed> {
+        let path = self.dir.join(PENDING);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                let nodes: Vec<usize> = text
+                    .split_whitespace()
+                    .filter_map(|n| n.parse().ok())
+                    .filter(|n| (1..=self.count()).contains(n))
+                    .collect();
+                match nodes.as_slice() {
+                    [remove, add] => Ok(Some((*remove, *add))),
+                    _ => Err(format!("{} names no replacement", path.display())),
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    fn recorded_replicas(&self) -> Result<Vec<usize>, Failed> {
+        match std::fs::read_to_string(self.dir.join(REPLICAS)) {
+            Ok(text) => text
+                .split_whitespace()
+                .map(|n| match n.parse::<usize>() {
+                    Ok(n) if (1..=self.count()).contains(&n) => Ok(n),
+                    _ => Err(format!(
+                        "{} names no node: {n:?}",
+                        self.dir.join(REPLICAS).display()
+                    )),
+                })
+                .collect(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Ok((1..=self.config.replicas).collect())
+            }
+            Err(e) => Err(format!("{}: {e}", self.dir.join(REPLICAS).display())),
+        }
+    }
+
+    /// Runs node `n`'s host check, if the cluster has one: an error saying why the node was not started.
+    pub fn check_host(&self, n: usize) -> Result<(), Failed> {
+        let Some(check) = &self.config.host_check else {
+            return Ok(());
+        };
+        let output = Command::new(&check.program)
+            .args(&check.args)
+            .env(NODE_VAR, n.to_string())
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("node {n}'s host check {}: {e}", check.program.display()))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let said = String::from_utf8_lossy(&output.stdout).to_string()
+            + &String::from_utf8_lossy(&output.stderr);
+        let tail: Vec<&str> = said.lines().filter(|l| !l.trim().is_empty()).collect();
+        Err(format!(
+            "node {n}'s host failed its check ({}), so the node was not started: {}",
+            output.status,
+            tail[tail.len().saturating_sub(8)..].join(" / ")
+        ))
     }
 
     pub fn count(&self) -> usize {
@@ -361,10 +536,31 @@ impl Cluster {
         Ok(running)
     }
 
-    /// Start node `n` in the space, its faults file holding the settings alone.
+    /// [`spawn`](Self::spawn) in the space, started again when the node exited because its port was taken (another
+    /// process bound it after it was chosen), up to [`PORT_ATTEMPTS`] starts in all. Any other failure is returned
+    /// at once, and so is the last refusal, so a port that stays taken still fails the start.
+    fn spawn_retrying_port(&self, n: usize) -> Result<Running, Failed> {
+        let mut attempt = 1;
+        loop {
+            match self.spawn(n, true) {
+                Err(e) if address_in_use(&e) && attempt < PORT_ATTEMPTS => {
+                    attempt += 1;
+                    std::thread::sleep(PORT_BACKOFF);
+                }
+                other => return other,
+            }
+        }
+    }
+
+    /// Start node `n` in the space, its faults file holding the settings alone, once its host passed its check.
     pub fn start(&mut self, n: usize) -> Result<(), Failed> {
+        self.check_host(n)?;
+        self.start_checked(n)
+    }
+
+    fn start_checked(&mut self, n: usize) -> Result<(), Failed> {
         std::fs::write(self.faults_file(n), &self.config.settings).map_err(|e| e.to_string())?;
-        let running = self.spawn(n, true)?;
+        let running = self.spawn_retrying_port(n)?;
         self.running[n - 1] = Some(running);
         if self.agent.is_some() {
             self.probe(n, Duration::from_secs(5));
@@ -552,12 +748,27 @@ impl Cluster {
         }
     }
 
-    /// Replace replica `remove` by node `add` (started first), at the leader: the replicas once it committed.
+    /// Writes `text` to the file `name` in the cluster's directory, synced, and the directory synced.
+    fn record(&self, name: &str, text: &str) -> Result<(), Failed> {
+        let path = self.dir.join(name);
+        let staged = path.with_extension("new");
+        std::fs::write(&staged, text)
+            .and_then(|()| std::fs::File::open(&staged)?.sync_all())
+            .and_then(|()| std::fs::rename(&staged, &path))
+            .and_then(|()| std::fs::File::open(&self.dir)?.sync_all())
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Replace replica `remove` by node `add` (started first), at the leader: the replicas once it committed. The
+    /// replacement is recorded [`PENDING`] before it is asked, and its outcome in [`REPLICAS`] once VOS committed it, the
+    /// pending record removed only then; a start cut off between the two starts both sets' nodes (the row reviewer's L1
+    /// on #394), and asking the same replacement again completes it.
     pub fn replace(&mut self, remove: usize, add: usize) -> Result<Vec<u8>, Failed> {
         let agent = self.agent.ok_or("no agent")?;
         if !self.is_running(add) {
             self.start(add)?;
         }
+        self.record(PENDING, &format!("{remove} {add}\n"))?;
         let answer = self.operate(
             "replacing a replica",
             |o| o.replace(agent, remove as u8, add as u8).ok(),
@@ -565,6 +776,13 @@ impl Cluster {
         )?;
         match answer {
             Response::Placed(replicas) => {
+                // Recorded once VOS committed it, and the pending record removed after, so a start after this one
+                // starts these nodes; one before it starts both sets'.
+                let record: Vec<String> = replicas.iter().map(u8::to_string).collect();
+                self.record(REPLICAS, &(record.join(" ") + "\n"))?;
+                std::fs::remove_file(self.dir.join(PENDING))
+                    .and_then(|()| std::fs::File::open(&self.dir)?.sync_all())
+                    .map_err(|e| format!("the pending replacement's record: {e}"))?;
                 self.probe(add, self.config.wait);
                 Ok(replicas)
             }

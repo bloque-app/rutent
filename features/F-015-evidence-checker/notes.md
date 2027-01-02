@@ -121,7 +121,7 @@ Readings taken where `SPEC.md` or `PLAN.md` is silent or ambiguous, recorded per
 
 ## T-015-04: the reader host
 
-`DEC-28`, ADR-0007 as amended (the owner's finding 7 of 2026-11-25 and his form answers `reader-registration-path` and
+`DEC-28`, ADR-0007 as amended (the owner's finding 7 of 2026-11-25 and his rulings `reader-registration-path` and
 `reader-answer-trust` of 2026-11-26). Written first as `T-013-12` (issue #324); built from `T-020-59`'s commit
 (`m3` at `a45e302b`). A new crate, `rutent-reader-host`, in `components/reader-host/`, MIT as the workspace and `@core`
 in `licences/RECORD`. It edits `components/reader-host/` (new), the root `Cargo.toml`'s members, `Cargo.lock` (the
@@ -347,7 +347,7 @@ jail test's unconfined reader is the host's check seen red on its own.
 CHANGES, on one High and one Medium, with six Lows; each fixed in this row (pre-production).
 
 - **H1. A reader that stops reading froze its worker.** Writes to a reader now go through a writer thread of its
-  own over a bounded queue (`WRITE_FRAMES`, 32 frames, and `WRITE_BYTES`, 4 MiB); the worker only queues, and a
+  own over a bounded queue (`WRITE_FRAMES`, 1024 frames, and `WRITE_BYTES`, 4 MiB; 32 and 4 MiB until the frame count, which a burst reaches while the writer thread is descheduled, was made a loose bound); the worker only queues, and a
   reader whose frames wait past either bound has stopped reading: it is killed (`reader_stopped_reading`), its
   questions answered unreadable, and it is started again. The phase's bound (a question's `hang_after_ms`, the start-up
   checks' `start_within_ms`) is read on every turn of the worker, so a reader that keeps talking is stopped at its bound

@@ -40,13 +40,16 @@ impl PolicyLog for Recording {
 
 /// What policy reads of the log (`T-021-04`): its decisions, the only entries it reads.
 impl rutent_scenarios::Entries for Recording {
-    fn entries(&self) -> Option<Vec<Entry>> {
+    fn entries(&self) -> Option<rutent_contracts::core_internal::Frozen<(Receipt, Entry)>> {
+        let receipt: Receipt =
+            serde_json::from_str(&valid("receipt-of-an-appended-entry")).unwrap();
         Some(
             self.decisions
                 .iter()
                 .cloned()
-                .map(Entry::Verified)
-                .collect(),
+                .map(|d| (receipt.clone(), Entry::Verified(d)))
+                .collect::<Vec<_>>()
+                .into(),
         )
     }
 }

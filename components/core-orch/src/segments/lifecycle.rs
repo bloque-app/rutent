@@ -47,8 +47,10 @@ use crate::snapshot::Clock;
 /// log order. A confirmation reads the restrictions it takes again from the same log its effect is appended to, so no
 /// caller can hand it another history, or none (`T-020-49`, L5 of #337's review); the settings' reopening reads it too.
 pub trait Journal: Log {
-    /// Every entry the log holds now, with its receipt, in log order.
-    fn history(&self) -> Vec<(Receipt, Entry)>;
+    /// Every entry the log holds now, with its receipt, in log order: a frozen view that shares them with the log
+    /// (bloque-app/rutent#699): taking it copies nothing; a push while it is held can clone the run once when the store
+    /// fills.
+    fn history(&self) -> rutent_contracts::core_internal::Frozen<(Receipt, Entry)>;
 }
 
 /// A release waiting for its fresh acceptance, as the platform holds it.
@@ -148,6 +150,16 @@ pub trait Releases {
 
     /// The mark the platform holds on the provider's `version` (stale, revoked, exploited), if any (`Lifecycle::mark`).
     fn mark(&self, provider: &Id, version: &Id) -> Option<Mark>;
+
+    /// Whether the platform holds the provider's `version` as marked stale (`Lifecycle::is_marked_stale`): its stale
+    /// mark, or, for a version revoked before or after its stale mark, which keeps its revoked mark, the stale mark's
+    /// recorded decision.
+    fn is_marked_stale(&self, provider: &Id, version: &Id) -> bool;
+
+    /// Whether the provider's version in force was first placed, staged or put in force, after `version` was
+    /// (`Lifecycle::in_force_after`, the function the platform's stale mark refuses by): what the platform holds a stale
+    /// mark of `version` to, so its segments never move back to an older version.
+    fn in_force_after(&self, provider: &Id, version: &Id) -> bool;
 
     /// The provider's version in force, if one is (`Lifecycle::in_force`).
     fn in_force(&self, provider: &Id) -> Option<String>;
@@ -286,6 +298,18 @@ impl<W: World> Releases for Judged<'_, W> {
         self.platform
             .lifecycle()
             .mark(provider.as_str(), version.as_str())
+    }
+
+    fn is_marked_stale(&self, provider: &Id, version: &Id) -> bool {
+        self.platform
+            .lifecycle()
+            .is_marked_stale(provider.as_str(), version.as_str())
+    }
+
+    fn in_force_after(&self, provider: &Id, version: &Id) -> bool {
+        self.platform
+            .lifecycle()
+            .in_force_after(provider.as_str(), version.as_str())
     }
 
     fn in_force(&self, provider: &Id) -> Option<String> {
@@ -639,23 +663,18 @@ fn standing_of(releases: &dyn Releases, effect: &Effect) -> Option<Outcome> {
         CatalogueChange::RevokeRelease => {
             matches!(mark, Some(Mark::Revoked | Mark::Exploited)).then_some(Outcome::Done {})
         }
-        CatalogueChange::MarkStale => match (mark, releases.in_force(provider)) {
-            // Marked already, however: marking it stale holds nothing more.
-            (Some(_), _) => Some(Outcome::Done {}),
-            // A version this platform holds no release of: it can't tell, so it stays open (`T-020-66`, L1 of #342's
-            // review), and the reopening asks each provider's own platform.
-            (None, _) if !releases.is_accepted(provider, version) => None,
-            // Nothing marked and a release staged: the platform refuses a stale mark while a release is staged, and one
-            // taken before the staging would have been recorded and restored with it, so it never took effect
-            // (`T-020-66`, the milestone reviewer's Medium). One taken unrecorded leaves the platform's record taking
-            // no write, so nothing is staged after it before the unclean end, and while the provider then waits for
-            // the confirmation the platform admits no new release (#346's review, M1).
-            (None, _) if releases.staged(provider).is_some() => Some(Outcome::Failed {}),
-            // Nothing newer in force to move its segments to: the platform refuses a stale mark there, so it never
-            // took effect.
-            (None, None) => Some(Outcome::Failed {}),
-            (None, Some(in_force)) if in_force == version.as_str() => Some(Outcome::Failed {}),
-            (None, Some(_)) => None,
+        CatalogueChange::MarkStale => match mark {
+            // Marked stale already, by its mark or, for a revoked version, which keeps its revoked mark, by the stale
+            // mark's recorded decision: it holds.
+            _ if releases.is_marked_stale(provider, version) => Some(Outcome::Done {}),
+            Some(Mark::Stale) => Some(Outcome::Done {}),
+            // Declared exploited and never marked stale (read above): the platform refuses a stale mark of it as marked
+            // already, so it never took effect, and an untaken stale mark is never done. Asked again, it is answered
+            // `failed` the same.
+            Some(Mark::Exploited) => Some(Outcome::Failed {}),
+            // Nothing marked, or revoked and never marked stale: a revoked mark says nothing of a stale mark, which the
+            // platform may take on a revoked version, so the two are read alike.
+            None | Some(Mark::Revoked) => standing_of_no_stale_mark(releases, provider, version),
         },
         // The staging it ends is gone: no such release runs.
         CatalogueChange::RollBack => (releases.staged(provider).as_deref()
@@ -666,6 +685,40 @@ fn standing_of(releases: &dyn Releases, effect: &Effect) -> Option<Outcome> {
         // which stays open and is never taken again (`T-020-66`, L3 of #342's review).
         CatalogueChange::WithdrawRelease => None,
         _ => None,
+    }
+}
+
+/// What the platform's standing says of a stale mark of the provider's `version` that it doesn't hold as marked stale:
+/// the version unmarked, or revoked and never marked stale. `failed` where the platform would have refused it, `None`
+/// where it can't tell.
+fn standing_of_no_stale_mark(
+    releases: &dyn Releases,
+    provider: &Id,
+    version: &Id,
+) -> Option<Outcome> {
+    // A version this platform holds no release of: it can't tell, so it stays open (`T-020-66`, L1 of #342's review),
+    // and the reopening asks each provider's own platform.
+    if !releases.is_accepted(provider, version) {
+        return None;
+    }
+    // A release staged: the platform refuses a stale mark while a release is staged, and one taken before the staging
+    // would have been recorded and restored with it, so it never took effect (`T-020-66`, the milestone reviewer's
+    // Medium). One taken unrecorded leaves the platform's record taking no write, so nothing is staged after it before
+    // the unclean end, and while the provider then waits for the confirmation the platform admits no new release
+    // (#346's review, M1).
+    if releases.staged(provider).is_some() {
+        return Some(Outcome::Failed {});
+    }
+    match releases.in_force(provider) {
+        // Nothing newer in force to move its segments to: the platform refuses a stale mark there, so it never took
+        // effect.
+        None => Some(Outcome::Failed {}),
+        Some(in_force) if in_force == version.as_str() => Some(Outcome::Failed {}),
+        // The version in force was first placed before it (an older version put back in force): the platform refuses the
+        // mark there (`OlderInForce`), by the one function it refuses by, so it never took effect.
+        Some(_) if !releases.in_force_after(provider, version) => Some(Outcome::Failed {}),
+        // It may have been taken and lost at an unclean end, or never asked: the confirmation takes it again.
+        Some(_) => None,
     }
 }
 

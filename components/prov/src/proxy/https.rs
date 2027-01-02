@@ -32,7 +32,7 @@ pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
 /// The default largest answer read, head and body: far above a KV version 2 read of one secret.
 pub const DEFAULT_MAX_ANSWER: usize = 1 << 20;
 
-/// The production [`Transport`]: one HTTP/1.0 `GET` per connection, over TLS to the store's address, or plain to a
+/// The production [`Transport`]: one HTTP/1.1 `GET` per connection (`Connection: close`), over TLS to the store's address, or plain to a
 /// loopback address for development. It never follows a redirect: the redirect's status comes back to the
 /// resolver.
 #[derive(Clone)]
@@ -215,7 +215,7 @@ impl HttpsTransport {
             _ => format!("{}:{}", self.host, self.port),
         };
         let mut head = format!(
-            "GET {} HTTP/1.0\r\nHost: {host}\r\nAccept: application/json\r\nConnection: close\r\n",
+            "GET {} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\nConnection: close\r\n",
             request.path()
         );
         for header in request.headers() {
@@ -422,9 +422,10 @@ pub(crate) enum AnswerError {
     Io(ErrorKind),
     /// The answer isn't HTTP/1.x.
     Malformed,
-    /// The answer has a transfer encoding, which a request in HTTP/1.0 never asks for.
+    /// The answer has a transfer coding other than `chunked` alone.
     Encoded,
-    /// The answer ended before its declared length, or without a clean end and with no declared length.
+    /// The answer ended before its framing says it does: short of its `Content-Length`, before its last chunk, or, with
+    /// neither, without a clean end.
     CutShort,
 }
 
@@ -477,30 +478,156 @@ fn io_error(kind: ErrorKind) -> TransportError {
     }
 }
 
-/// Where the head ends, and the body's declared length if any.
-fn split(answer: &[u8]) -> Option<(usize, Option<usize>)> {
+/// How an answer's body is framed, from its head (rutent#629). HTTP/1.1 frames a body by one `Content-Length`, or
+/// by the `chunked` transfer coding; one with neither runs to the connection's end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Framing {
+    /// One valid `Content-Length`: the body is exactly this many bytes.
+    Length(usize),
+    /// `Transfer-Encoding: chunked`, alone: the body ends at its last (zero-sized) chunk.
+    Chunked,
+    /// Neither: the body is what comes before the connection's end, and stands only if that end was clean.
+    Unframed,
+}
+
+/// Where the head ends, and how the body is framed. `Err` where the framing itself can't be trusted: `Content-Length`
+/// and `Transfer-Encoding` together (RFC 9112 §6.3: a message that could be read two ways is refused, never guessed
+/// at), more than one `Content-Length` (even equal ones), one that isn't digits alone or doesn't fit, a transfer
+/// coding other than `chunked` alone, or more than one `Transfer-Encoding`. `None` while the head isn't whole.
+fn split(answer: &[u8]) -> Option<Result<(usize, Framing), AnswerError>> {
     let end = answer.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
-    let head = std::str::from_utf8(&answer[..end]).ok()?;
-    let length = head.split("\r\n").skip(1).find_map(|line| {
-        let (name, value) = line.split_once(':')?;
-        name.trim()
-            .eq_ignore_ascii_case("content-length")
-            .then(|| value.trim().parse::<usize>().ok())?
-    });
-    Some((end, length))
+    let Ok(head) = std::str::from_utf8(&answer[..end]) else {
+        return Some(Err(AnswerError::Malformed));
+    };
+    Some(framing(head).map(|f| (end, f)))
 }
 
-/// Whether `answer` holds its whole body, by its declared length.
+fn framing(head: &str) -> Result<Framing, AnswerError> {
+    let mut lengths = Vec::new();
+    let mut codings = Vec::new();
+    for line in head.split("\r\n").skip(1).filter(|l| !l.is_empty()) {
+        let Some((name, value)) = line.split_once(':') else {
+            return Err(AnswerError::Malformed);
+        };
+        // A space before the colon makes the field ambiguous to readers that differ (RFC 9112 §5.1): refused.
+        if name != name.trim_end() || name.is_empty() {
+            return Err(AnswerError::Malformed);
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            lengths.push(value.trim());
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            codings.push(value.trim());
+        }
+    }
+    match (lengths.as_slice(), codings.as_slice()) {
+        ([], []) => Ok(Framing::Unframed),
+        ([length], []) => {
+            if length.is_empty() || !length.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(AnswerError::Malformed);
+            }
+            length
+                .parse::<usize>()
+                .map(Framing::Length)
+                .map_err(|_| AnswerError::Malformed)
+        }
+        ([], [coding]) if coding.eq_ignore_ascii_case("chunked") => Ok(Framing::Chunked),
+        ([], _) => Err(AnswerError::Encoded),
+        _ => Err(AnswerError::Malformed),
+    }
+}
+
+/// The most hex digits a chunk's size may have: 15 fit a `u64` with room, so a longer one is an overflow, refused
+/// before it is parsed.
+const MAX_CHUNK_SIZE_DIGITS: usize = 15;
+
+/// The body a chunked `data` decodes to (RFC 9112 §7.1), or `Err`: `CutShort` where `data` ends before the last chunk
+/// and the empty line after its trailers, `Malformed` where a size isn't hex, overflows, or a chunk isn't followed by
+/// exactly CRLF. Chunk extensions and trailer fields are read past and dropped. Bytes after the final empty line are
+/// ignored (the connection is closed after one exchange, so nothing can follow).
+fn dechunk(data: &[u8]) -> Result<Vec<u8>, AnswerError> {
+    let cut = AnswerError::CutShort;
+    let malformed = AnswerError::Malformed;
+    let mut body = Vec::new();
+    let mut at = 0usize;
+    loop {
+        let line_end = data[at..]
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .ok_or(cut)?
+            + at;
+        let line = &data[at..line_end];
+        let size_text = match line.iter().position(|&b| b == b';') {
+            Some(i) => &line[..i],
+            None => line,
+        };
+        let size_text = std::str::from_utf8(size_text).map_err(|_| malformed)?;
+        let size_text = size_text.trim_end_matches([' ', '\t']);
+        if size_text.is_empty()
+            || size_text.len() > MAX_CHUNK_SIZE_DIGITS
+            || !size_text.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(malformed);
+        }
+        let size = u64::from_str_radix(size_text, 16).map_err(|_| malformed)?;
+        let size = usize::try_from(size).map_err(|_| malformed)?;
+        at = line_end + 2;
+        if size == 0 {
+            // The trailer section: fields, each ending in CRLF, then an empty line.
+            loop {
+                let end = data[at..]
+                    .windows(2)
+                    .position(|w| w == b"\r\n")
+                    .ok_or(cut)?
+                    + at;
+                if end == at {
+                    return Ok(body);
+                }
+                if !data[at..end].contains(&b':') {
+                    return Err(malformed);
+                }
+                at = end + 2;
+            }
+        }
+        let data_end = at.checked_add(size).ok_or(malformed)?;
+        if data.len() < data_end {
+            return Err(cut);
+        }
+        body.extend_from_slice(&data[at..data_end]);
+        match data.get(data_end..data_end + 2) {
+            Some(b"\r\n") => at = data_end + 2,
+            Some(_) => return Err(malformed),
+            None if data.len() == data_end + 1 && data[data_end] != b'\r' => return Err(malformed),
+            None => return Err(cut),
+        }
+    }
+}
+
+/// Whether `answer` holds its whole body, by its framing: read on only while it may not.
 fn complete(answer: &[u8]) -> bool {
-    matches!(split(answer), Some((end, Some(length))) if answer.len() >= end + length)
+    match split(answer) {
+        Some(Ok((end, Framing::Length(length)))) => answer.len() - end >= length,
+        Some(Ok((end, Framing::Chunked))) => dechunk(&answer[end..]).is_ok(),
+        // A framing that can't be trusted is refused by `parse`: nothing more needs reading.
+        Some(Err(_)) => true,
+        _ => false,
+    }
 }
 
-/// The status, headers and body of an HTTP/1.x answer. A chunked body is refused: an HTTP/1.0 request gets none.
-/// A body with no declared length stands only if the connection was `closed` cleanly, since otherwise it may be cut
-/// short.
+/// The status, headers and body of an HTTP/1.x answer (rutent#629). The body counts only if it is framed by one valid
+/// `Content-Length` and whole, or chunked and whole to its last chunk, or unframed and the connection was `closed`
+/// cleanly (TLS's `close_notify`); anything else may have been cut short and is refused. An interim `1xx` is refused:
+/// no request asks for one.
 fn parse(answer: &[u8], closed: bool) -> Result<Answer, AnswerError> {
     let malformed = || AnswerError::Malformed;
-    let (end, length) = split(answer).ok_or_else(malformed)?;
+    let Some(split) = split(answer) else {
+        // The head never ended: a cut if anything came, and not HTTP if the peer closed cleanly on a partial head.
+        return Err(if answer.is_empty() || !closed {
+            AnswerError::CutShort
+        } else {
+            malformed()
+        });
+    };
+    let (end, framing) = split?;
     let head = std::str::from_utf8(&answer[..end]).map_err(|_| malformed())?;
     let status_line = head.split("\r\n").next().ok_or_else(malformed)?;
     let mut parts = status_line.splitn(3, ' ');
@@ -511,17 +638,8 @@ fn parse(answer: &[u8], closed: bool) -> Result<Answer, AnswerError> {
     let status = status
         .filter(|s| s.len() == 3)
         .and_then(|s| s.parse::<u16>().ok())
-        .filter(|s| (100..=599).contains(s))
+        .filter(|s| (200..=599).contains(s))
         .ok_or_else(malformed)?;
-    let chunked = head.split("\r\n").skip(1).any(|line| {
-        line.split_once(':').is_some_and(|(name, value)| {
-            name.trim().eq_ignore_ascii_case("transfer-encoding")
-                && !value.trim().eq_ignore_ascii_case("identity")
-        })
-    });
-    if chunked {
-        return Err(AnswerError::Encoded);
-    }
     let headers = head
         .split("\r\n")
         .skip(1)
@@ -530,16 +648,17 @@ fn parse(answer: &[u8], closed: bool) -> Result<Answer, AnswerError> {
             Some((name.trim().to_owned(), value.trim().to_owned()))
         })
         .collect();
-    let body = &answer[end..];
-    let body = match length {
-        Some(length) if body.len() < length => return Err(AnswerError::CutShort),
-        Some(length) => &body[..length],
-        None if closed => body,
-        None => return Err(AnswerError::CutShort),
+    let rest = &answer[end..];
+    let body = match framing {
+        Framing::Length(length) if rest.len() < length => return Err(AnswerError::CutShort),
+        Framing::Length(length) => rest[..length].to_vec(),
+        Framing::Chunked => dechunk(rest)?,
+        Framing::Unframed if closed => rest.to_vec(),
+        Framing::Unframed => return Err(AnswerError::CutShort),
     };
     Ok(Answer {
         status,
         headers,
-        body: body.to_vec(),
+        body,
     })
 }

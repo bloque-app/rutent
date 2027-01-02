@@ -36,10 +36,11 @@
       "$ref": "urn:rutent:provider-role:common#/$defs/amount"
     },
     "word": {
-      "description": "Whose word the balance is: rutent's own reading at a public node, or the publisher's at a private one (REQ-AUD-15).",
+      "description": "Whose word the balance is: rutent's own reading at a public node, the publisher's at a private one, or the reserve's own at the account it owns at a public node, which a balance covering what is held meets (REQ-AUD-15).",
       "enum": [
         "checked",
-        "publisher"
+        "publisher",
+        "reserve"
       ]
     },
     "held_for": {

@@ -20,6 +20,9 @@ pub enum Probe {
     Spin,
     /// Grow linear memory by this many 64 KiB pages, and trap if refused (`B-04`).
     Grow(u32),
+    /// Grow linear memory by this many 64 KiB pages and write each, so the process holds them resident (the Rust
+    /// stand-in alone; `T-030-10`).
+    Touch(u32),
     /// Trap (`B-05`).
     Trap,
     /// Ask the outside part `times` times, through outside requests for the operation it serves, to count to
@@ -64,6 +67,22 @@ pub enum Probe {
         path: String,
         /// Each header as its name, its value and whether the guest flags the value as a credential.
         headers: Vec<(String, String, bool)>,
+    },
+    /// The outside part reads `key` with its version and obtains `entry <version> <value>`, or nothing where the key
+    /// has no entry (`T-031-11`).
+    GetState {
+        /// The entry.
+        key: String,
+    },
+    /// The outside part writes `value` to `key` if the entry's version is `expected` (`None`: the key must not exist
+    /// yet) and obtains `wrote <version>`, or `refused <reason>` (`T-031-11`). A key and value hold no space.
+    WriteState {
+        /// The entry.
+        key: String,
+        /// The value.
+        value: String,
+        /// The version the entry must hold.
+        expected: Option<u64>,
     },
     /// The outside part looks up the secret `name` for `operation` and obtains the refusal's reason, by the name the
     /// binding gives it, when the lookup is refused (`T-013-07`).
@@ -158,6 +177,7 @@ pub fn encode(spec: &ModuleSpec, probes: &[Probe]) -> String {
         lines.push(match probe {
             Probe::Spin => "spin".to_owned(),
             Probe::Grow(pages) => format!("grow {pages}"),
+            Probe::Touch(pages) => format!("touch {pages}"),
             Probe::Trap => "trap".to_owned(),
             Probe::StartError(message) => format!("starts 0 {message}"),
             Probe::Output { pointer, value } => format!("output set {pointer} {value}"),
@@ -186,6 +206,15 @@ pub fn encode(spec: &ModuleSpec, probes: &[Probe]) -> String {
                 )
             }
             Probe::Reason { operation, name } => format!("reason {operation} {name}"),
+            Probe::GetState { key } => format!("get {key}"),
+            Probe::WriteState {
+                key,
+                value,
+                expected,
+            } => format!(
+                "write {key} {value} {}",
+                expected.map_or("-".to_owned(), |v| v.to_string())
+            ),
             Probe::Ask { callee, kind } => format!("ask {callee} {}", kind_name(*kind)),
             Probe::Tell {
                 operation,

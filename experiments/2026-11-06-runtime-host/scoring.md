@@ -159,7 +159,7 @@ a criterion that a run can check. Each is written as what would close the gap, s
 `DEC-6`: VOS is AGPL-3.0-or-later. Adopting it needs the owner's licence decision recorded in `licences/RECORD`,
 as `REQ-MOD-5` requires of every dependency, case by case, with no counsel step (`counsel-licences`). The
 licence-record check (`T-001-04`) keeps a dependency with no recorded decision off `main`. This experiment scores
-what the decision is about; the decision itself is the owner's, and reaches the owner's form with the adoption item
+what the decision is about; the decision itself is the owner's, and reaches the owner with the adoption item
 at `T-007-04`.
 
 | ID | Criterion | How to check | `vos` | `vos` run | `pb` | `pb` run |
